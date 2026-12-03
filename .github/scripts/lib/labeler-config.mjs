@@ -1,6 +1,8 @@
 /**
- * Declarative category label configuration & strict allowlist for EventBuddy PR labeling.
- * WOCS difficulty labels (`level 1`, `level 2`, `level 3`) and `wocs` are NEVER in this allowlist.
+ * Declarative category label configuration & strict allowlists for EventBuddy PR labeling.
+ * WOCS difficulty labels (`level 1`, `level 2`, `level 3`) and `wocs` are NEVER in the
+ * path-based classification allowlist, and administrative/triage labels are excluded from
+ * linked-issue propagation.
  */
 
 import fs from 'node:fs';
@@ -19,6 +21,32 @@ export const ALLOWED_CATEGORY_LABELS = new Set([
 export const PROTECTED_MANUAL_LABELS = new Set([
   WOCS_PROGRAM_LABEL,
   ...WOCS_LEVEL_LABELS
+]);
+
+export const DIFFICULTY_LEVEL_LABELS = new Set(WOCS_LEVEL_LABELS);
+
+/**
+ * Explicit allowlist of safe domain/type/program labels permitted to propagate from a
+ * verified single linked issue onto a PR. Administrative and triage labels (`wontfix`,
+ * `duplicate`, `invalid`, `good first issue`, `help wanted`, `question`, `good-pr`,
+ * `good-backend`, etc.) are intentionally excluded.
+ */
+export const PROPAGATABLE_ISSUE_LABELS = new Set([
+  WOCS_PROGRAM_LABEL,
+  ...WOCS_LEVEL_LABELS,
+  'bug',
+  'enhancement',
+  'documentation',
+  'accessibility',
+  'performance',
+  'security',
+  'backend',
+  'frontend',
+  'testing',
+  'ci',
+  'github-actions',
+  'javascript',
+  'dependencies'
 ]);
 
 export const CATEGORY_LABEL_DEFINITIONS = {

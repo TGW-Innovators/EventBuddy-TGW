@@ -35,7 +35,8 @@ To ensure smooth collaboration and prevent duplicate effort:
 2. **Claim an Issue**:
    - For **WOCS participants** and general contributors, ensure the open issue is assigned to you before starting work.
    - Comment `/claim` on an open, unlocked, unassigned issue to assign yourself automatically. Once verified, the automation confirms your assignment and shares contributor community details.
-   - Comment `/status` to check current assignment eligibility, `/unclaim` to release your own assignment, or `/help` for the full command summary. Maintainers and mentors can still use `/assign @username` for manual assignments when needed.
+   - For **WOCS issues** (issues carrying `wocs` / `level 1|2|3`): the issue must carry `wocs` and one difficulty level (`level 1`, `level 2`, or `level 3`), contributors may hold at most **3 active open WOCS assignments** concurrently, and automated WOCS assignments allow **6 days (144 hours)** to open a linked PR before releasing for inactivity. Non-WOCS maintenance issues are exempt from WOCS caps and expiry.
+   - Comment `/status` to check current assignment eligibility and your active WOCS count, `/unclaim` to release your own assignment, or `/help` for the full command summary. Maintainers and mentors can still use `/assign @username` for manual assignments when needed.
    - See [docs/automation/MAINTAINER_AUTOMATION.md](docs/automation/MAINTAINER_AUTOMATION.md) for full details on issue and pull-request automation rules.
 3. **Propose Substantial Changes First**:
    - If you plan to introduce a new architectural pattern, dependency, or major workflow change, open an issue first to align with maintainers.

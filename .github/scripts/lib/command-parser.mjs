@@ -5,6 +5,9 @@
 
 import { KNOWN_COMMANDS } from './constants.mjs';
 
+export const MALFORMED_ISSUE_REF_PATTERN =
+  /(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)[:\s]+#(?!\d+\b)(?!<!--)/i;
+
 /**
  * Parses a GitHub comment body for a standalone slash command.
  *

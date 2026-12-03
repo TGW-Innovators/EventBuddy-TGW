@@ -13,6 +13,7 @@ import { MARKERS, isTrustedBotComment } from './lib/constants.mjs';
 import { parseUsernameArg } from './lib/command-parser.mjs';
 import { createGitHubClient } from './lib/github-client.mjs';
 import { welcomePullRequestComment } from './lib/response-templates.mjs';
+import { createCommentWithMarkerReconciliation } from './lib/retry.mjs';
 import { resolvePullRequestFromWorkflowRun } from './lib/workflow-run-pr.mjs';
 
 const SUPPORTED_DIRECT_PR_ACTIONS = new Set([
@@ -72,11 +73,59 @@ export function normalizeReviewerLogin(rawReviewer) {
 }
 
 /**
+ * Evaluates whether the configured reviewer holds an active, non-invalidated
+ * APPROVED review on the exact current PR head SHA.
+ */
+export function hasCurrentHeadApproval(reviews, reviewerLogin, currentHeadSha) {
+  if (!currentHeadSha || !reviewerLogin || !Array.isArray(reviews)) {
+    return false;
+  }
+
+  const targetLower = reviewerLogin.toLowerCase();
+  const sameHeadReviews = reviews
+    .filter(
+      (rev) =>
+        rev?.user?.login?.toLowerCase() === targetLower &&
+        rev?.commit_id === currentHeadSha
+    )
+    .map((rev, idx) => ({
+      rev,
+      idx,
+      ts: rev?.submitted_at ? Date.parse(rev.submitted_at) : Number.NaN
+    }))
+    .sort((a, b) => {
+      if (!Number.isNaN(a.ts) && !Number.isNaN(b.ts) && a.ts !== b.ts) {
+        return a.ts - b.ts;
+      }
+      return a.idx - b.idx;
+    });
+
+  let approved = false;
+  for (const { rev } of sameHeadReviews) {
+    const state = String(rev?.state || '').toUpperCase();
+    if (state === 'APPROVED') {
+      approved = true;
+    } else if (state === 'CHANGES_REQUESTED' || state === 'DISMISSED') {
+      approved = false;
+    }
+  }
+  return approved;
+}
+
+/**
  * Posts one idempotent PR onboarding welcome comment without throwing into sibling steps.
  */
 async function ensureWelcomeCommentPosted({ client, pr }) {
   try {
-    const existingComments = await client.listComments(pr.number);
+    const existingComments =
+      typeof client.listIssueComments === 'function'
+        ? await client.listIssueComments(pr.number)
+        : await client.listComments(pr.number);
+
+    if (!Array.isArray(existingComments)) {
+      throw new Error(`Malformed comments payload checking PR #${pr.number}`);
+    }
+
     const alreadyWelcomed = existingComments.some(
       (c) =>
         isTrustedBotComment(c) &&
@@ -102,13 +151,21 @@ async function ensureWelcomeCommentPosted({ client, pr }) {
     );
 
     try {
-      const created = await client.createComment(pr.number, body);
+      const writeResult = await createCommentWithMarkerReconciliation({
+        client,
+        issueNumber: pr.number,
+        body,
+        marker: MARKERS.PR_INTAKE,
+        isTrustedComment: isTrustedBotComment
+      });
+
       return {
         ok: true,
         failed: false,
         mutated: true,
+        ...(writeResult.reconciled ? { reconciled: true } : {}),
         status: 'pr_intake_welcome_posted',
-        commentId: created?.id || null
+        commentId: writeResult.comment?.id || null
       };
     } catch (err) {
       if (isPermissionDeniedError(err)) {
@@ -119,27 +176,6 @@ async function ensureWelcomeCommentPosted({ client, pr }) {
           status: 'failed',
           commentId: null,
           error: `GitHub rejected PR intake comment on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'pull-requests: write' and repository Actions workflow permissions allow read/write tokens (Settings -> Actions -> General -> Workflow permissions). (${err.message})`
-        };
-      }
-
-      const afterComments = await client.listComments(pr.number).catch(() => null);
-      const landed = Array.isArray(afterComments)
-        ? afterComments.find(
-            (c) =>
-              isTrustedBotComment(c) &&
-              typeof c.body === 'string' &&
-              c.body.includes(MARKERS.PR_INTAKE)
-          )
-        : null;
-
-      if (landed) {
-        return {
-          ok: true,
-          failed: false,
-          mutated: true,
-          reconciled: true,
-          status: 'pr_intake_welcome_posted',
-          commentId: landed.id
         };
       }
 
@@ -326,21 +362,8 @@ export async function ensureMaintainerReviewRequested({
     if (typeof client.listPullRequestReviews === 'function') {
       const currentHeadSha = pr.head?.sha || null;
       const existingReviews = await client.listPullRequestReviews(pr.number);
-      const reviewerReviews = (Array.isArray(existingReviews) ? existingReviews : []).filter(
-        (rev) => rev?.user?.login?.toLowerCase() === targetReviewer.toLowerCase()
-      );
 
-      let approvedCurrentHead = false;
-      for (const rev of reviewerReviews) {
-        const state = String(rev?.state || '').toUpperCase();
-        if (state === 'APPROVED' && currentHeadSha && rev?.commit_id === currentHeadSha) {
-          approvedCurrentHead = true;
-        } else if (state === 'CHANGES_REQUESTED') {
-          approvedCurrentHead = false;
-        }
-      }
-
-      if (approvedCurrentHead) {
+      if (hasCurrentHeadApproval(existingReviews, targetReviewer, currentHeadSha)) {
         return {
           ok: true,
           failed: false,
