@@ -43,6 +43,19 @@ describe('Pull Request CI Summary Automation', () => {
     const incEval = evaluateCiJobs(withInProgress);
     assert.equal(incEval.allPassed, false);
 
+    // Unexpected extra job is rejected under strict parity evaluation
+    const withExtra = [...makePassingJobs(), { name: 'rogue-job', status: 'completed', conclusion: 'success' }];
+    const extraEval = evaluateCiJobs(withExtra, EXPECTED_CI_JOBS, 'success');
+    assert.equal(extraEval.allPassed, false);
+    assert.deepEqual(extraEval.unexpectedJobs, ['rogue-job']);
+
+    // Non-success overall conclusion is rejected even if all expected jobs look passing
+    const failedOverall = evaluateCiJobs(makePassingJobs(), EXPECTED_CI_JOBS, 'failure');
+    assert.equal(failedOverall.allPassed, false);
+
+    // Empty jobs never claim pass
+    assert.equal(evaluateCiJobs([], EXPECTED_CI_JOBS, 'success').allPassed, false);
+
     // Summary markdown verifies wording
     const failBody = generateCiSummaryComment({
       jobs: withSkipped,
@@ -55,7 +68,7 @@ describe('Pull Request CI Summary Automation', () => {
 
   test('creates summary once with PR welcome and updates existing marker comment cleanly', async () => {
     const comments = [
-      { id: 1, body: 'Random reviewer comment' }
+      { id: 1, user: { login: 'reviewer-human', type: 'User' }, body: 'Random reviewer comment' }
     ];
     let created = 0;
     let updated = 0;
@@ -68,7 +81,11 @@ describe('Pull Request CI Summary Automation', () => {
       listComments: async () => comments,
       createComment: async (num, body) => {
         created += 1;
-        const doc = { id: 50, body };
+        const doc = {
+          id: 50,
+          user: { login: 'github-actions[bot]', type: 'Bot' },
+          body
+        };
         comments.push(doc);
         return doc;
       },

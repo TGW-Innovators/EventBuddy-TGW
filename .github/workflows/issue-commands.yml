@@ -8,9 +8,11 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
+  actions: write # Required for workflow_dispatch policy re-evaluation after /level or assignment changes
 
 concurrency:
-  group: issue-commands-${{ github.repository }}-${{ github.event.issue.number }}
+  group: issue-commands-${{ github.repository }}
+  queue: max
   cancel-in-progress: false
 
 jobs:

@@ -5,16 +5,26 @@
  * - Never checks out PR-head code or executes PR scripts.
  * - Never downloads or consumes PR workflow artifacts.
  * - Uses fresh GitHub API metadata from `workflow_run` and `pulls`.
- * - Never claims all checks passed unless every expected job is present,
- *   unique, completed, and concluded with `success`.
+ * - Never claims all checks passed unless overall conclusion is `success` and
+ *   every expected job (and no unexpected job) is present, unique, completed, and successful.
  */
 
 import { EXPECTED_CI_JOBS, MARKERS, isTrustedBotComment } from './lib/constants.mjs';
 import { createGitHubClient } from './lib/github-client.mjs';
+import { createCommentWithMarkerReconciliation } from './lib/retry.mjs';
 import { resolvePullRequestFromWorkflowRun } from './lib/workflow-run-pr.mjs';
+
+export const EXPECTED_JOBS = EXPECTED_CI_JOBS;
 
 function isPermissionDeniedError(err) {
   return err?.status === 403 || /\b403\b|resource not accessible by integration/i.test(err?.message || '');
+}
+
+async function listCommentsCompat(client, prNumber) {
+  if (typeof client.listIssueComments === 'function') {
+    return client.listIssueComments(prNumber);
+  }
+  return client.listComments(prNumber);
 }
 
 export function formatConclusion(status, conclusion) {
@@ -42,15 +52,23 @@ export function formatConclusion(status, conclusion) {
  *
  * @param {Array<{ name: string, status?: string, conclusion?: string }>} jobs
  * @param {string[]} expectedJobs
+ * @param {string | null} [overallConclusion]
  */
-export function evaluateCiJobs(jobs = [], expectedJobs = EXPECTED_CI_JOBS) {
+export function evaluateCiJobs(
+  jobs = [],
+  expectedJobs = EXPECTED_CI_JOBS,
+  overallConclusion = null
+) {
+  const safeJobs = Array.isArray(jobs) ? jobs : [];
+  const expectedSet = new Set(expectedJobs);
   const counts = new Map();
-  for (const job of jobs) {
-    counts.set(job.name, (counts.get(job.name) || 0) + 1);
+  for (const job of safeJobs) {
+    counts.set(job?.name, (counts.get(job?.name) || 0) + 1);
   }
 
   const missingJobs = [];
   const duplicateJobs = [];
+  const unexpectedJobs = [];
   const failingOrIncompleteJobs = [];
 
   for (const expectedName of expectedJobs) {
@@ -62,27 +80,34 @@ export function evaluateCiJobs(jobs = [], expectedJobs = EXPECTED_CI_JOBS) {
     }
   }
 
-  for (const job of jobs) {
-    const status = job.status || 'completed';
-    if (status !== 'completed' || job.conclusion !== 'success') {
+  for (const job of safeJobs) {
+    if (!expectedSet.has(job?.name)) {
+      unexpectedJobs.push(job?.name || 'Unknown Job');
+    }
+    const status = job?.status || 'completed';
+    if (status !== 'completed' || job?.conclusion !== 'success') {
       failingOrIncompleteJobs.push({
-        name: job.name,
+        name: job?.name || 'Unknown Job',
         status,
-        conclusion: job.conclusion || 'unknown'
+        conclusion: job?.conclusion || 'unknown'
       });
     }
   }
 
+  const overallOk = overallConclusion === null || overallConclusion === 'success';
   const allPassed =
-    jobs.length > 0 &&
+    overallOk &&
+    safeJobs.length === expectedJobs.length &&
     missingJobs.length === 0 &&
     duplicateJobs.length === 0 &&
+    unexpectedJobs.length === 0 &&
     failingOrIncompleteJobs.length === 0;
 
   return {
     allPassed,
     missingJobs,
     duplicateJobs,
+    unexpectedJobs,
     failingOrIncompleteJobs
   };
 }
@@ -117,14 +142,14 @@ ${welcomeSection}### 🤖 Pull Request CI Summary
 - **Status:** Check run outcome could not be verified. Do not assume checks passed.`;
   }
 
-  const evaluation = evaluateCiJobs(jobs, expectedJobs);
+  const evaluation = evaluateCiJobs(jobs, expectedJobs, overallConclusion);
 
   const statusHeadline = evaluation.allPassed
     ? '✅ **All required CI checks passed!**'
-    : '❌ **CI checks did not cleanly pass (missing, failed, skipped, or incomplete jobs detected).**';
+    : '❌ **CI checks did not cleanly pass (missing, unexpected, failed, skipped, or incomplete jobs detected).**';
 
   const rows = jobs.map(
-    (j) => `| ${j.name} | ${formatConclusion(j.status, j.conclusion)} |`
+    (j) => `| ${j.name || 'Unknown Job'} | ${formatConclusion(j.status, j.conclusion)} |`
   );
 
   for (const missing of evaluation.missingJobs) {
@@ -132,11 +157,17 @@ ${welcomeSection}### 🤖 Pull Request CI Summary
   }
 
   const issues = [];
+  if (overallConclusion !== 'success') {
+    issues.push(`- **Workflow conclusion:** \`${overallConclusion || 'unknown'}\``);
+  }
   if (evaluation.missingJobs.length > 0) {
     issues.push(`- **Missing required jobs:** ${evaluation.missingJobs.join(', ')}`);
   }
   if (evaluation.duplicateJobs.length > 0) {
     issues.push(`- **Duplicate job entries:** ${evaluation.duplicateJobs.join(', ')}`);
+  }
+  if (evaluation.unexpectedJobs.length > 0) {
+    issues.push(`- **Unexpected job entries:** ${evaluation.unexpectedJobs.join(', ')}`);
   }
   if (evaluation.failingOrIncompleteJobs.length > 0) {
     const details = evaluation.failingOrIncompleteJobs
@@ -175,7 +206,11 @@ export async function handleWorkflowRunCompleted({ client, event }) {
   let prNumber = null;
   let pr = null;
 
-  if (run.head_sha && typeof client.getPullRequest === 'function' && typeof client.listPullRequests === 'function') {
+  if (
+    run.head_sha &&
+    typeof client.getPullRequest === 'function' &&
+    typeof client.listPullRequests === 'function'
+  ) {
     const resolution = await resolvePullRequestFromWorkflowRun({ client, run });
     if (!resolution.verified || !resolution.prNumber) {
       return {
@@ -200,20 +235,31 @@ export async function handleWorkflowRunCompleted({ client, event }) {
     pr = await client.getPullRequest(prNumber);
   }
 
-  const runUrl = run.html_url || `https://github.com/${client.owner}/${client.repo}/actions/runs/${run.id}`;
+  const runUrl =
+    run.html_url ||
+    `https://github.com/${client.owner}/${client.repo}/actions/runs/${run.id}`;
 
   let jobs = [];
   let errorMessage = null;
   try {
     jobs = await client.listWorkflowRunJobs(run.id);
+    if (!Array.isArray(jobs)) {
+      errorMessage = 'Malformed jobs payload received from GitHub API';
+      jobs = [];
+    }
   } catch (err) {
     errorMessage = err.message;
   }
 
-  const evaluation = evaluateCiJobs(jobs);
+  const overallConclusion = run.conclusion || 'unknown';
+  const evaluation = evaluateCiJobs(jobs, EXPECTED_CI_JOBS, overallConclusion);
   const ciPassed = !errorMessage && evaluation.allPassed;
 
-  const existingComments = await client.listComments(prNumber);
+  const existingComments = await listCommentsCompat(client, prNumber);
+  if (!Array.isArray(existingComments)) {
+    throw new Error(`Malformed comments payload for PR #${prNumber}`);
+  }
+
   const existingSummary = existingComments.find(
     (c) =>
       isTrustedBotComment(c) &&
@@ -228,12 +274,12 @@ export async function handleWorkflowRunCompleted({ client, event }) {
   );
 
   const commentBody = generateCiSummaryComment({
-    prAuthor: pr.user?.login,
+    prAuthor: pr?.user?.login,
     owner: client.owner,
     repo: client.repo,
     jobs,
     runUrl,
-    overallConclusion: run.conclusion || 'unknown',
+    overallConclusion,
     errorMessage,
     includeWelcome: !alreadyWelcomed
   });
@@ -248,18 +294,42 @@ export async function handleWorkflowRunCompleted({ client, event }) {
         commentId: existingSummary.id,
         ciPassed,
         hadError: Boolean(errorMessage),
+        evaluation,
         commentBody
       };
     }
 
-    const created = await client.createComment(prNumber, commentBody);
+    const writeResult = await createCommentWithMarkerReconciliation({
+      client,
+      issueNumber: prNumber,
+      body: commentBody,
+      marker: MARKERS.PR_CI_SUMMARY,
+      isTrustedComment: isTrustedBotComment
+    });
+
+    if (writeResult.reconciled && writeResult.comment?.id) {
+      await client.updateComment(writeResult.comment.id, commentBody);
+      return {
+        handled: true,
+        action: 'summary_updated',
+        reconciled: true,
+        prNumber,
+        commentId: writeResult.comment.id,
+        ciPassed,
+        hadError: Boolean(errorMessage),
+        evaluation,
+        commentBody
+      };
+    }
+
     return {
       handled: true,
       action: 'summary_created',
       prNumber,
-      commentId: created?.id,
+      commentId: writeResult.comment?.id,
       ciPassed,
       hadError: Boolean(errorMessage),
+      evaluation,
       commentBody
     };
   } catch (commentErr) {
