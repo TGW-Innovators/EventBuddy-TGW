@@ -46,8 +46,11 @@ function executeBootstrapDecision(workflowPath, trustedBaseDir, prHeadDir) {
   const bootstrapMessage = match[3];
   assert.equal(checkedPath, executedPath, 'Checked script path must match executed script path');
 
-  // Verify the workflow YAML checks out base.sha and never touches PR head
-  assert.match(workflowRaw, /ref:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
+  // Verify the workflow YAML checks out base.sha (with default_branch dispatch fallback) and never touches PR head
+  assert.match(
+    workflowRaw,
+    /ref:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha(?:\s*\|\|\s*github\.event\.repository\.default_branch)?\s*\}\}/
+  );
   assert.doesNotMatch(workflowRaw, /pull_request\.head\.(sha|ref)/);
 
   const trustedScriptAbs = path.join(trustedBaseDir, checkedPath);

@@ -553,4 +553,115 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
     assert.ok(r4.errors.some((e) => /assignee verification failed/i.test(e)));
     assert.ok(r4.errors.some((e) => /reviewer verification failed/i.test(e)));
   });
+
+  test('accurately evaluates current-head review state transitions across dismissals, changes requested, stale commits, and comments', async () => {
+    // 1. APPROVED followed by DISMISSED on same head -> must re-request review
+    const approvedThenDismissed = makePrIntakeClient({
+      pr: {
+        number: 71,
+        user: { login: 'dev', type: 'User' },
+        head: { sha: 'head-a' },
+        assignees: [{ login: 'dev' }]
+      },
+      comments: [{ id: 1, user: { login: 'github-actions[bot]' }, body: `${MARKERS.PR_INTAKE}\nHi` }],
+      reviews: [
+        { user: { login: 'maintainer-1' }, state: 'APPROVED', commit_id: 'head-a', submitted_at: '2026-05-01T10:00:00Z' },
+        { user: { login: 'maintainer-1' }, state: 'DISMISSED', commit_id: 'head-a', submitted_at: '2026-05-01T11:00:00Z' }
+      ]
+    });
+    const res1 = await handlePullRequestIntake({
+      client: approvedThenDismissed,
+      event: { action: 'reopened', pull_request: approvedThenDismissed.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+    assert.equal(res1.reviewRequest.status, 'reviewer_requested');
+    assert.equal(approvedThenDismissed.state.calls.requestReviewers, 1);
+
+    // 2. APPROVED followed by CHANGES_REQUESTED on same head -> must re-request review
+    const approvedThenChanges = makePrIntakeClient({
+      pr: {
+        number: 72,
+        user: { login: 'dev', type: 'User' },
+        head: { sha: 'head-b' },
+        assignees: [{ login: 'dev' }]
+      },
+      comments: [{ id: 1, user: { login: 'github-actions[bot]' }, body: `${MARKERS.PR_INTAKE}\nHi` }],
+      reviews: [
+        { user: { login: 'maintainer-1' }, state: 'APPROVED', commit_id: 'head-b', submitted_at: '2026-05-01T10:00:00Z' },
+        { user: { login: 'maintainer-1' }, state: 'CHANGES_REQUESTED', commit_id: 'head-b', submitted_at: '2026-05-01T12:00:00Z' }
+      ]
+    });
+    const res2 = await handlePullRequestIntake({
+      client: approvedThenChanges,
+      event: { action: 'reopened', pull_request: approvedThenChanges.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+    assert.equal(res2.reviewRequest.status, 'reviewer_requested');
+    assert.equal(approvedThenChanges.state.calls.requestReviewers, 1);
+
+    // 3. Current-head APPROVED alongside stale CHANGES_REQUESTED on an older commit (even out of array order) -> must NOT invalidate current-head approval
+    const currentApprovedWithStaleChanges = makePrIntakeClient({
+      pr: {
+        number: 73,
+        user: { login: 'dev', type: 'User' },
+        head: { sha: 'new-head-c' },
+        assignees: [{ login: 'dev' }]
+      },
+      comments: [{ id: 1, user: { login: 'github-actions[bot]' }, body: `${MARKERS.PR_INTAKE}\nHi` }],
+      reviews: [
+        { user: { login: 'maintainer-1' }, state: 'APPROVED', commit_id: 'new-head-c', submitted_at: '2026-05-02T10:00:00Z' },
+        { user: { login: 'maintainer-1' }, state: 'CHANGES_REQUESTED', commit_id: 'old-head-c', submitted_at: '2026-05-01T10:00:00Z' }
+      ]
+    });
+    const res3 = await handlePullRequestIntake({
+      client: currentApprovedWithStaleChanges,
+      event: { action: 'reopened', pull_request: currentApprovedWithStaleChanges.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+    assert.equal(res3.reviewRequest.status, 'already_approved_current_head');
+    assert.equal(currentApprovedWithStaleChanges.state.calls.requestReviewers, 0);
+
+    // 4. Standalone DISMISSED and COMMENTED reviews -> neither counts as approval
+    for (const soloState of ['DISMISSED', 'COMMENTED']) {
+      const soloClient = makePrIntakeClient({
+        pr: {
+          number: 74,
+          user: { login: 'dev', type: 'User' },
+          head: { sha: 'head-d' },
+          assignees: [{ login: 'dev' }]
+        },
+        comments: [{ id: 1, user: { login: 'github-actions[bot]' }, body: `${MARKERS.PR_INTAKE}\nHi` }],
+        reviews: [{ user: { login: 'maintainer-1' }, state: soloState, commit_id: 'head-d' }]
+      });
+      const soloRes = await handlePullRequestIntake({
+        client: soloClient,
+        event: { action: 'reopened', pull_request: soloClient.state.pr },
+        reviewerLogin: 'maintainer-1'
+      });
+      assert.equal(soloRes.reviewRequest.status, 'reviewer_requested', `Expected re-request for ${soloState}`);
+      assert.equal(soloClient.state.calls.requestReviewers, 1);
+    }
+
+    // 5. Current-head approval with no subsequent invalidating review -> skip duplicate request
+    const validCurrent = makePrIntakeClient({
+      pr: {
+        number: 75,
+        user: { login: 'dev', type: 'User' },
+        head: { sha: 'head-e' },
+        assignees: [{ login: 'dev' }]
+      },
+      comments: [{ id: 1, user: { login: 'github-actions[bot]' }, body: `${MARKERS.PR_INTAKE}\nHi` }],
+      reviews: [
+        { user: { login: 'maintainer-1' }, state: 'APPROVED', commit_id: 'head-e', submitted_at: '2026-05-03T10:00:00Z' },
+        { user: { login: 'maintainer-1' }, state: 'COMMENTED', commit_id: 'head-e', submitted_at: '2026-05-03T11:00:00Z' }
+      ]
+    });
+    const res5 = await handlePullRequestIntake({
+      client: validCurrent,
+      event: { action: 'reopened', pull_request: validCurrent.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+    assert.equal(res5.reviewRequest.status, 'already_approved_current_head');
+    assert.equal(validCurrent.state.calls.requestReviewers, 0);
+  });
 });
