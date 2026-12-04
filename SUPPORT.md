@@ -11,7 +11,7 @@ Thank you for using **EventBuddy**! This guide outlines the appropriate channels
 | **Installation & Setup Questions** | [GitHub Issues](https://github.com/TGW-Innovators/EventBuddy-TGW/issues) | Search existing issues first and review [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md). *(Note: GitHub Discussions is currently disabled in repository settings unless enabled by Project Admins.)* |
 | **Bug Reports** | [GitHub Issues](https://github.com/TGW-Innovators/EventBuddy-TGW/issues) | Use the **Bug Report** template. Include reproduction steps, logs, and environment details. |
 | **Feature Proposals** | [GitHub Issues](https://github.com/TGW-Innovators/EventBuddy-TGW/issues) | Use the **Feature Request** template. Describe the use case and proposed solution. |
-| **Documentation Clarifications** | [GitHub Issues](https://github.com/TGW-Innovators/EventBuddy-TGW/issues) | Use the **Documentation Issue** template or open a pull request after maintainer confirmation. |
+| **Documentation Clarifications** | [GitHub Issues](https://github.com/TGW-Innovators/EventBuddy-TGW/issues) | Use the **Documentation Issue** template or claim a documentation issue and open a pull request. |
 | **Security Vulnerabilities** | [SECURITY.md](SECURITY.md) | **Never report security flaws in public issues.** Follow the private reporting guidance in `SECURITY.md`. |
 
 ---

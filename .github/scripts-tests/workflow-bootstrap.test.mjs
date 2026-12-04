@@ -46,8 +46,11 @@ function executeBootstrapDecision(workflowPath, trustedBaseDir, prHeadDir) {
   const bootstrapMessage = match[3];
   assert.equal(checkedPath, executedPath, 'Checked script path must match executed script path');
 
-  // Verify the workflow YAML checks out base.sha and never touches PR head
-  assert.match(workflowRaw, /ref:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/);
+  // Verify the workflow YAML checks out base.sha (with default_branch dispatch fallback) and never touches PR head
+  assert.match(
+    workflowRaw,
+    /ref:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha(?:\s*\|\|\s*github\.event\.repository\.default_branch)?\s*\}\}/
+  );
   assert.doesNotMatch(workflowRaw, /pull_request\.head\.(sha|ref)/);
 
   const trustedScriptAbs = path.join(trustedBaseDir, checkedPath);
@@ -170,10 +173,17 @@ describe('Workflow Trusted-Base Bootstrap Security Tests', () => {
       assert.match(raw, /contents:\s*read/);
       assert.match(raw, /pull-requests:\s*write/);
       assert.doesNotMatch(raw, /issues:\s*write/);
+      assert.doesNotMatch(raw, /workflow_run\.conclusion\s*==/);
       if (wfPath.endsWith('pull-request-summary.yml')) {
         assert.match(raw, /actions:\s*read/);
       } else {
         assert.doesNotMatch(raw, /actions:\s*read/);
+      }
+      if (wfPath.endsWith('pull-request-intake.yml')) {
+        assert.match(raw, /PR_REVIEWER_LOGIN:\s*\$\{\{\s*vars\.PR_REVIEWER\s*\}\}/);
+      }
+      if (wfPath.endsWith('pull-request-labeler.yml')) {
+        assert.match(raw, /issues:\s*read/);
       }
     }
   });

@@ -134,6 +134,45 @@ describe('Pull Request Policy Validator', () => {
     assert.equal(okRes.isWocs, true);
   });
 
+  test('rejects conflicting WOCS difficulty labels on the linked issue even when PR has a single level', async () => {
+    const issueConflictClient = makePolicyClient({
+      pr: { labels: [{ name: 'wocs' }, { name: 'level 3' }] },
+      issues: {
+        42: {
+          number: 42,
+          state: 'open',
+          assignees: [{ login: 'contributor-a' }],
+          labels: [{ name: 'wocs' }, { name: 'level 1' }, { name: 'level 3' }]
+        }
+      }
+    });
+
+    const res = await validatePullRequestPolicy({ client: issueConflictClient, prNumber: 10 });
+    assert.equal(res.ok, false);
+    assert.equal(res.isWocs, true);
+    assert.ok(
+      res.errors.some((e) => e.includes('linked issue #42') && e.includes('level 1, level 3'))
+    );
+
+    const draftIssueConflictClient = makePolicyClient({
+      pr: { draft: true, body: 'Closes #42 WIP', labels: [{ name: 'wocs' }, { name: 'level 2' }] },
+      issues: {
+        42: {
+          number: 42,
+          state: 'open',
+          assignees: [{ login: 'contributor-a' }],
+          labels: [{ name: 'wocs' }, { name: 'level 1' }, { name: 'level 2' }]
+        }
+      }
+    });
+
+    const draftRes = await validatePullRequestPolicy({ client: draftIssueConflictClient, prNumber: 10 });
+    assert.equal(draftRes.ok, false);
+    assert.ok(
+      draftRes.errors.some((e) => e.includes('linked issue #42') && e.includes('level 1, level 2'))
+    );
+  });
+
   test('defers final review gates on draft PRs while rejecting conflicting labels', async () => {
     const draftClient = makePolicyClient({
       pr: { draft: true, body: 'WIP', labels: [] }

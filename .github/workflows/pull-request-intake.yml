@@ -36,12 +36,13 @@ jobs:
         with:
           node-version: 22.x
 
-      - name: Post PR contributor onboarding welcome
+      - name: Run PR intake onboarding, author assignment, and review request
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_EVENT_PATH: ${{ github.event_path }}
           DISPATCH_PR_NUMBER: ${{ github.event.inputs.pr_number }}
+          PR_REVIEWER_LOGIN: ${{ vars.PR_REVIEWER }}
         run: |
           if [ -f .github/scripts/pr-intake.mjs ]; then
             node .github/scripts/pr-intake.mjs

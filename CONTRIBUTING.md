@@ -31,11 +31,12 @@ We welcome contributions across several core areas:
 
 To ensure smooth collaboration and prevent duplicate effort:
 
-1. **Check Existing Issues**: Search the GitHub Issues and Pull Requests to verify that the issue or feature is not already being addressed.
-2. **Request Issue Assignment**:
-   - For **WOCS participants** and general contributors, ask to be assigned to an existing open issue before starting work.
-   - Comment `/claim` on the issue to record an idempotent assignment request, `/status` to check current eligibility, `/unclaim` to release your own assignment, or `/help` for the command summary.
-   - Formal assignment requires confirmation by a maintainer or mentor (`/assign @username`). Do not begin working on unassigned tasks without maintainer confirmation.
+1. **Check Existing Issues**: Search GitHub Issues and Pull Requests to verify that the issue or feature is not already being addressed.
+2. **Claim an Issue**:
+   - For **WOCS participants** and general contributors, ensure the open issue is assigned to you before starting work.
+   - Comment `/claim` on an open, unlocked, unassigned issue to assign yourself automatically. Once verified, the automation confirms your assignment and shares contributor community details.
+   - For **WOCS issues** (issues carrying `wocs` / `level 1|2|3`): the issue must carry `wocs` and one difficulty level (`level 1`, `level 2`, or `level 3`), contributors may hold at most **3 active open WOCS assignments** concurrently, and automated WOCS assignments allow **6 days (144 hours)** to open a linked PR before releasing for inactivity. Non-WOCS maintenance issues are exempt from WOCS caps and expiry.
+   - Comment `/status` to check current assignment eligibility and your active WOCS count, `/unclaim` to release your own assignment, or `/help` for the full command summary. Maintainers and mentors can still use `/assign @username` for manual assignments when needed.
    - See [docs/automation/MAINTAINER_AUTOMATION.md](docs/automation/MAINTAINER_AUTOMATION.md) for full details on issue and pull-request automation rules.
 3. **Propose Substantial Changes First**:
    - If you plan to introduce a new architectural pattern, dependency, or major workflow change, open an issue first to align with maintainers.
@@ -169,7 +170,7 @@ When your changes are tested and ready:
    - Fill out the provided [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md) completely (`## Description`, `## Summary of Changes`, `## Testing & Verification`, etc.).
    - Reference the open issue assigned to you using a GitHub closing keyword (e.g., `Closes #42`).
    - Include screenshots or screen recordings for any visible UI changes.
-   - **WOCS Labels**: Official `wocs` and `level 1` / `level 2` / `level 3` labels are applied exclusively by authorized maintainers or mentors (`/level <1|2|3>`). Do not attempt to self-assign official WOCS difficulty labels.
+   - **Automated PR Management & WOCS Labels**: Labels from your linked issue (plus file-based category labels), PR author assignment, and maintainer review requests (when ready for review) are handled automatically. Official `wocs` and `level 1` / `level 2` / `level 3` labels may only originate from a valid linked issue or be applied by authorized maintainers/mentors (`/level <1|2|3>`). Do not attempt to self-assign arbitrary WOCS difficulty labels.
 3. **Code Review**:
    - Maintainers will review your submission and may request revisions.
    - Respond constructively to feedback and push updates directly to your branch.

@@ -39,7 +39,7 @@ The project recognizes three tiers of roles:
 - **Scope**: Anyone who contributes code, tests, documentation, design, or issue feedback.
 - **Responsibilities**:
   - Follow the [Code of Conduct](CODE_OF_CONDUCT.md) and [Contributing Guide](CONTRIBUTING.md).
-  - Request issue assignment before beginning work on new features.
+  - Claim or obtain assignment on an open issue (`/claim`) before beginning work on tasks.
   - Submit tested pull requests with clear documentation.
 
 ---

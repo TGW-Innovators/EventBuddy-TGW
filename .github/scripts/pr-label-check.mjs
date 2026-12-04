@@ -133,10 +133,14 @@ if (process.env.GITHUB_EVENT_PATH && process.argv[1]?.endsWith('pr-label-check.m
       const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
       const token = process.env.GITHUB_TOKEN;
       const repo = process.env.GITHUB_REPOSITORY;
-      const prNumber = event.pull_request?.number;
+      const rawPrNumber =
+        event.pull_request?.number ??
+        process.env.DISPATCH_PR_NUMBER ??
+        event.inputs?.pr_number;
+      const prNumber = Number(rawPrNumber);
 
-      if (!token || !repo || !prNumber) {
-        console.error('Missing GITHUB_TOKEN, GITHUB_REPOSITORY, or pull_request.number.');
+      if (!token || !repo || !Number.isInteger(prNumber) || prNumber <= 0) {
+        console.error('Missing GITHUB_TOKEN, GITHUB_REPOSITORY, or valid pull_request.number.');
         process.exit(1);
       }
 

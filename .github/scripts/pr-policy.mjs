@@ -140,12 +140,17 @@ export async function validatePullRequestPolicy({ client, prNumber }) {
   }
 
   const issueLevelLabels = WOCS_LEVEL_LABELS.filter((l) =>
-    issueLabels.includes(l)
+    issueLabels.some((lbl) => lbl.toLowerCase() === l)
   );
+  if (linkedIssue && issueLevelLabels.length > 1) {
+    errors.push(
+      `Conflicting WOCS level labels found on linked issue #${linkedIssue.number}: [${issueLevelLabels.join(', ')}]. Exactly one of 'level 1', 'level 2', or 'level 3' is allowed.`
+    );
+  }
   const isWocs =
     prLabels.includes(WOCS_PROGRAM_LABEL) ||
     prLevelLabels.length > 0 ||
-    issueLabels.includes(WOCS_PROGRAM_LABEL) ||
+    issueLabels.some((lbl) => lbl.toLowerCase() === WOCS_PROGRAM_LABEL) ||
     issueLevelLabels.length > 0;
 
   // Draft PRs receive preliminary checks only; full review gates apply once ready for review
@@ -179,7 +184,7 @@ export async function validatePullRequestPolicy({ client, prNumber }) {
 
     if (!prAuthor || !assignees.includes(prAuthor)) {
       errors.push(
-        `PR author @${pr.user?.login || 'unknown'} is not assigned to linked issue #${linkedIssue.number}. Per CONTRIBUTING.md, comment '/claim' on the issue and await maintainer assignment before opening a ready PR.`
+        `PR author @${pr.user?.login || 'unknown'} is not assigned to linked issue #${linkedIssue.number}. Per CONTRIBUTING.md, comment '/claim' on the issue to assign yourself automatically (or request manual assignment via '/assign') before opening a ready PR.`
       );
     }
   }
@@ -224,10 +229,14 @@ if (process.env.GITHUB_EVENT_PATH && process.argv[1]?.endsWith('pr-policy.mjs'))
       const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
       const token = process.env.GITHUB_TOKEN;
       const repo = process.env.GITHUB_REPOSITORY;
-      const prNumber = event.pull_request?.number;
+      const rawPrNumber =
+        event.pull_request?.number ??
+        process.env.DISPATCH_PR_NUMBER ??
+        event.inputs?.pr_number;
+      const prNumber = Number(rawPrNumber);
 
-      if (!token || !repo || !prNumber) {
-        console.error('Missing GITHUB_TOKEN, GITHUB_REPOSITORY, or pull_request.number.');
+      if (!token || !repo || !Number.isInteger(prNumber) || prNumber <= 0) {
+        console.error('Missing GITHUB_TOKEN, GITHUB_REPOSITORY, or valid pull_request.number.');
         process.exit(1);
       }
 
