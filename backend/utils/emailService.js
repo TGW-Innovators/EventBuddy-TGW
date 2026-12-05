@@ -1,5 +1,6 @@
 const nodemailer = require("nodemailer");
 const { escapeHtml, sanitizeEmailUrl } = require("./emailSanitizer");
+const { getDashboardPathForRole } = require("./authRedirects");
 
 // Lazy load SendGrid/Resend to prevent initial load failures
 let sgMail = null;
@@ -181,7 +182,7 @@ const sendWelcomeEmail = async (email, name, role = "participant") => {
     process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173",
     "http://localhost:5173"
   );
-  const dashboardUrl = role === "organizer" ? `${clientUrl}/organizer/dashboard` : `${clientUrl}/participant/dashboard`;
+  const dashboardUrl = `${clientUrl}${getDashboardPathForRole(role)}`;
 
   const { subject, html, text } = emailTemplates.getWelcomeEmail({
     name,
