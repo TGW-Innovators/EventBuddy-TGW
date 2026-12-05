@@ -2,118 +2,9 @@ const express = require("express");
 const router = express.Router();
 const ScheduledEmail = require("../models/ScheduledEmail");
 const Event = require("../models/Event");
-const Registration = require("../models/Registration");
-const Submission = require("../models/Submission");
-const User = require("../models/User");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
-const { sendMailHelper } = require("../utils/emailService");
-
-/**
- * Resolves the list of recipient emails based on target audience.
- * Returns an array of { email, name } objects.
- */
-const resolveRecipients = async (scheduledEmail) => {
-  const { targetAudience, customRecipients, event } = scheduledEmail;
-
-  if (targetAudience === "custom") {
-    return customRecipients || [];
-  }
-
-  if (targetAudience === "all_registered") {
-    const registrations = await Registration.find({
-      event,
-      status: "registered",
-    }).populate("participant", "name email");
-
-    return registrations
-      .filter((r) => r.participant && r.participant.email)
-      .map((r) => ({
-        email: r.participant.email,
-        name: r.participant.name || "",
-      }));
-  }
-
-  if (targetAudience === "shortlisted") {
-    const submissions = await Submission.find({
-      event,
-      shortlistStatus: "shortlisted",
-    }).populate("participant", "name email");
-
-    return submissions
-      .filter((s) => s.participant && s.participant.email)
-      .map((s) => ({
-        email: s.participant.email,
-        name: s.participant.name || "",
-      }));
-  }
-
-  if (targetAudience === "rejected") {
-    const submissions = await Submission.find({
-      event,
-      shortlistStatus: "rejected",
-    }).populate("participant", "name email");
-
-    return submissions
-      .filter((s) => s.participant && s.participant.email)
-      .map((s) => ({
-        email: s.participant.email,
-        name: s.participant.name || "",
-      }));
-  }
-
-  return [];
-};
-
-/**
- * Executes the send logic for a scheduled email.
- * Resolves recipients, sends emails, and updates the record.
- */
-const executeEmailSend = async (scheduledEmail) => {
-  let sentCount = 0;
-  let failedCount = 0;
-  const errors = [];
-
-  try {
-    const recipients = await resolveRecipients(scheduledEmail);
-
-    if (recipients.length === 0) {
-      scheduledEmail.status = "sent";
-      scheduledEmail.sentAt = new Date();
-      scheduledEmail.sentCount = 0;
-      scheduledEmail.failedCount = 0;
-      scheduledEmail.errorLog = "No recipients found for the selected audience.";
-      await scheduledEmail.save();
-      return;
-    }
-
-    for (const recipient of recipients) {
-      try {
-        await sendMailHelper({
-          to: recipient.email,
-          subject: scheduledEmail.subject,
-          html: scheduledEmail.htmlContent,
-          text: scheduledEmail.subject, // Fallback text
-        });
-        sentCount++;
-      } catch (err) {
-        failedCount++;
-        errors.push(`${recipient.email}: ${err.message}`);
-      }
-    }
-
-    scheduledEmail.sentCount = sentCount;
-    scheduledEmail.failedCount = failedCount;
-    scheduledEmail.sentAt = new Date();
-    scheduledEmail.status = failedCount > 0 && sentCount === 0 ? "failed" : "sent";
-    scheduledEmail.errorLog = errors.length > 0 ? errors.join("\n") : "";
-    await scheduledEmail.save();
-  } catch (err) {
-    scheduledEmail.status = "failed";
-    scheduledEmail.errorLog = err.message;
-    await scheduledEmail.save();
-  }
-};
+const { dispatchScheduledEmail, cancelScheduledEmail } = require("../utils/scheduledEmailDispatcher");
 
 // @route   POST /api/email-scheduler/event/:eventId
 // @desc    Schedule a new email (Organizer only)
@@ -208,23 +99,27 @@ router.put(
         return next(new AppError("Scheduled email not found.", 404));
       }
 
-      // Verify ownership via event
       const event = await Event.findById(scheduledEmail.event);
       if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to cancel this email.", 403));
       }
 
-      if (scheduledEmail.status !== "scheduled") {
-        return next(new AppError(`Cannot cancel an email with status '${scheduledEmail.status}'.`, 400));
+      // Cancellation and dispatch compete through the same atomic status transition.
+      const cancellation = await cancelScheduledEmail(req.params.id);
+      if (!cancellation.cancelled) {
+        return next(
+          new AppError(
+            "Cannot cancel an email with status '" + cancellation.status + "'.",
+            400
+          )
+        );
       }
-
-      scheduledEmail.status = "cancelled";
-      await scheduledEmail.save();
+      const cancelledEmail = cancellation.scheduledEmail;
 
       res.status(200).json({
         success: true,
         message: "Scheduled email cancelled successfully.",
-        scheduledEmail,
+        scheduledEmail: cancelledEmail,
       });
     } catch (err) {
       next(err);
@@ -245,26 +140,39 @@ router.post(
         return next(new AppError("Scheduled email not found.", 404));
       }
 
-      // Verify ownership via event
       const event = await Event.findById(scheduledEmail.event);
       if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to send this email.", 403));
       }
 
-      if (scheduledEmail.status === "sent") {
-        return next(new AppError("This email has already been sent.", 400));
+      const result = await dispatchScheduledEmail(scheduledEmail._id, { source: "manual" });
+
+      if (!result.claimed) {
+        if (result.status === "sent") {
+          return next(new AppError("This email has already been sent.", 400));
+        }
+        if (result.status === "cancelled") {
+          return next(new AppError("Cannot send a cancelled email.", 400));
+        }
+        if (result.status === "sending") {
+          return next(new AppError("This email is already being processed.", 409));
+        }
+        if (result.status === "not_found") {
+          return next(new AppError("Scheduled email not found.", 404));
+        }
+        return next(new AppError("This email cannot be dispatched from its current state.", 409));
       }
 
-      if (scheduledEmail.status === "cancelled") {
-        return next(new AppError("Cannot send a cancelled email.", 400));
-      }
+      const processedEmail = result.scheduledEmail;
+      const message =
+        "Email processing " + (result.completed ? "finished. " : "is continuing. ") +
+        (processedEmail ? processedEmail.sentCount : 0) + " delivered, " +
+        (processedEmail ? processedEmail.failedCount : 0) + " failed.";
 
-      await executeEmailSend(scheduledEmail);
-
-      res.status(200).json({
+      res.status(result.completed ? 200 : 202).json({
         success: true,
-        message: `Email sent! ${scheduledEmail.sentCount} delivered, ${scheduledEmail.failedCount} failed.`,
-        scheduledEmail,
+        message,
+        scheduledEmail: processedEmail,
       });
     } catch (err) {
       next(err);
@@ -272,7 +180,8 @@ router.post(
   }
 );
 
-// Export the executeEmailSend function for use by the cron runner
-router.executeEmailSend = executeEmailSend;
+// Retain the router helper for any existing internal integrations.
+router.executeEmailSend = (scheduledEmail) =>
+  dispatchScheduledEmail(scheduledEmail._id, { source: "manual" });
 
 module.exports = router;
