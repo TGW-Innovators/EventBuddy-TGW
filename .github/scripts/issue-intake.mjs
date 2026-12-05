@@ -1,12 +1,13 @@
 /**
  * Issue intake automation script (Phase D1).
  * Posts one helpful onboarding comment when a human opens a new issue,
- * using a stable HTML marker to guarantee idempotency.
+ * using trusted bot authorship checks and marker-reconciled idempotency.
  */
 
-import { MARKERS } from './lib/constants.mjs';
+import { MARKERS, isTrustedBotComment } from './lib/constants.mjs';
 import { welcomeIssueComment } from './lib/response-templates.mjs';
 import { createGitHubClient } from './lib/github-client.mjs';
+import { createCommentWithMarkerReconciliation } from './lib/retry.mjs';
 
 /**
  * Handles newly opened issue events.
@@ -14,7 +15,7 @@ import { createGitHubClient } from './lib/github-client.mjs';
  * @param {object} params
  * @param {ReturnType<typeof createGitHubClient>} params.client
  * @param {object} params.event
- * @returns {Promise<{ handled: boolean, action?: string, reason?: string }>}
+ * @returns {Promise<{ handled: boolean, action?: string, reconciled?: boolean, reason?: string }>}
  */
 export async function handleIssueOpened({ client, event }) {
   const { action, issue } = event || {};
@@ -38,10 +39,21 @@ export async function handleIssueOpened({ client, event }) {
     return { handled: false, reason: 'Ignored bot or anonymous issue author' };
   }
 
-  // Re-fetch current comments; fail clearly on API error rather than posting duplicates
-  const existingComments = await client.listComments(issue.number);
+  // Re-fetch current paginated comments; fail clearly on API error rather than posting duplicates
+  const existingComments =
+    typeof client.listIssueComments === 'function'
+      ? await client.listIssueComments(issue.number)
+      : await client.listComments(issue.number);
+
+  if (!Array.isArray(existingComments)) {
+    throw new Error(`Failed to check existing comments on issue #${issue.number}: malformed comments payload`);
+  }
+
   const alreadyWelcomed = existingComments.some(
-    (c) => typeof c.body === 'string' && c.body.includes(MARKERS.ISSUE_INTAKE)
+    (c) =>
+      isTrustedBotComment(c) &&
+      typeof c.body === 'string' &&
+      c.body.includes(MARKERS.ISSUE_INTAKE)
   );
 
   if (alreadyWelcomed) {
@@ -49,7 +61,17 @@ export async function handleIssueOpened({ client, event }) {
   }
 
   const body = welcomeIssueComment(author.login, client.owner, client.repo);
-  await client.createComment(issue.number, body);
+  const writeResult = await createCommentWithMarkerReconciliation({
+    client,
+    issueNumber: issue.number,
+    body,
+    marker: MARKERS.ISSUE_INTAKE,
+    isTrustedComment: isTrustedBotComment
+  });
+
+  if (writeResult.reconciled) {
+    return { handled: true, action: 'welcome_posted', reconciled: true };
+  }
 
   return { handled: true, action: 'welcome_posted' };
 }

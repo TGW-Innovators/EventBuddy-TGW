@@ -106,7 +106,7 @@ testing:
         state: 'open',
         base: { ref: 'main' },
         user: { login: 'contributor123', type: 'User' },
-        body: 'Fixes #123\nResolves #456',
+        body: 'Fixes #123',
         labels: prLabels
       }),
       getIssue: async (num) => {
@@ -118,7 +118,7 @@ testing:
             labels: [{ name: 'bug' }, { name: 'wocs' }, { name: 'level 2' }, { name: 'backend' }]
           };
         }
-        throw new Error(`Should only resolve primary linked issue #123, not #${num}`);
+        throw new Error(`Unexpected issue fetch #${num}`);
       },
       listPullRequestFiles: async () => [
         { filename: 'backend/controllers/eventController.js' },
@@ -316,5 +316,131 @@ testing:
       () => handlePullRequestLabeling({ client: deniedClient, dispatchPrNumber: 22 }),
       /HTTP 403.*Workflow permissions/i
     );
+  });
+
+  test('filters administrative labels from linked-issue propagation, warns on malformed closing refs, and dispatches policy checks only when labels change', async () => {
+    const dispatches = [];
+    const prLabels = [];
+    const client = {
+      owner: 'TGW-Innovators',
+      repo: 'EventBuddy-TGW',
+      getPullRequest: async () => ({
+        number: 88,
+        state: 'open',
+        base: { ref: 'main' },
+        user: { login: 'dev', type: 'User' },
+        body: 'Fixes #250',
+        labels: prLabels
+      }),
+      getIssue: async () => ({
+        number: 250,
+        state: 'open',
+        labels: [
+          { name: 'wocs' },
+          { name: 'level 2' },
+          { name: 'good first issue' },
+          { name: 'help wanted' },
+          { name: 'wontfix' },
+          { name: 'duplicate' },
+          { name: 'good-pr' },
+          { name: 'bug' }
+        ]
+      }),
+      listPullRequestFiles: async () => [{ filename: 'README.md' }],
+      listRepositoryLabels: async () => [{ name: 'documentation' }],
+      addLabels: async (_num, labels) => {
+        for (const l of labels) prLabels.push({ name: l });
+      },
+      dispatchWorkflow: async (workflowFile, ref, inputs) => {
+        dispatches.push({ workflowFile, ref, inputs });
+        return null;
+      }
+    };
+
+    const res = await handlePullRequestLabeling({ client, dispatchPrNumber: 88 });
+    assert.equal(res.action, 'labels_applied');
+    assert.deepEqual(res.appliedLabels.sort(), ['bug', 'documentation', 'level 2', 'wocs']);
+    for (const adminLabel of ['good first issue', 'help wanted', 'wontfix', 'duplicate', 'good-pr']) {
+      assert.ok(!res.finalLabels.includes(adminLabel), `Must not propagate ${adminLabel}`);
+    }
+    assert.deepEqual(
+      dispatches.map((d) => d.workflowFile).sort(),
+      ['pull-request-label-check.yml', 'pull-request-policy.yml']
+    );
+
+    // Second run: no_new_labels_needed must NOT dispatch workflows (prevents loop)
+    dispatches.length = 0;
+    const second = await handlePullRequestLabeling({ client, dispatchPrNumber: 88 });
+    assert.equal(second.action, 'no_new_labels_needed');
+    assert.equal(dispatches.length, 0);
+
+    // Malformed closing ref emits clear warning
+    const malformedClient = {
+      getPullRequest: async () => ({
+        number: 89,
+        state: 'open',
+        base: { ref: 'main' },
+        user: { login: 'dev', type: 'User' },
+        body: 'Fixes #abc',
+        labels: [{ name: 'documentation' }]
+      }),
+      listPullRequestFiles: async () => [{ filename: 'README.md' }],
+      listRepositoryLabels: async () => [{ name: 'documentation' }]
+    };
+    const malRes = await handlePullRequestLabeling({ client: malformedClient, dispatchPrNumber: 89 });
+    assert.equal(malRes.linkedIssueStatus, 'malformed');
+    assert.ok(malRes.warnings.some((w) => w.includes('malformed closing issue reference')));
+  });
+
+  test('skips linked-issue label inheritance from any issue when multiple closing references exist while still applying file category labels', async () => {
+    const prLabels = [];
+    const fetchedIssues = [];
+
+    const client = {
+      owner: 'TGW-Innovators',
+      repo: 'EventBuddy-TGW',
+      getPullRequest: async () => ({
+        number: 155,
+        state: 'open',
+        base: { ref: 'main' },
+        user: { login: 'contributor-a', type: 'User' },
+        body: 'Fixes #123\nResolves #456',
+        labels: prLabels
+      }),
+      getIssue: async (num) => {
+        fetchedIssues.push(num);
+        if (num === 123) {
+          return { number: 123, state: 'open', labels: [{ name: 'wocs' }, { name: 'level 2' }, { name: 'bug' }] };
+        }
+        return { number: 456, state: 'open', labels: [{ name: 'enhancement' }, { name: 'security' }] };
+      },
+      listPullRequestFiles: async () => [
+        { filename: 'backend/routes/events.js' },
+        { filename: 'backend/tests/events.test.js' }
+      ],
+      listRepositoryLabels: async () => [
+        { name: 'backend' },
+        { name: 'testing' }
+      ],
+      addLabels: async (_num, labels) => {
+        for (const name of labels) {
+          prLabels.push({ name });
+        }
+        return prLabels;
+      }
+    };
+
+    const res = await handlePullRequestLabeling({ client, dispatchPrNumber: 155 });
+    assert.equal(res.handled, true);
+    assert.equal(res.action, 'labels_applied');
+    assert.equal(res.linkedIssueNumber, null);
+    assert.equal(res.linkedIssueStatus, 'ambiguous_multiple');
+    assert.deepEqual(fetchedIssues, []);
+    assert.deepEqual(res.inheritedLabels, []);
+    assert.deepEqual(res.appliedLabels.sort(), ['backend', 'testing']);
+    for (const excluded of ['wocs', 'level 2', 'bug', 'enhancement', 'security']) {
+      assert.ok(!res.finalLabels.includes(excluded), `Must not inherit '${excluded}' on multiple linked issues`);
+    }
+    assert.ok(res.warnings.some((w) => w.includes('links multiple issues (#123, #456)') && w.includes('ambiguity')));
   });
 });

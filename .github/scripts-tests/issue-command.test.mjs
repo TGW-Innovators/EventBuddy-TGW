@@ -34,6 +34,8 @@ function makeIssueCommandClient(overrides = {}) {
       ...(overrides.linkedIssue || {})
     },
     comments: [...(overrides.comments || [])],
+    issueEvents: [...(overrides.issueEvents || [])],
+    pullRequests: [...(overrides.pullRequests || [])],
     permissions: {
       'maintainer-1': 'maintain',
       'admin-1': 'admin',
@@ -45,10 +47,12 @@ function makeIssueCommandClient(overrides = {}) {
     },
     calls: {
       createdComments: [],
+      updatedComments: [],
       addedAssignees: [],
       removedAssignees: [],
       addedLabels: [],
-      removedLabels: []
+      removedLabels: [],
+      dispatchedWorkflows: []
     }
   };
 
@@ -69,17 +73,34 @@ function makeIssueCommandClient(overrides = {}) {
     },
     getPullRequest: async () => state.pr,
     listComments: async () => state.comments,
+    listIssueEvents: async () => state.issueEvents,
+    listOpenWocsIssuesForAssignee: async (assignee) =>
+      typeof overrides.onListOpenWocsForAssignee === 'function'
+        ? overrides.onListOpenWocsForAssignee(assignee)
+        : state.openWocsIssues || [],
+    listPullRequests: async () => state.pullRequests || [],
+    dispatchWorkflow: async (workflowFile, ref, inputs) => {
+      state.calls.dispatchedWorkflows.push({ workflowFile, ref, inputs });
+      return null;
+    },
     createComment: async (num, body) => {
       if (typeof overrides.onCreateComment === 'function') {
         overrides.onCreateComment(num, body, state);
       }
       state.calls.createdComments.push({ num, body });
-      state.comments.push({
+      const created = {
         id: state.comments.length + 1,
         body,
         user: { login: 'github-actions[bot]', type: 'Bot' }
-      });
-      return { id: state.comments.length };
+      };
+      state.comments.push(created);
+      return { id: created.id };
+    },
+    updateComment: async (commentId, body) => {
+      state.calls.updatedComments.push({ commentId, body });
+      const target = state.comments.find((c) => c.id === commentId);
+      if (target) target.body = body;
+      return { id: commentId };
     },
     addAssignees: async (num, assignees) => {
       state.calls.addedAssignees.push({ num, assignees });
@@ -90,10 +111,22 @@ function makeIssueCommandClient(overrides = {}) {
       }
       if (overrides.simulateRaceAssignee) {
         state.issue.assignees.push({ login: overrides.simulateRaceAssignee });
+        state.issueEvents.push({
+          event: 'assigned',
+          assignee: { login: overrides.simulateRaceAssignee },
+          actor: { login: 'maintainer-1', type: 'User' },
+          created_at: new Date().toISOString()
+        });
       }
       if (!overrides.skipAddAssigneesEffect) {
         for (const a of assignees) {
           state.issue.assignees.push({ login: a });
+          state.issueEvents.push({
+            event: 'assigned',
+            assignee: { login: a },
+            actor: { login: 'github-actions[bot]', type: 'Bot' },
+            created_at: new Date().toISOString()
+          });
         }
       }
       return state.issue;
@@ -104,6 +137,14 @@ function makeIssueCommandClient(overrides = {}) {
       state.issue.assignees = state.issue.assignees.filter(
         (a) => !lower.has(a.login.toLowerCase())
       );
+      for (const a of assignees) {
+        state.issueEvents.push({
+          event: 'unassigned',
+          assignee: { login: a },
+          actor: { login: 'github-actions[bot]', type: 'Bot' },
+          created_at: new Date().toISOString()
+        });
+      }
       return state.issue;
     },
     addLabels: async (num, labels) => {
@@ -560,6 +601,110 @@ describe('Issue & PR Command Automation', () => {
     await assert.rejects(
       () => isAuthorizedMaintainer(client, 'maintainer-1', []),
       /HTTP 500/
+    );
+  });
+
+  test('WOCS /claim enforces max 3 active WOCS issues while allowing non-WOCS claims beyond quota and writes expiry metadata', async () => {
+    // 1. WOCS issue at cap (3 open WOCS issues) is rejected cleanly
+    const cappedClient = makeIssueCommandClient({
+      issue: {
+        number: 80,
+        state: 'open',
+        locked: false,
+        assignees: [],
+        labels: [{ name: 'wocs' }, { name: 'level 2' }]
+      },
+      onListOpenWocsForAssignee: async () => [
+        { number: 1, title: 'First WOCS' },
+        { number: 2, title: 'Second WOCS' },
+        { number: 3, title: 'Third WOCS' }
+      ]
+    });
+
+    const cappedRes = await handleIssueComment({
+      client: cappedClient,
+      event: {
+        action: 'created',
+        issue: { number: 80 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(cappedRes.handled, false);
+    assert.equal(cappedRes.action, 'claim_rejected_max_issues');
+    assert.equal(cappedClient.state.calls.addedAssignees.length, 0);
+    assert.ok(cappedClient.state.calls.createdComments[0].body.includes('maximum concurrent limit: **3**'));
+
+    // 2. Non-WOCS maintenance issue succeeds even when user has 3 open WOCS issues
+    const nonWocsClient = makeIssueCommandClient({
+      issue: {
+        number: 81,
+        state: 'open',
+        locked: false,
+        assignees: [],
+        labels: [{ name: 'maintenance' }]
+      },
+      onListOpenWocsForAssignee: async () => [
+        { number: 1, title: 'A' },
+        { number: 2, title: 'B' },
+        { number: 3, title: 'C' }
+      ]
+    });
+    const nonWocsRes = await handleIssueComment({
+      client: nonWocsClient,
+      event: {
+        action: 'created',
+        issue: { number: 81 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(nonWocsRes.handled, true);
+    assert.equal(nonWocsRes.action, 'claimed');
+
+    // 3. Successful WOCS /claim (< 3 active) includes wocs-auto-assignment:v1 metadata & voluntary /unclaim records unclaim marker
+    const wocsClient = makeIssueCommandClient({
+      issue: {
+        number: 82,
+        state: 'open',
+        locked: false,
+        assignees: [],
+        labels: [{ name: 'wocs' }, { name: 'level 1' }]
+      },
+      pullRequests: [
+        { number: 120, state: 'open', body: 'Closes #82', base: { ref: 'main' } }
+      ],
+      onListOpenWocsForAssignee: async () => [{ number: 1, title: 'One' }]
+    });
+    const wocsClaimRes = await handleIssueComment({
+      client: wocsClient,
+      event: {
+        action: 'created',
+        issue: { number: 82 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(wocsClaimRes.handled, true);
+    assert.equal(wocsClaimRes.action, 'claimed');
+    assert.ok(
+      wocsClient.state.comments.some((c) => c.body.includes('wocs-auto-assignment:v1'))
+    );
+    assert.ok(
+      wocsClient.state.calls.dispatchedWorkflows.some(
+        (d) => d.workflowFile === 'pull-request-policy.yml' && d.inputs.pr_number === '120'
+      )
+    );
+
+    const unclaimRes = await handleIssueComment({
+      client: wocsClient,
+      event: {
+        action: 'created',
+        issue: { number: 82 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/unclaim' }
+      }
+    });
+    assert.equal(unclaimRes.handled, true);
+    assert.equal(unclaimRes.action, 'unclaimed');
+    assert.ok(
+      wocsClient.state.calls.createdComments.some((c) => c.body.includes('wocs-voluntary-unclaim:v1'))
     );
   });
 });

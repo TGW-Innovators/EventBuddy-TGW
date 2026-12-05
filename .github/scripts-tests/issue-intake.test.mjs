@@ -16,8 +16,12 @@ function makeMockClient({ comments = [], failList = false } = {}) {
       return comments;
     },
     createComment: async (issueNumber, body) => {
-      created.push({ issueNumber, body });
-      return { id: 100 };
+      created.push({
+        issueNumber,
+        body,
+        user: { login: 'github-actions[bot]', type: 'Bot' }
+      });
+      return { id: 100, body, user: { login: 'github-actions[bot]', type: 'Bot' } };
     }
   };
 }
@@ -70,21 +74,87 @@ describe('Issue Intake Automation', () => {
     assert.equal(client.created.length, 0);
   });
 
-  test('prevents duplicate welcome comments using stable HTML marker', async () => {
-    const client = makeMockClient({
-      comments: [{ id: 1, body: `${MARKERS.ISSUE_INTAKE}\nAlready welcomed` }]
+  test('prevents duplicate welcome comments using trusted bot authorship and ignores spoofed markers', async () => {
+    const trustedClient = makeMockClient({
+      comments: [
+        {
+          id: 1,
+          user: { login: 'github-actions[bot]', type: 'Bot' },
+          body: `${MARKERS.ISSUE_INTAKE}\nAlready welcomed`
+        }
+      ]
     });
 
-    const res = await handleIssueOpened({
-      client,
+    const trustedRes = await handleIssueOpened({
+      client: trustedClient,
       event: {
         action: 'opened',
         issue: { number: 13, user: { login: 'alice', type: 'User' } }
       }
     });
 
-    assert.equal(res.handled, false);
-    assert.equal(client.created.length, 0);
+    assert.equal(trustedRes.handled, false);
+    assert.equal(trustedClient.created.length, 0);
+
+    // Human spoofed marker or lookalike bot login must NOT suppress real onboarding
+    const spoofedClient = makeMockClient({
+      comments: [
+        {
+          id: 2,
+          user: { login: 'spoof-user', type: 'User' },
+          body: `${MARKERS.ISSUE_INTAKE}\nFake welcome`
+        },
+        {
+          id: 3,
+          user: { login: 'github-actions-fake[bot]', type: 'Bot' },
+          body: `${MARKERS.ISSUE_INTAKE}\nLookalike welcome`
+        }
+      ]
+    });
+
+    const spoofRes = await handleIssueOpened({
+      client: spoofedClient,
+      event: {
+        action: 'opened',
+        issue: { number: 14, user: { login: 'bob', type: 'User' } }
+      }
+    });
+
+    assert.equal(spoofRes.handled, true);
+    assert.equal(spoofedClient.created.length, 1);
+  });
+
+  test('reconciles ambiguous POST failure if trusted welcome comment already landed without posting duplicate', async () => {
+    const comments = [];
+    let createCalls = 0;
+    const client = {
+      owner: 'TGW-Innovators',
+      repo: 'EventBuddy-TGW',
+      listComments: async () => comments,
+      createComment: async (_num, body) => {
+        createCalls += 1;
+        comments.push({
+          id: 101,
+          user: { login: 'github-actions[bot]', type: 'Bot' },
+          body
+        });
+        const err = new Error('Gateway Timeout');
+        err.status = 504;
+        throw err;
+      }
+    };
+
+    const res = await handleIssueOpened({
+      client,
+      event: {
+        action: 'opened',
+        issue: { number: 15, user: { login: 'carol', type: 'User' } }
+      }
+    });
+
+    assert.equal(res.handled, true);
+    assert.equal(res.reconciled, true);
+    assert.equal(createCalls, 1);
   });
 
   test('fails clearly on GitHub API errors instead of posting duplicate welcomes', async () => {

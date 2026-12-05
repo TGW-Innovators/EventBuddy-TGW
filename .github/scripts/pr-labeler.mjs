@@ -15,18 +15,27 @@
  */
 
 import { WOCS_LEVEL_LABELS } from './lib/constants.mjs';
-import { extractAllLinkedIssueNumbers } from './lib/command-parser.mjs';
+import {
+  MALFORMED_ISSUE_REF_PATTERN,
+  extractAllLinkedIssueNumbers,
+  stripCommentsAndCode
+} from './lib/command-parser.mjs';
 import { createGitHubClient } from './lib/github-client.mjs';
 import {
   ALLOWED_CATEGORY_LABELS,
   CATEGORY_LABEL_DEFINITIONS,
+  PROPAGATABLE_ISSUE_LABELS,
   PROTECTED_MANUAL_LABELS,
   classifyChangedFiles,
   loadLabelerConfig
 } from './lib/labeler-config.mjs';
+import { revalidatePullRequestChecks } from './lib/policy-dispatch.mjs';
 import { resolvePullRequestFromWorkflowRun } from './lib/workflow-run-pr.mjs';
 
 const WOCS_LEVEL_SET = new Set(WOCS_LEVEL_LABELS.map((l) => l.toLowerCase()));
+const PROPAGATABLE_ISSUE_LABELS_LOWER = new Set(
+  [...PROPAGATABLE_ISSUE_LABELS].map((l) => l.toLowerCase())
+);
 
 function labelNameOf(label) {
   return typeof label === 'string' ? label : (label?.name || '');
@@ -72,16 +81,39 @@ function indexRepositoryLabels(repoLabels) {
 }
 
 /**
- * Resolves labels to inherit from the primary linked issue using the same primary
- * issue selection rule (`extractAllLinkedIssueNumbers(pr.body)[0]`) as pr-policy.mjs.
+ * Resolves labels to inherit strictly from a single unambiguous verified linked issue.
+ * If multiple closing issue references are present, skips linked-issue inheritance with an
+ * explicit ambiguity warning while allowing file-based category labeling to continue.
  */
 async function resolveLinkedIssueInheritance({ client, pr, existingLabels }) {
   const warnings = [];
-  const linkedIssueNumbers = extractAllLinkedIssueNumbers(pr.body);
+  const rawBody = pr.body || '';
+  const linkedIssueNumbers = extractAllLinkedIssueNumbers(rawBody);
 
   if (linkedIssueNumbers.length === 0) {
+    let linkedIssueStatus = 'none';
+    if (MALFORMED_ISSUE_REF_PATTERN.test(stripCommentsAndCode(rawBody))) {
+      linkedIssueStatus = 'malformed';
+      warnings.push(
+        `PR #${pr.number} contains a malformed closing issue reference; skipping linked-issue label inheritance.`
+      );
+    }
     return {
       linkedIssueNumber: null,
+      linkedIssueStatus,
+      inheritedCandidates: [],
+      conflictingWocsLevels: [],
+      warnings
+    };
+  }
+
+  if (linkedIssueNumbers.length > 1) {
+    warnings.push(
+      `PR #${pr.number} links multiple issues (#${linkedIssueNumbers.join(', #')}); skipping automatic linked-issue label inheritance to avoid ambiguity.`
+    );
+    return {
+      linkedIssueNumber: null,
+      linkedIssueStatus: 'ambiguous_multiple',
       inheritedCandidates: [],
       conflictingWocsLevels: [],
       warnings
@@ -104,6 +136,7 @@ async function resolveLinkedIssueInheritance({ client, pr, existingLabels }) {
       );
       return {
         linkedIssueNumber: primaryNum,
+        linkedIssueStatus: 'not_found',
         inheritedCandidates: [],
         conflictingWocsLevels: [],
         warnings
@@ -118,6 +151,7 @@ async function resolveLinkedIssueInheritance({ client, pr, existingLabels }) {
     );
     return {
       linkedIssueNumber: primaryNum,
+      linkedIssueStatus: 'referenced_is_pr',
       inheritedCandidates: [],
       conflictingWocsLevels: [],
       warnings
@@ -141,6 +175,11 @@ async function resolveLinkedIssueInheritance({ client, pr, existingLabels }) {
 
   for (const lbl of issueLabels) {
     const lower = lbl.toLowerCase();
+    // Enforce explicit propagation allowlist so administrative/triage labels
+    // (wontfix, duplicate, invalid, good first issue, help wanted, question, etc.) never propagate
+    if (!PROPAGATABLE_ISSUE_LABELS_LOWER.has(lower)) {
+      continue;
+    }
     if (WOCS_LEVEL_SET.has(lower)) {
       if (issueLevelLabels.length > 1) {
         continue;
@@ -157,6 +196,7 @@ async function resolveLinkedIssueInheritance({ client, pr, existingLabels }) {
 
   return {
     linkedIssueNumber: linkedIssue.number || primaryNum,
+    linkedIssueStatus: 'verified',
     inheritedCandidates,
     conflictingWocsLevels,
     warnings
@@ -301,6 +341,7 @@ export async function handlePullRequestLabeling({
   // 1. Provenance-aware linked issue label inheritance (independent from path allowlist)
   const {
     linkedIssueNumber,
+    linkedIssueStatus,
     inheritedCandidates,
     conflictingWocsLevels,
     warnings
@@ -339,6 +380,7 @@ export async function handlePullRequestLabeling({
       action: 'no_new_labels_needed',
       prNumber,
       linkedIssueNumber,
+      linkedIssueStatus,
       inheritedLabels: [],
       conflictingWocsLevels,
       matchedCategories,
@@ -373,6 +415,21 @@ export async function handlePullRequestLabeling({
     );
   }
 
+  // Because GITHUB_TOKEN label mutations do not re-trigger `pull_request` workflows,
+  // explicitly revalidate policy & WOCS label checks ONLY when labels actually changed.
+  let revalidation = null;
+  if (typeof client.dispatchWorkflow === 'function') {
+    revalidation = await revalidatePullRequestChecks({
+      client,
+      prNumber,
+      ref: pr.base?.ref || 'main',
+      includeLabelCheck: true
+    });
+    if (revalidation.warnings?.length > 0) {
+      warnings.push(...revalidation.warnings);
+    }
+  }
+
   const appliedLower = new Set(labelsToApply.map((l) => l.toLowerCase()));
   const appliedInherited = missingInheritedLabels.filter((l) =>
     appliedLower.has(l.toLowerCase())
@@ -383,12 +440,14 @@ export async function handlePullRequestLabeling({
     action: 'labels_applied',
     prNumber,
     linkedIssueNumber,
+    linkedIssueStatus,
     inheritedLabels: appliedInherited,
     conflictingWocsLevels,
     matchedCategories,
     appliedLabels: labelsToApply,
     bootstrappedLabels,
     finalLabels,
+    revalidation,
     warnings
   };
 }

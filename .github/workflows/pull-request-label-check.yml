@@ -11,6 +11,12 @@ on:
       - labeled
       - unlabeled
       - edited
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to validate
+        required: true
+        type: number
 
 permissions:
   contents: read
@@ -18,8 +24,8 @@ permissions:
   issues: read
 
 concurrency:
-  group: pr-label-check-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: pr-label-check-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
+  cancel-in-progress: false
 
 jobs:
   check-wocs-labels:
@@ -30,7 +36,7 @@ jobs:
       - name: Check out trusted PR base commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
 
       - name: Set up Node.js 22.x
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -42,6 +48,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_EVENT_PATH: ${{ github.event_path }}
+          DISPATCH_PR_NUMBER: ${{ github.event.inputs.pr_number }}
         run: |
           if [ -f .github/scripts/pr-label-check.mjs ]; then
             node .github/scripts/pr-label-check.mjs

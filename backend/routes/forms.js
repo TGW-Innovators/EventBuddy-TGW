@@ -8,7 +8,7 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { AI_MAX_TOKENS } = require("../utils/aiConfig");
-const { sendMailHelper } = require("../utils/emailService");
+const emailService = require("../utils/emailService");
 
 // Zod schema for generating a form
 const generateFormSchema = z.object({
@@ -198,8 +198,8 @@ router.post("/:formId/respond", async (req, res, next) => {
     }
 
     const { answers } = req.body;
-    if (!answers) {
-      return next(new AppError("Response answers are required.", 400));
+    if (!answers || typeof answers !== "object" || Array.isArray(answers)) {
+      return next(new AppError("Response answers must be a valid key-value object.", 400));
     }
 
     // Basic validation of fields
@@ -215,7 +215,7 @@ router.post("/:formId/respond", async (req, res, next) => {
     });
 
     if (form.event && form.event.organizer && form.event.organizer.email) {
-      sendMailHelper({
+      emailService.sendMailHelper({
         to: form.event.organizer.email,
         subject: `New Form Response: ${form.event.title}`,
         text: `Someone submitted a new response to your form: ${form.title}.`

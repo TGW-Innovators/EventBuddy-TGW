@@ -1,0 +1,411 @@
+process.env.NODE_ENV = "test";
+
+const { test, describe, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const express = require("express");
+const jwt = require("jsonwebtoken");
+
+const User = require("../models/User");
+const Event = require("../models/Event");
+const Registration = require("../models/Registration");
+const emailService = require("../utils/emailService");
+const { errorHandler } = require("../utils/errorHandler");
+
+function makeQuery(result, onPopulate) {
+  const query = {
+    select: () => query,
+    populate: (path) => {
+      if (onPopulate) onPopulate(path, result);
+      return query;
+    },
+    sort: () => query,
+    then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
+    catch: (reject) => Promise.resolve(result).catch(reject),
+  };
+  return query;
+}
+
+function idOf(value) {
+  return value && typeof value === "object" ? (value._id || value).toString() : value?.toString();
+}
+
+describe("Registration lifecycle integration tests", () => {
+  let server;
+  let baseUrl;
+  let registrations = [];
+  let nextRegistrationId = 1;
+  const emailCalls = {
+    registration: [],
+    invitation: [],
+    decline: [],
+  };
+
+  const users = {
+    "user-lead": {
+      _id: "user-lead",
+      id: "user-lead",
+      name: "Team Lead",
+      email: "lead@example.test",
+      role: "participant",
+      isVerified: true,
+    },
+    "user-member": {
+      _id: "user-member",
+      id: "user-member",
+      name: "Team Member",
+      email: "member@example.test",
+      role: "participant",
+      isVerified: true,
+    },
+    "user-organizer": {
+      _id: "user-organizer",
+      id: "user-organizer",
+      name: "Event Organizer",
+      email: "organizer@example.test",
+      role: "organizer",
+      isVerified: true,
+    },
+  };
+
+  const event = {
+    _id: "event-1",
+    title: "Test Hackathon",
+    organizer: "user-organizer",
+    status: "published",
+    allowSolo: true,
+    allowTeam: true,
+    minTeamSize: 2,
+    maxTeamSize: 4,
+    maxParticipants: null,
+    registrationStart: null,
+    registrationEnd: null,
+  };
+
+  const originals = {
+    userFindById: User.findById,
+    userFindOne: User.findOne,
+    eventFindById: Event.findById,
+    registrationFindOne: Registration.findOne,
+    registrationFindById: Registration.findById,
+    registrationCreate: Registration.create,
+    registrationCountDocuments: Registration.countDocuments,
+    sendRegistrationConfirmationEmail: emailService.sendRegistrationConfirmationEmail,
+    sendTeamInvitationEmail: emailService.sendTeamInvitationEmail,
+    sendDeclineNotificationEmail: emailService.sendDeclineNotificationEmail,
+  };
+
+  const signToken = (userId) =>
+    jwt.sign({ id: userId }, process.env.JWT_SECRET, { expiresIn: "1h" });
+
+  const headersFor = (userId) => ({
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${signToken(userId)}`,
+  });
+
+  const createRegistrationDocument = (payload) => {
+    const document = {
+      _id: `registration-${nextRegistrationId++}`,
+      ...payload,
+      teamMembers: payload.teamMembers || [],
+      save: async function () {
+        const index = registrations.findIndex((item) => item._id === this._id);
+        if (index === -1) registrations.push(this);
+        else registrations[index] = this;
+        return this;
+      },
+    };
+    registrations.push(document);
+    return document;
+  };
+
+  const findRegistration = (filter) =>
+    registrations.find((registration) => {
+      if (filter.event && idOf(registration.event) !== idOf(filter.event)) return false;
+      if (filter.participant && idOf(registration.participant) !== idOf(filter.participant)) return false;
+      if (filter.status && registration.status !== filter.status) return false;
+
+      if (filter.$or) {
+        const matchesAny = filter.$or.some((clause) => {
+          if (clause.participant) {
+            return idOf(registration.participant) === idOf(clause.participant);
+          }
+          if (clause["teamMembers.email"]) {
+            return registration.teamMembers.some(
+              (member) => member.email.toLowerCase() === clause["teamMembers.email"].toLowerCase()
+            );
+          }
+          return false;
+        });
+        if (!matchesAny) return false;
+      }
+
+      return true;
+    }) || null;
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || "registration-test-jwt-secret-at-least-32-characters";
+
+    User.findById = (id) => makeQuery(users[idOf(id)] || null);
+    User.findOne = async (filter) =>
+      Object.values(users).find(
+        (user) => user.email.toLowerCase() === filter.email?.toLowerCase()
+      ) || null;
+
+    Event.findById = (id) =>
+      makeQuery(idOf(id) === event._id ? event : null);
+
+    Registration.findOne = (filter) => makeQuery(findRegistration(filter));
+    Registration.findById = (id) => {
+      const document = registrations.find((item) => item._id === idOf(id)) || null;
+      return makeQuery(document, (path, result) => {
+        if (!result) return;
+        if (path === "event" && typeof result.event === "string") {
+          result.event = event;
+        }
+        if (path === "participant" && typeof result.participant === "string") {
+          result.participant = users[result.participant] || result.participant;
+        }
+      });
+    };
+    Registration.countDocuments = async (filter) =>
+      registrations.filter((item) =>
+        idOf(item.event) === idOf(filter.event) && item.status === filter.status
+      ).length;
+    Registration.create = async (payload) => createRegistrationDocument(payload);
+
+    emailService.sendRegistrationConfirmationEmail = async (...args) => {
+      emailCalls.registration.push(args);
+    };
+    emailService.sendTeamInvitationEmail = async (...args) => {
+      emailCalls.invitation.push(args);
+    };
+    emailService.sendDeclineNotificationEmail = async (...args) => {
+      emailCalls.decline.push(args);
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use("/api/registrations", require("../routes/registrations"));
+    app.use(errorHandler);
+
+    await new Promise((resolve) => {
+      server = http.createServer(app);
+      server.listen(0, "127.0.0.1", () => {
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  beforeEach(() => {
+    registrations = [];
+    nextRegistrationId = 1;
+    emailCalls.registration = [];
+    emailCalls.invitation = [];
+    emailCalls.decline = [];
+  });
+
+  after(async () => {
+    User.findById = originals.userFindById;
+    User.findOne = originals.userFindOne;
+    Event.findById = originals.eventFindById;
+    Registration.findOne = originals.registrationFindOne;
+    Registration.findById = originals.registrationFindById;
+    Registration.create = originals.registrationCreate;
+    Registration.countDocuments = originals.registrationCountDocuments;
+    emailService.sendRegistrationConfirmationEmail = originals.sendRegistrationConfirmationEmail;
+    emailService.sendTeamInvitationEmail = originals.sendTeamInvitationEmail;
+    emailService.sendDeclineNotificationEmail = originals.sendDeclineNotificationEmail;
+
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  test("Registration model validates solo and team states and rejects invalid enums", () => {
+    const validSolo = new Registration({
+      event: "64b000000000000000000001",
+      participant: "64b000000000000000000002",
+      registrationType: "solo",
+      status: "registered",
+    });
+    assert.equal(validSolo.validateSync(), undefined);
+
+    const validTeam = new Registration({
+      event: "64b000000000000000000001",
+      participant: "64b000000000000000000002",
+      registrationType: "team",
+      teamName: "Builders",
+      teamMembers: [
+        {
+          name: "Lead",
+          email: "lead@example.test",
+          status: "accepted",
+        },
+        {
+          name: "Member",
+          email: "member@example.test",
+          status: "pending",
+        },
+      ],
+      status: "pending",
+    });
+    assert.equal(validTeam.validateSync(), undefined);
+
+    const invalid = new Registration({
+      event: "64b000000000000000000001",
+      participant: "64b000000000000000000002",
+      registrationType: "duo",
+      status: "unknown",
+    });
+    const validationError = invalid.validateSync();
+    assert.ok(validationError);
+    assert.ok(validationError.errors.registrationType);
+    assert.ok(validationError.errors.status);
+  });
+
+  test("creates a solo registration and sends a confirmation email through the stub", async () => {
+    const response = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "POST",
+      headers: headersFor("user-lead"),
+      body: JSON.stringify({ registrationType: "solo" }),
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 201);
+    assert.equal(body.registration.registrationType, "solo");
+    assert.equal(body.registration.status, "registered");
+    assert.equal(registrations.length, 1);
+    assert.equal(emailCalls.registration.length, 1);
+    assert.deepEqual(emailCalls.registration[0], [
+      "lead@example.test",
+      "Team Lead",
+      "Test Hackathon",
+    ]);
+  });
+
+  test("creates a pending team registration and sends one invitation per teammate", async () => {
+    const response = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "POST",
+      headers: headersFor("user-lead"),
+      body: JSON.stringify({
+        registrationType: "team",
+        teamName: "Build Squad",
+        teamMembers: [{ name: "Team Member", email: "MEMBER@example.test" }],
+      }),
+    });
+    const body = await response.json();
+
+    assert.equal(response.status, 201);
+    assert.equal(body.registration.status, "pending");
+    assert.equal(body.registration.registrationType, "team");
+    assert.equal(body.registration.teamName, "Build Squad");
+    assert.deepEqual(
+      body.registration.teamMembers.map((member) => member.status),
+      ["accepted", "pending"]
+    );
+    assert.equal(body.registration.teamMembers[1].email, "member@example.test");
+    assert.equal(emailCalls.invitation.length, 1);
+    assert.match(emailCalls.invitation[0][4], /action=accept/);
+    assert.match(emailCalls.invitation[0][5], /action=decline/);
+    assert.equal(emailCalls.registration.length, 0);
+  });
+
+  test("rejects a duplicate active registration for the same participant and event", async () => {
+    const first = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "POST",
+      headers: headersFor("user-lead"),
+      body: JSON.stringify({ registrationType: "solo" }),
+    });
+    assert.equal(first.status, 201);
+
+    const duplicate = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "POST",
+      headers: headersFor("user-lead"),
+      body: JSON.stringify({ registrationType: "solo" }),
+    });
+    const body = await duplicate.json();
+
+    assert.equal(duplicate.status, 400);
+    assert.match(body.message, /already registered/i);
+    assert.equal(registrations.length, 1);
+    assert.equal(emailCalls.registration.length, 1);
+  });
+
+  test("accepts an invitation and confirms the registration after every teammate accepts", async () => {
+    const created = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "POST",
+      headers: headersFor("user-lead"),
+      body: JSON.stringify({
+        registrationType: "team",
+        teamName: "Accepted Team",
+        teamMembers: [{ name: "Team Member", email: "member@example.test" }],
+      }),
+    });
+    assert.equal(created.status, 201);
+    const registration = registrations[0];
+
+    const response = await fetch(
+      `${baseUrl}/api/registrations/invitation/${registration._id}/respond?email=member%40example.test&action=accept`,
+      { redirect: "manual" }
+    );
+    const updated = registrations[0];
+
+    assert.equal(response.status, 302);
+    assert.match(response.headers.get("location"), /status=accepted/);
+    assert.equal(updated.teamMembers[1].status, "accepted");
+    assert.equal(updated.teamMembers[1].user, "user-member");
+    assert.equal(updated.status, "registered");
+    assert.equal(emailCalls.registration.length, 2);
+  });
+
+  test("declining a team invitation cancels the registration and notifies leader and organizer", async () => {
+    const created = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "POST",
+      headers: headersFor("user-lead"),
+      body: JSON.stringify({
+        registrationType: "team",
+        teamName: "Declined Team",
+        teamMembers: [{ name: "Team Member", email: "member@example.test" }],
+      }),
+    });
+    assert.equal(created.status, 201);
+    const registration = registrations[0];
+
+    const response = await fetch(
+      `${baseUrl}/api/registrations/invitation/${registration._id}/respond?email=member%40example.test&action=decline`,
+      { redirect: "manual" }
+    );
+
+    assert.equal(response.status, 302);
+    assert.match(response.headers.get("location"), /status=declined/);
+    assert.equal(registration.teamMembers[1].status, "declined");
+    assert.equal(registration.status, "cancelled");
+    assert.equal(emailCalls.decline.length, 2);
+  });
+
+  test("cancels an existing registration and rejects cancellation when none exists", async () => {
+    const created = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "POST",
+      headers: headersFor("user-lead"),
+      body: JSON.stringify({ registrationType: "solo" }),
+    });
+    assert.equal(created.status, 201);
+
+    const cancelled = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "DELETE",
+      headers: headersFor("user-lead"),
+    });
+    assert.equal(cancelled.status, 200);
+    assert.equal(registrations[0].status, "cancelled");
+
+    registrations = [];
+    const missing = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "DELETE",
+      headers: headersFor("user-lead"),
+    });
+    assert.equal(missing.status, 404);
+  });
+});

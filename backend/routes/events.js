@@ -32,6 +32,13 @@ const eventValidationSchema = z.object({
   category: z.enum(["hackathon", "seminar", "conference", "workshop", "competition", "other"]),
   eventType: z.enum(["virtual", "physical", "hybrid"]),
   location: z.string().optional().default(""),
+  locationGeo: z.object({
+    type: z.literal("Point").optional().default("Point"),
+    coordinates: z.tuple([
+      z.number().min(-180, "Longitude must be between -180 and 180").max(180, "Longitude must be between -180 and 180"),
+      z.number().min(-90, "Latitude must be between -90 and 90").max(90, "Latitude must be between -90 and 90"),
+    ]),
+  }).optional(),
   virtualLink: z.string().optional().default(""),
   registrationStart: z.string().nullable().optional(),
   registrationEnd: z.string().nullable().optional(),
@@ -204,9 +211,28 @@ router.get("/organizer/stats", protect, authorize("organizer", "admin"), async (
 // @desc    Find events near geolocation coordinates with radius filter & distance calculation
 router.get("/nearby", async (req, res, next) => {
   try {
-    const lat = parseFloat(req.query.lat);
-    const lng = parseFloat(req.query.lng);
-    const radiusKm = parseFloat(req.query.radius) || 50;
+    const hasLat = req.query.lat !== undefined && req.query.lat !== "";
+    const hasLng = req.query.lng !== undefined && req.query.lng !== "";
+    const lat = hasLat ? Number(req.query.lat) : NaN;
+    const lng = hasLng ? Number(req.query.lng) : NaN;
+
+    if (hasLat !== hasLng) {
+      return next(new AppError("Both lat and lng query parameters are required together.", 400));
+    }
+
+    if (hasLat && (!Number.isFinite(lat) || lat < -90 || lat > 90)) {
+      return next(new AppError("Invalid latitude. Must be between -90 and 90.", 400));
+    }
+    if (hasLng && (!Number.isFinite(lng) || lng < -180 || lng > 180)) {
+      return next(new AppError("Invalid longitude. Must be between -180 and 180.", 400));
+    }
+
+    const hasRadius = req.query.radius !== undefined && req.query.radius !== "";
+    const radiusKm = hasRadius ? Number(req.query.radius) : 50;
+    if (!Number.isFinite(radiusKm) || radiusKm <= 0) {
+      return next(new AppError("Invalid radius. Must be a positive number.", 400));
+    }
+
     const { category, status } = req.query;
 
     const query = {
@@ -262,7 +288,11 @@ router.get("/nearby", async (req, res, next) => {
           distanceKm: distance !== null ? Math.round(distance * 10) / 10 : null,
         };
       })
-      .filter((e) => e.distanceKm === null || e.distanceKm <= radiusKm)
+      // Policy:
+      // - Virtual events have no physical coordinates and are included with distanceKm = 0.
+      // - Physical/hybrid events without valid non-[0,0] coordinates receive distanceKm = null
+      //   and are excluded from radius-based nearby results.
+      .filter((e) => e.distanceKm !== null && e.distanceKm <= radiusKm)
       .sort((a, b) => {
         if (a.distanceKm === null) return 1;
         if (b.distanceKm === null) return -1;
