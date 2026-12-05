@@ -146,10 +146,10 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
       id: sub._id.toString(),
       title: (sub.projectTitle || "").substring(0, MAX_TITLE_CHARS),
       description: (sub.projectDescription || "").substring(0, MAX_DESC_CHARS),
-      technicalScore: sub.aiAnalysis?.technicalScore ?? (sub.aiDomains?.technical ? sub.aiDomains.technical / 10 : 5),
-      designScore: sub.aiAnalysis?.designScore ?? (sub.aiDomains?.design ? sub.aiDomains.design / 10 : 5),
-      viabilityScore: sub.aiAnalysis?.viabilityScore ?? (sub.aiDomains?.viability ? sub.aiDomains.viability / 10 : 5),
-      overallScore: sub.aiAnalysis?.overallScore ?? (sub.aiScore ? sub.aiScore / 10 : 5),
+      technicalScore: sub.aiAnalysis?.technicalScore ?? (Number.isFinite(sub.aiDomains?.technical) ? sub.aiDomains.technical / 10 : 5),
+      designScore: sub.aiAnalysis?.designScore ?? (Number.isFinite(sub.aiDomains?.design) ? sub.aiDomains.design / 10 : 5),
+      viabilityScore: sub.aiAnalysis?.viabilityScore ?? (Number.isFinite(sub.aiDomains?.viability) ? sub.aiDomains.viability / 10 : 5),
+      overallScore: sub.aiAnalysis?.overallScore ?? (Number.isFinite(sub.aiScore) ? sub.aiScore / 10 : 5),
       domain: (sub.aiAnalysis?.domain || "General").substring(0, 50),
       summary: (sub.aiAnalysis?.summary || sub.projectDescription || "").substring(0, MAX_SUMMARY_CHARS)
     });

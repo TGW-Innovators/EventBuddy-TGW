@@ -10,6 +10,7 @@ const { upload, validateFileContent } = require("../middlewares/fileUpload");
 const storageService = require("../utils/storageService");
 const screeningQueue = require("../utils/screeningQueue");
 const aiService = require("../utils/aiService");
+const { isEligibleForAiShortlist } = require("../utils/shortlistEligibility");
 const { sendMailHelper } = require("../utils/emailService");
 
 const SHORTLIST_QUALIFYING_STATUSES = new Set(["shortlisted", "winner"]);
@@ -515,27 +516,54 @@ router.post(
         return next(new AppError("Please provide a prompt guiding shortlist criteria.", 400));
       }
 
-      const submissions = await Submission.find({ event: event._id });
+      const allSubmissions = await Submission.find({ event: event._id });
+
+      // Only successfully screened submissions with valid scores are eligible.
+      const submissions = allSubmissions.filter(isEligibleForAiShortlist);
 
       const shortlistResult = await aiService.generateShortlistFromPrompt(submissions, prompt);
 
+      // Accept only IDs returned by the AI that belong to eligible submissions.
+      const eligibleIdSet = new Set(
+        submissions.map((submission) => submission._id.toString())
+      );
+
+      const eligibleMatchedIds = [
+        ...new Set(
+          (shortlistResult.shortlistedIds || [])
+            .map((id) => id.toString())
+            .filter((id) => eligibleIdSet.has(id))
+        ),
+      ];
+
       if (updateStatus) {
-        // Bulk update shortlist status: matched submissions shortlisted, unmatched rejected
-        const matchedIds = shortlistResult.shortlistedIds;
-        const matchedSet = new Set(matchedIds.map((id) => id.toString()));
+        // Only eligible submissions can have their shortlist status changed.
+        const matchedIds = eligibleMatchedIds;
+        const matchedSet = new Set(matchedIds);
+
+        const unmatchedEligibleIds = submissions
+          .map((submission) => submission._id.toString())
+          .filter((id) => !matchedSet.has(id));
+
         const demotedSubmissions = submissions.filter(
-          (s) => isSubmissionShortlisted(s) && !matchedSet.has(s._id.toString())
+          (submission) =>
+            isSubmissionShortlisted(submission) &&
+            !matchedSet.has(submission._id.toString())
         );
 
-        await Submission.updateMany(
-          { event: event._id, _id: { $in: matchedIds } },
-          { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
-        );
+        if (matchedIds.length > 0) {
+          await Submission.updateMany(
+            { event: event._id, _id: { $in: matchedIds } },
+            { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
+          );
+        }
 
-        await Submission.updateMany(
-          { event: event._id, _id: { $nin: matchedIds } },
-          { $set: { shortlistStatus: "rejected", status: "rejected" } }
-        );
+        if (unmatchedEligibleIds.length > 0) {
+          await Submission.updateMany(
+            { event: event._id, _id: { $in: unmatchedEligibleIds } },
+            { $set: { shortlistStatus: "rejected", status: "rejected" } }
+          );
+        }
 
         if (demotedSubmissions.length > 0) {
           try {
@@ -554,12 +582,12 @@ router.post(
       // Refetch matches to return fresh status values
       const matchedSubmissions = await Submission.find({
         event: event._id,
-        _id: { $in: shortlistResult.shortlistedIds }
+        _id: { $in: eligibleMatchedIds }
       }).populate("participant", "name email").populate("track", "name");
 
       res.status(200).json({
         success: true,
-        matchedCount: shortlistResult.totalCount,
+        matchedCount: eligibleMatchedIds.length,
         rationale: shortlistResult.rationale,
         shortlisted: matchedSubmissions,
       });
