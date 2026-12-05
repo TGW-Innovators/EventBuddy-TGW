@@ -65,6 +65,10 @@ const eventSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+    registrationRevision: {
+      type: Number,
+      select: false,
+    },
     status: {
       type: String,
       enum: ["draft", "published", "ongoing", "completed", "cancelled"],
