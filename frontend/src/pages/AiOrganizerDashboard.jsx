@@ -13,6 +13,12 @@ import {
   FileSpreadsheet, FileText, Settings
 } from "lucide-react";
 import Navbar from "../components/layout/Navbar";
+import {
+  getScreeningState,
+  getScreeningCounts,
+  isScreeningActive,
+  isScreeningComplete,
+} from "../utils/screeningStatus.js";
 
 const COLORS = ["#8b5cf6", "#10b981", "#3b82f6", "#f59e0b", "#ec4899", "#64748b"];
 
@@ -124,23 +130,24 @@ const AiOrganizerDashboard = () => {
     fetchData();
   }, [id]);
 
-  // Background polling for screening_pending submissions
+  // Keep polling for both queued and actively processing screenings.
+  const activeScreenings = submissions.filter(isScreeningActive);
+  const failedScreenings = submissions.filter(
+    (submission) => getScreeningState(submission) === "failed"
+  );
+  const hasActiveScreening = activeScreenings.length > 0;
+
   useEffect(() => {
-    const hasPending = submissions.some(sub => sub.status === "screening_pending");
-    
-    if (hasPending) {
-      setPolling(true);
-      const interval = setInterval(() => {
-        fetchData(false);
-      }, 5000); // Poll every 5s
-      return () => {
-        clearInterval(interval);
-        setPolling(false);
-      };
-    } else {
-      setPolling(false);
-    }
-  }, [submissions]);
+    setPolling(hasActiveScreening);
+    if (!hasActiveScreening) return undefined;
+
+    const interval = setInterval(() => {
+      fetchData(false);
+    }, 5000);
+
+    // Always stop polling when the event changes or the dashboard unmounts.
+    return () => clearInterval(interval);
+  }, [hasActiveScreening, id]);
 
   const handleReScreen = async (subId) => {
     try {
@@ -148,7 +155,7 @@ const AiOrganizerDashboard = () => {
       if (res.data && res.data.success) {
         toast.success("AI screening queued! Analysis started in the background.");
         // Instantly update status locally to show spinner
-        setSubmissions(prev => prev.map(sub => sub._id === subId ? { ...sub, status: "screening_pending" } : sub));
+        setSubmissions(prev => prev.map(sub => sub._id === subId ? { ...sub, status: "screening_pending", screeningStatus: "queued" } : sub));
       }
     } catch (err) {
       toast.error("Failed to re-screen project.");
@@ -163,7 +170,7 @@ const AiOrganizerDashboard = () => {
       const res = await api.post(`/submissions/event/${id}/batch-screen`);
       if (res.data && res.data.success) {
         toast.success(res.data.message || "Bulk AI screening queued successfully!");
-        setSubmissions(prev => prev.map(sub => ({ ...sub, status: "screening_pending" })));
+        setSubmissions(prev => prev.map(sub => ({ ...sub, status: "screening_pending", screeningStatus: "queued" })));
       }
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to trigger bulk screening.");
@@ -212,12 +219,15 @@ const AiOrganizerDashboard = () => {
 
   // Calculations
   const totalCount = submissions.length;
-  const screenedCount = submissions.filter(s => s.status !== "screening_pending").length;
-  const pendingCount = submissions.filter(s => s.status === "screening_pending").length;
+  const screeningCounts = getScreeningCounts(submissions);
+  const screenedCount = screeningCounts.completed;
+  const activeCount = screeningCounts.active;
   const screenedPercent = totalCount > 0 ? Math.round((screenedCount / totalCount) * 100) : 0;
   const shortlistedCount = submissions.filter(s => s.shortlistStatus === "shortlisted").length;
   
-  const screenedWithScores = submissions.filter(s => s.aiScore !== null);
+  const screenedWithScores = submissions.filter(
+    (submission) => isScreeningComplete(submission) && Number.isFinite(submission.aiScore)
+  );
   const avgOverallScore = screenedWithScores.length > 0 
     ? (screenedWithScores.reduce((acc, curr) => acc + curr.aiScore, 0) / screenedWithScores.length).toFixed(1)
     : "N/A";
@@ -362,11 +372,40 @@ const AiOrganizerDashboard = () => {
         </div>
 
         {/* Dynamic Queue Warning */}
-        {pendingCount > 0 && (
+        {activeCount > 0 && (
           <div className="flex items-center gap-3 p-4 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-2xl text-xs sm:text-sm">
             <RefreshCw className="h-5 w-5 animate-spin shrink-0" />
             <div>
-              <strong className="font-bold">Background Job Active</strong>: Currently evaluating {pendingCount} project(s) via OpenRouter. Dashboard charts and tables will reload automatically as screening reports conclude.
+              <strong className="font-bold">Background Screening Active</strong>: {screeningCounts.queued} queued and {screeningCounts.processing} processing project(s). The dashboard will refresh until each screening completes or fails.
+            </div>
+          </div>
+        )}
+
+        {(activeScreenings.length > 0 || failedScreenings.length > 0) && (
+          <div className="glass-card p-5 border border-white/5 bg-white/[0.01] space-y-3">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">AI Screening Activity</h3>
+            <div className="space-y-2">
+              {[...activeScreenings, ...failedScreenings].map((submission) => {
+                const state = getScreeningState(submission);
+                const stateStyles = {
+                  queued: "bg-amber-500/10 text-amber-400 border-amber-500/20",
+                  processing: "bg-blue-500/10 text-blue-400 border-blue-500/20",
+                  failed: "bg-red-500/10 text-red-400 border-red-500/20",
+                };
+                return (
+                  <div key={submission._id} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-white/5 bg-slate-950/40 px-3 py-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-200 truncate">{submission.projectTitle || "Untitled submission"}</p>
+                      {state === "failed" && (submission.screeningLastError || submission.aiFeedback) && (
+                        <p className="text-[10px] text-red-300/80 mt-1 break-words">{submission.screeningLastError || submission.aiFeedback}</p>
+                      )}
+                    </div>
+                    <span className={`self-start sm:self-auto shrink-0 rounded-full border px-2 py-1 text-[9px] font-bold uppercase tracking-wider ${stateStyles[state]}`}>
+                      {state}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
