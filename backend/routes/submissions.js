@@ -1,9 +1,11 @@
 const express = require("express");
+const { isObjectIdOrHexString } = require("mongoose");
 const router = express.Router();
 const Submission = require("../models/Submission");
 const Event = require("../models/Event");
 const Registration = require("../models/Registration");
 const Track = require("../models/Track");
+const Round = require("../models/Round");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { upload, validateFileContent } = require("../middlewares/fileUpload");
@@ -134,6 +136,20 @@ router.post(
 
       if (!projectTitle || !projectDescription) {
         return next(new AppError("Project title and description are required.", 400));
+      }
+
+      if (
+        trackId &&
+        (!isObjectIdOrHexString(trackId) || !(await Track.exists({ _id: trackId, event: event._id })))
+      ) {
+        return next(new AppError("Invalid track for this event.", 400));
+      }
+
+      if (
+        roundId &&
+        (!isObjectIdOrHexString(roundId) || !(await Round.exists({ _id: roundId, event: event._id })))
+      ) {
+        return next(new AppError("Invalid round for this event.", 400));
       }
 
       // Upload file via storage service only after request validation succeeds

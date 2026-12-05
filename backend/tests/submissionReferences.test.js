@@ -1,0 +1,116 @@
+const { test, mock, after } = require("node:test");
+const assert = require("node:assert/strict");
+const Event = require("../models/Event");
+const Registration = require("../models/Registration");
+const Round = require("../models/Round");
+const Submission = require("../models/Submission");
+const Track = require("../models/Track");
+const storageService = require("../utils/storageService");
+const screeningQueue = require("../utils/screeningQueue");
+const emailService = require("../utils/emailService");
+const emailTemplates = require("../templates/emails/emailTemplates");
+
+// Keep confirmation email generation and delivery outside these route tests.
+const originalConfirmation = Object.getOwnPropertyDescriptor(emailTemplates, "submissionConfirmationTemplate");
+Object.defineProperty(emailTemplates, "submissionConfirmationTemplate", {
+  value: () => "<p>Submission received</p>",
+  configurable: true,
+});
+mock.method(emailService, "sendMailHelper", async () => {});
+after(() => {
+  mock.restoreAll();
+  if (originalConfirmation) {
+    Object.defineProperty(emailTemplates, "submissionConfirmationTemplate", originalConfirmation);
+  } else {
+    delete emailTemplates.submissionConfirmationTemplate;
+  }
+});
+
+const submissionsRouter = require("../routes/submissions");
+const createSubmission = submissionsRouter.stack.find(
+  ({ route }) => route?.path === "/event/:eventId" && route.methods.post
+).route.stack.at(-1).handle;
+
+const eventId = "000000000000000000000001";
+const trackId = "000000000000000000000002";
+const roundId = "000000000000000000000003";
+
+function mockSubmissionServices(t, { trackEvent = eventId, roundEvent = eventId } = {}) {
+  t.mock.method(Event, "findById", async () => ({ _id: eventId, status: "published", title: "Practice Event" }));
+  t.mock.method(Registration, "findOne", async () => ({ participant: "participant", registrationType: "individual" }));
+  t.mock.method(Submission, "findOne", async () => null);
+  t.mock.method(screeningQueue, "enqueue", () => {});
+
+  return {
+    findTrack: t.mock.method(Track, "exists", async (filter) =>
+      filter._id === trackId && filter.event === trackEvent ? { _id: trackId } : null),
+    findRound: t.mock.method(Round, "exists", async (filter) =>
+      filter._id === roundId && filter.event === roundEvent ? { _id: roundId } : null),
+    upload: t.mock.method(storageService, "upload", async () => "https://example.test/submission.pdf"),
+    save: t.mock.method(Submission, "create", async (data) => ({ _id: "submission", ...data })),
+  };
+}
+
+async function submitWith(references) {
+  const req = {
+    params: { eventId },
+    user: { _id: "participant", name: "Participant", email: "participant@example.test" },
+    body: { projectTitle: "Project", projectDescription: "Description", ...references },
+    file: { originalname: "submission.pdf", size: 10 },
+  };
+  const result = {};
+  const res = {
+    status(code) {
+      result.status = code;
+      return this;
+    },
+    json(data) {
+      result.data = data;
+    },
+  };
+  await createSubmission(req, res, (error) => {
+    result.error = error;
+  });
+  return result;
+}
+
+test("submission creation scopes both optional references to the current event", async (t) => {
+  const { findTrack, findRound, save } = mockSubmissionServices(t);
+
+  const result = await submitWith({ trackId, roundId });
+
+  assert.equal(result.status, 201);
+  assert.deepEqual(findTrack.mock.calls[0].arguments, [{ _id: trackId, event: eventId }]);
+  assert.deepEqual(findRound.mock.calls[0].arguments, [{ _id: roundId, event: eventId }]);
+  assert.equal(save.mock.calls[0].arguments[0].track, trackId);
+  assert.equal(save.mock.calls[0].arguments[0].round, roundId);
+});
+
+test("submission creation accepts omitted and empty optional references", async (t) => {
+  const { findTrack, findRound, save } = mockSubmissionServices(t);
+
+  const result = await submitWith({ roundId: "" });
+
+  assert.equal(result.status, 201);
+  assert.equal(findTrack.mock.callCount(), 0);
+  assert.equal(findRound.mock.callCount(), 0);
+  assert.equal(save.mock.calls[0].arguments[0].track, null);
+  assert.equal(save.mock.calls[0].arguments[0].round, null);
+});
+
+for (const { label, references, available, model } of [
+  { label: "track outside the event", references: { trackId }, available: { trackEvent: "another-event" }, model: "track" },
+  { label: "round missing from the event", references: { trackId, roundId }, available: { roundEvent: null }, model: "round" },
+  { label: "malformed round identifier", references: { roundId: "invalid" }, model: "round" },
+]) {
+  test(`submission creation rejects a ${label} before uploading or saving`, async (t) => {
+    const { upload, save } = mockSubmissionServices(t, available);
+
+    const result = await submitWith(references);
+
+    assert.equal(result.error?.statusCode, 400);
+    assert.equal(result.error.message, `Invalid ${model} for this event.`);
+    assert.equal(upload.mock.callCount(), 0);
+    assert.equal(save.mock.callCount(), 0);
+  });
+}
