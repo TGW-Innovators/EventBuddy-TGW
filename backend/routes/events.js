@@ -7,6 +7,36 @@ const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { getMaxTokens } = require("../utils/aiConfig");
 const rateLimit = require("express-rate-limit");
+const User = require("../models/User");
+const emailService = require("../utils/emailService");
+const { promoteWaitlistedRegistrations } = require("../utils/waitlistService");
+
+async function notifyPromotedWaitlistRegistrations(registrations, eventTitle) {
+  for (const registration of registrations) {
+    const recipients =
+      registration.registrationType === "team" && Array.isArray(registration.teamMembers)
+        ? registration.teamMembers
+        : [await User.findById(registration.participant).select("name email")];
+
+    const notified = new Set();
+    for (const recipient of recipients.filter(Boolean)) {
+      const email = String(recipient.email || "").trim().toLowerCase();
+      if (!email || notified.has(email)) continue;
+      notified.add(email);
+
+      try {
+        await emailService.sendWaitlistPromotionEmail(
+          email,
+          recipient.name || "Participant",
+          eventTitle,
+          registration.teamName || ""
+        );
+      } catch (mailErr) {
+        console.error("Failed to send waitlist promotion email:", mailErr?.message || mailErr);
+      }
+    }
+  }
+}
 
 // Rate limiter for expensive AI generation calls (production protection with local bypass)
 const aiLimiter = rateLimit({
@@ -485,6 +515,15 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       { $set: updatedData },
       { new: true, runValidators: true }
     ).populate("organizer", "name email avatar");
+
+    // Capacity increases may make queued solo or team registrations eligible.
+    try {
+      const promoted = await promoteWaitlistedRegistrations(updatedEvent._id);
+      await notifyPromotedWaitlistRegistrations(promoted, updatedEvent.title);
+    } catch (promotionErr) {
+      // Keep the successful event update independent from notification/promotion retries.
+      console.error("Waitlist promotion after event update failed:", promotionErr);
+    }
 
     // Reconcile live socket subscriptions against updated status/visibility
     try {

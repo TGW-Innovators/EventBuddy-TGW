@@ -26,8 +26,10 @@ const formService = {
     return res.data;
   },
 
-  getFormResponses: async (formId) => {
-    const res = await api.get(`/forms/${formId}/responses`);
+  getFormResponses: async (formId, page = 1, limit = 20) => {
+    const res = await api.get(`/forms/${formId}/responses`, {
+      params: { page, limit }
+    });
     return res.data;
   },
 

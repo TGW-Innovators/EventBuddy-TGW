@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const http = require("node:http");
 const express = require("express");
 const jwt = require("jsonwebtoken");
+const mongoose = require("mongoose");
 
 const User = require("../models/User");
 const Event = require("../models/Event");
@@ -20,6 +21,8 @@ function makeQuery(result, onPopulate) {
       return query;
     },
     sort: () => query,
+    session: () => query,
+    lean: () => Promise.resolve(result),
     then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
     catch: (reject) => Promise.resolve(result).catch(reject),
   };
@@ -80,16 +83,25 @@ describe("Registration lifecycle integration tests", () => {
     maxParticipants: null,
     registrationStart: null,
     registrationEnd: null,
+    save: async function () {
+      return this;
+    },
   };
 
   const originals = {
     userFindById: User.findById,
     userFindOne: User.findOne,
     eventFindById: Event.findById,
+    eventUpdateOne: Event.updateOne,
+    eventFindOneAndUpdate: Event.findOneAndUpdate,
+    mongooseStartSession: mongoose.startSession,
     registrationFindOne: Registration.findOne,
     registrationFindById: Registration.findById,
     registrationCreate: Registration.create,
     registrationCountDocuments: Registration.countDocuments,
+    registrationFind: Registration.find,
+    registrationExists: Registration.exists,
+    registrationFindOneAndUpdate: Registration.findOneAndUpdate,
     sendRegistrationConfirmationEmail: emailService.sendRegistrationConfirmationEmail,
     sendTeamInvitationEmail: emailService.sendTeamInvitationEmail,
     sendDeclineNotificationEmail: emailService.sendDeclineNotificationEmail,
@@ -148,15 +160,45 @@ describe("Registration lifecycle integration tests", () => {
       process.env.JWT_SECRET || "registration-test-jwt-secret-at-least-32-characters";
 
     User.findById = (id) => makeQuery(users[idOf(id)] || null);
-    User.findOne = async (filter) =>
+    User.findOne = (filter) => makeQuery(
       Object.values(users).find(
         (user) => user.email.toLowerCase() === filter.email?.toLowerCase()
-      ) || null;
+      ) || null
+    );
+
+    mongoose.startSession = async () => ({
+      withTransaction: async (callback) => callback({}),
+      endSession: async () => {},
+    });
 
     Event.findById = (id) =>
       makeQuery(idOf(id) === event._id ? event : null);
+    Event.updateOne = async () => ({ acknowledged: true, modifiedCount: 1 });
+    Event.findOneAndUpdate = async (_filter, update) => {
+      Object.assign(event, update.$set || {});
+      for (const [key, increment] of Object.entries(update.$inc || {})) {
+        event[key] = (event[key] || 0) + increment;
+      }
+      return event;
+    };
 
     Registration.findOne = (filter) => makeQuery(findRegistration(filter));
+    Registration.find = (filter) => makeQuery(registrations.filter((registration) =>
+      idOf(registration.event) === idOf(filter.event) && registration.status === filter.status
+    ));
+    Registration.exists = (filter) => makeQuery(
+      registrations.some((registration) =>
+        idOf(registration.event) === idOf(filter.event) && registration.status === filter.status
+      ) ? { _id: "existing" } : null
+    );
+    Registration.findOneAndUpdate = async (filter, update) => {
+      const registration = registrations.find((item) =>
+        item._id === idOf(filter._id) && item.status === filter.status
+      );
+      if (!registration) return null;
+      Object.assign(registration, update.$set || {});
+      return registration;
+    };
     Registration.findById = (id) => {
       const document = registrations.find((item) => item._id === idOf(id)) || null;
       return makeQuery(document, (path, result) => {
@@ -173,7 +215,10 @@ describe("Registration lifecycle integration tests", () => {
       registrations.filter((item) =>
         idOf(item.event) === idOf(filter.event) && item.status === filter.status
       ).length;
-    Registration.create = async (payload) => createRegistrationDocument(payload);
+    Registration.create = async (payload) => {
+      const documents = Array.isArray(payload) ? payload : [payload];
+      return documents.map((document) => createRegistrationDocument(document));
+    };
 
     emailService.sendRegistrationConfirmationEmail = async (...args) => {
       emailCalls.registration.push(args);
@@ -202,6 +247,8 @@ describe("Registration lifecycle integration tests", () => {
   beforeEach(() => {
     registrations = [];
     nextRegistrationId = 1;
+    delete event.registeredParticipantCount;
+    event.registrationRevision = 0;
     emailCalls.registration = [];
     emailCalls.invitation = [];
     emailCalls.decline = [];
@@ -211,10 +258,16 @@ describe("Registration lifecycle integration tests", () => {
     User.findById = originals.userFindById;
     User.findOne = originals.userFindOne;
     Event.findById = originals.eventFindById;
+    Event.updateOne = originals.eventUpdateOne;
+    Event.findOneAndUpdate = originals.eventFindOneAndUpdate;
+    mongoose.startSession = originals.mongooseStartSession;
     Registration.findOne = originals.registrationFindOne;
     Registration.findById = originals.registrationFindById;
     Registration.create = originals.registrationCreate;
     Registration.countDocuments = originals.registrationCountDocuments;
+    Registration.find = originals.registrationFind;
+    Registration.exists = originals.registrationExists;
+    Registration.findOneAndUpdate = originals.registrationFindOneAndUpdate;
     emailService.sendRegistrationConfirmationEmail = originals.sendRegistrationConfirmationEmail;
     emailService.sendTeamInvitationEmail = originals.sendTeamInvitationEmail;
     emailService.sendDeclineNotificationEmail = originals.sendDeclineNotificationEmail;
@@ -354,7 +407,7 @@ describe("Registration lifecycle integration tests", () => {
     const updated = registrations[0];
 
     assert.equal(response.status, 302);
-    assert.match(response.headers.get("location"), /status=accepted/);
+    assert.match(response.headers.get("location"), /status=confirmed/);
     assert.equal(updated.teamMembers[1].status, "accepted");
     assert.equal(updated.teamMembers[1].user, "user-member");
     assert.equal(updated.status, "registered");

@@ -6,11 +6,11 @@ const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const mongoSanitize = require("express-mongo-sanitize");
 const { errorHandler } = require("./utils/errorHandler");
-const path = require("path");
 
 const http = require("http");
 const passport = require("./utils/passport");
 const { initSocket } = require("./socket");
+const { UPLOADS_DIRECTORY } = require("./utils/localStoragePaths");
 
 const app = express();
 const server = http.createServer(app);
@@ -18,8 +18,11 @@ const server = http.createServer(app);
 // Trust reverse proxies (Vite, Nginx, Render, Railway, Vercel)
 app.set("trust proxy", 1);
 
-// Initialize Socket.io
-initSocket(server);
+// Initialize Socket.io. When configured, Redis must be ready before accepting traffic.
+const socketServer = initSocket(server);
+socketServer.redisReady.catch((err) => {
+  console.error("[FATAL] Socket.IO Redis adapter initialization failed:", err);
+});
 
 // Initialize Passport
 app.use(passport.initialize());
@@ -75,7 +78,7 @@ const globalLimiter = rateLimit({
 app.use("/api", globalLimiter);
 
 // Serve uploaded files statically
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+app.use("/uploads", express.static(UPLOADS_DIRECTORY));
 
 // Mount API Routes
 app.use("/api/auth", require("./routes/auth"));
@@ -138,13 +141,14 @@ const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb:/
 
 mongoose
   .connect(MONGO_URI)
-  .then(() => {
+  .then(async () => {
+    await socketServer.redisReady;
     console.log("Connected successfully to MongoDB Atlas.");
     server.listen(PORT, () => {
       console.log(`Server listening on port ${PORT} [Mode: ${process.env.NODE_ENV || 'development'}]`);
     });
   })
   .catch((err) => {
-    console.error("MongoDB Atlas connection failure:", err);
+    console.error("Application startup failure:", err);
     process.exit(1);
   });

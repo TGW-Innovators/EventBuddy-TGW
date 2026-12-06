@@ -20,8 +20,9 @@ This document provides a comprehensive reference for all environment variables u
 |---|---|---|---|---|---|
 | `NODE_ENV` | Sets execution environment mode | Optional | `development` | Server, Error Handler, Rate Limiter | Values: `development`, `production`, `test`. In production, strict rate limiting and sanitized errors are enforced. |
 | `PORT` | HTTP port on which Express listens | Optional | `5000` | `server.js` | Must be an integer between 1024 and 65535. |
-| `MONGO_URI` | MongoDB connection connection string | **Required** | `mongodb://127.0.0.1:27017/EventBuddy` | `server.js`, Mongoose | Primary URI. Connects to local MongoDB daemon or MongoDB Atlas cluster. |
+| `MONGO_URI` | MongoDB connection connection string | **Required** | `mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0` | `server.js`, Mongoose | Primary URI. Connects to MongoDB Atlas or a local replica set. Registration seat reservations and waitlist promotions use transactions; a standalone local MongoDB server is not sufficient. |
 | `MONGODB_URI` | Legacy alias for MongoDB connection | Optional | (Fallback to `MONGO_URI`) | `server.js` | Supported for backwards compatibility with existing deployment environments. |
+| `REDIS_URL` | Shared Redis connection for the Socket.IO adapter | Optional; required for multi-instance real-time synchronization | *None* | `socket/index.js`, `server.js` | Use the same private Redis endpoint on every backend replica. Use `rediss://` for TLS. Without it, Socket.IO uses its in-memory single-process adapter. |
 | `CLIENT_URL` | Frontend origin URL for CORS & redirects | Optional | `http://localhost:5173` | CORS, Socket.IO, Auth, Emails | Used for CORS origin validation, email verification links, and OAuth post-login redirects. |
 | `FRONTEND_URL` | Legacy alias for `CLIENT_URL` | Optional | (Fallback to `CLIENT_URL`) | Email templates, Auth redirects | Supported for backwards compatibility. |
 | `BACKEND_URL` | Public URL of backend server | Optional | `http://localhost:5000` | OAuth callbacks, static assets | Used when generating public URLs for server-hosted assets or callbacks. |
@@ -63,6 +64,8 @@ This document provides a comprehensive reference for all environment variables u
 
 ### Local Development Setup
 
+> **MongoDB replica set required:** Registration and waitlist capacity updates use transactions so seat counters and registration statuses commit atomically. MongoDB Atlas is ready for this. For local MongoDB, start `mongod` with `--replSet rs0`, then run `mongosh "mongodb://127.0.0.1:27017" --eval "rs.initiate()"` once. Use `mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0` as `MONGO_URI`.
+
 1. **Backend**:
    ```bash
    cd backend
@@ -76,3 +79,12 @@ This document provides a comprehensive reference for all environment variables u
    cp .env.example .env
    ```
    The default `VITE_BACKEND_URL=http://localhost:5000` connects to the local backend.
+
+### Multi-instance real-time deployment
+
+1. Provision a private Redis 7.4+ service and set the same `REDIS_URL` on every backend replica. Use TLS (`rediss://`) and Redis ACL credentials where supported; never expose Redis to the public internet or place its credentials in frontend variables.
+2. When `REDIS_URL` is configured, the backend waits for both Redis Pub/Sub connections before listening. A Redis connection failure therefore prevents that replica from starting with a partially configured adapter.
+3. Keep the Redis endpoint and adapter channel namespace consistent across replicas. Room broadcasts, user-room lookups, and access-revocation operations are shared by the Socket.IO Redis adapter.
+4. Configure sticky sessions at the load balancer when clients use HTTP long-polling, or configure WebSocket-only transport consistently. The Redis adapter does not replace Engine.IO session affinity.
+5. Omitting `REDIS_URL` is supported for single-instance local development. In production without it, the server logs a warning and real-time operations remain local to that process.
+6. The adapter uses Redis Pub/Sub; messages can be lost while Redis connectivity is unavailable. Monitor Redis connectivity and only rely on cross-instance guarantees while the shared adapter is healthy.
