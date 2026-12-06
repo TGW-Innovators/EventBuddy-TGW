@@ -8,6 +8,8 @@ This guide explains the AI-assisted screening and evaluation workflow implemente
 
 A participant submits a project file through `POST /api/submissions/event/:eventId`. The participant must be authenticated with the `participant` role, have a registered entry for the event, and submit while the event is accepting submissions. The upload creates a submission with `status: "screening_pending"` and `shortlistStatus: "pending"`, then queues it for background screening.
 
+When provided, `trackId` and `roundId` must refer to records in the event receiving the submission. The API returns `400` for invalid references before uploading the file.
+
 The queue processes one submission at a time in the running backend process:
 
 1. It claims the oldest submission whose status is `screening_pending` and changes its status to `screening`.

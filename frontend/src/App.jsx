@@ -1,35 +1,50 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
 import { AuthProvider } from "./context/AuthContext";
 import RoleGuard from "./components/auth/RoleGuard";
 import ErrorBoundary from "./components/ui/ErrorBoundary";
 
-// Pages
-import LandingPage from "./pages/LandingPage";
-import Login from "./pages/auth/Login";
-import Register from "./pages/auth/Register";
-import VerifyOTP from "./pages/auth/VerifyOTP";
-import ForgotPassword from "./pages/auth/ForgotPassword";
-import ResetPassword from "./pages/auth/ResetPassword";
-import OrganizerDashboard from "./pages/OrganizerDashboard";
-import ParticipantDashboard from "./pages/ParticipantDashboard";
-import EventCreate from "./pages/EventCreate";
-import EventEdit from "./pages/EventEdit";
-import EventDetail from "./pages/EventDetail";
-import EventSubmit from "./pages/EventSubmit";
-import InvitationResponse from "./pages/InvitationResponse";
-import AiOrganizerDashboard from "./pages/AiOrganizerDashboard";
-import FormGenerator from "./pages/FormGenerator";
-import EmailScheduler from "./pages/EmailScheduler";
-import PublicFormView from "./pages/PublicFormView";
-import TeamMatching from "./pages/TeamMatching";
-import Profile from "./pages/Profile";
-import NotFound from "./pages/NotFound";
-import EventsDiscovery from "./pages/EventsDiscovery";
-import AdminDashboard from "./pages/AdminDashboard";
-import PublicProfile from "./pages/PublicProfile";
-import MultiStepOnboarding from "./pages/auth/MultiStepOnboarding";
+// Lazy-loaded Route Pages
+const LandingPage = lazy(() => import("./pages/LandingPage"));
+const Login = lazy(() => import("./pages/auth/Login"));
+const Register = lazy(() => import("./pages/auth/Register"));
+const VerifyOTP = lazy(() => import("./pages/auth/VerifyOTP"));
+const ForgotPassword = lazy(() => import("./pages/auth/ForgotPassword"));
+const ResetPassword = lazy(() => import("./pages/auth/ResetPassword"));
+const OrganizerDashboard = lazy(() => import("./pages/OrganizerDashboard"));
+const ParticipantDashboard = lazy(() => import("./pages/ParticipantDashboard"));
+const EventCreate = lazy(() => import("./pages/EventCreate"));
+const EventEdit = lazy(() => import("./pages/EventEdit"));
+const EventDetail = lazy(() => import("./pages/EventDetail"));
+const EventSubmit = lazy(() => import("./pages/EventSubmit"));
+const InvitationResponse = lazy(() => import("./pages/InvitationResponse"));
+const AiOrganizerDashboard = lazy(() => import("./pages/AiOrganizerDashboard"));
+const FormGenerator = lazy(() => import("./pages/FormGenerator"));
+const EmailScheduler = lazy(() => import("./pages/EmailScheduler"));
+const PublicFormView = lazy(() => import("./pages/PublicFormView"));
+const TeamMatching = lazy(() => import("./pages/TeamMatching"));
+const Profile = lazy(() => import("./pages/Profile"));
+const NotFound = lazy(() => import("./pages/NotFound"));
+const EventsDiscovery = lazy(() => import("./pages/EventsDiscovery"));
+const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
+const PublicProfile = lazy(() => import("./pages/PublicProfile"));
+const MultiStepOnboarding = lazy(() => import("./pages/auth/MultiStepOnboarding"));
+
+function RouteLoadingFallback() {
+  return (
+    <div
+      className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-200"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="flex flex-col items-center gap-3">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
+        <span className="text-sm font-medium text-slate-400">Loading page...</span>
+      </div>
+    </div>
+  );
+}
 
 function App() {
   return (
@@ -62,6 +77,7 @@ function App() {
           }}
         />
         
+        <Suspense fallback={<RouteLoadingFallback />}>
         <Routes>
           {/* Public Routing */}
           <Route path="/" element={<LandingPage />} />
@@ -176,6 +192,7 @@ function App() {
           {/* Global Fallback Route */}
           <Route path="*" element={<NotFound />} />
         </Routes>
+        </Suspense>
       </AuthProvider>
     </Router>
     </ErrorBoundary>

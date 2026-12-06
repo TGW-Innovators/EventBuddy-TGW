@@ -169,12 +169,15 @@ Before increasing replica count, implement and test shared Socket.IO coordinatio
 
 ## 9. Health checks and post-deployment verification
 
-The current `GET /api/health` endpoint returns HTTP 200 with a simple API-online message. It is a process-level liveness check; it does **not** verify MongoDB readiness, email delivery, Cloudinary access, AI provider access, or Socket.IO connectivity. Use platform/database monitoring for those dependencies rather than interpreting this endpoint as a complete readiness check.
+The backend exposes separate liveness and readiness endpoints:
+
+- **Liveness (`GET /api/health`)**: Returns HTTP `200` (`{ "success": true, "status": "alive", "message": "EventBuddy API is online" }`) whenever the Node.js process is running.
+- **Readiness (`GET /api/health/ready`)**: Verifies the MongoDB connection state (`mongoose.connection.readyState === 1`) and executes a lightweight database `ping`. Returns HTTP `200` (`{ "success": true, "status": "ready", "dependencies": { "database": "connected" } }`) when ready, or HTTP `503` (`{ "success": false, "status": "not_ready", ... }`) when MongoDB is disconnected or unreachable, without exposing credentials or connection strings.
 
 After deployment, verify the following:
 
 - [ ] Backend starts with `NODE_ENV=production`, a strong `JWT_SECRET`, and a valid MongoDB URI; logs show a successful database connection and the server listening on the assigned port.
-- [ ] `GET https://<backend-host>/api/health` returns HTTP 200 and the expected JSON response.
+- [ ] `GET https://<backend-host>/api/health` returns HTTP `200` (liveness) and `GET https://<backend-host>/api/health/ready` returns HTTP `200` (readiness).
 - [ ] Frontend loads over HTTPS, client-side routes resolve, and browser network requests reach the expected backend.
 - [ ] CORS allows the configured frontend origin and credentialed authenticated API requests work; an unrelated origin is not unintentionally allowed.
 - [ ] Socket.IO connects through the production proxy; confirm a WebSocket upgrade in browser developer tools and exercise a real-time event/room workflow.
