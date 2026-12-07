@@ -1,36 +1,49 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { AgentNegotiationPipeline } = require('../utils/agentNegotiationPipeline');
+const {
+  AgentNegotiationPipeline,
+  createDefaultEventAgents,
+} = require('../utils/agentNegotiationPipeline');
 
 describe('AgentNegotiationPipeline', () => {
-  it('converges when agents refine a proposal and reach consensus', async () => {
-    const pipeline = new AgentNegotiationPipeline();
-    const events = [];
-    pipeline.on('round:start', (e) => events.push(`start:${e.round}`));
-    pipeline.on('negotiation:converged', (e) => events.push(`converged:${e.rounds}`));
-
-    pipeline.registerAgent({
-      id: 'budget-agent',
-      role: 'budget',
-      evaluate: async (proposal) => {
-        if (proposal.budget > 5000) {
-          return { approved: false, critique: 'Over budget', counterProposal: { budget: 5000 } };
-        }
-        return { approved: true, critique: 'Within budget' };
+  it('converges with default budget/logistics/marketing agents, persists state, and broadcasts to Socket.IO room', async () => {
+    const emitted = [];
+    const mockIo = {
+      to(room) {
+        return {
+          emit(event, payload) {
+            emitted.push({ room, event, payload });
+          },
+        };
       },
-    });
+    };
+    const persistedUpdates = [];
+    const mockStore = {
+      async update(id, patch) {
+        persistedUpdates.push({ id, ...patch });
+      },
+    };
 
-    pipeline.registerAgent({
-      id: 'logistics-agent',
-      role: 'logistics',
-      evaluate: async () => ({ approved: true, critique: 'Venue available' }),
+    const pipeline = new AgentNegotiationPipeline({
+      io: mockIo,
+      room: 'event:123',
+      sessionStore: mockStore,
     });
+    for (const agent of createDefaultEventAgents({ maxBudget: 5000, maxAttendees: 300 })) {
+      pipeline.registerAgent(agent);
+    }
 
-    const result = await pipeline.runNegotiation({ title: 'AI Summit', budget: 8000 }, { maxRounds: 3 });
+    const result = await pipeline.runNegotiation(
+      { title: 'AI Summit', budget: 8000, attendees: 250 },
+      { maxRounds: 3, sessionId: 'sess-1' }
+    );
+
     assert.equal(result.status, 'converged');
     assert.equal(result.rounds, 2);
     assert.equal(result.proposal.budget, 5000);
-    assert.deepEqual(events, ['start:1', 'start:2', 'converged:2']);
+    assert.ok(persistedUpdates.length >= 2);
+    assert.equal(persistedUpdates[persistedUpdates.length - 1].status, 'converged');
+    assert.ok(emitted.some((e) => e.room === 'event:123' && e.event === 'negotiation:negotiation:converged'));
   });
 
   it('escalates when maxRounds is reached without consensus', async () => {
