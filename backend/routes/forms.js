@@ -8,8 +8,8 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { AI_MAX_TOKENS } = require("../utils/aiConfig");
-const { sendMailHelper } = require("../utils/emailService");
-
+const emailService = require("../utils/emailService");
+const { validateFormAnswers } = require("../utils/formResponseValidation");
 // Zod schema for generating a form
 const generateFormSchema = z.object({
   formType: z.enum(["registration", "mentor", "feedback", "custom"]),
@@ -197,25 +197,20 @@ router.post("/:formId/respond", async (req, res, next) => {
       return next(new AppError("This form is closed.", 400));
     }
 
-    const { answers } = req.body;
-    if (!answers) {
-      return next(new AppError("Response answers are required.", 400));
-    }
+    const answers = req.body?.answers;
+    const validation = validateFormAnswers(form.fields, answers);
 
-    // Basic validation of fields
-    for (const field of form.fields) {
-      if (field.required && (answers[field.label] === undefined || answers[field.label] === "")) {
-        return next(new AppError(`Field '${field.label}' is required.`, 400));
-      }
+    if (!validation.success) {
+      return next(new AppError(validation.message, 400));
     }
 
     const response = await FormResponse.create({
       form: form._id,
-      answers
+      answers: validation.data
     });
 
     if (form.event && form.event.organizer && form.event.organizer.email) {
-      sendMailHelper({
+      emailService.sendMailHelper({
         to: form.event.organizer.email,
         subject: `New Form Response: ${form.event.title}`,
         text: `Someone submitted a new response to your form: ${form.title}.`
@@ -232,8 +227,69 @@ router.post("/:formId/respond", async (req, res, next) => {
   }
 });
 
+// Keep response pages bounded so the organizer endpoint never returns an
+// unbounded response collection.
+const DEFAULT_RESPONSE_PAGE_SIZE = 20;
+const MAX_RESPONSE_PAGE_SIZE = 100;
+const CSV_CURSOR_BATCH_SIZE = 250;
+
+const parsePositiveQueryInteger = (value, fallback) => {
+  if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) {
+    return fallback;
+  }
+
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : fallback;
+};
+
+const csvValue = (value) => {
+  if (value === undefined || value === null) return "";
+  if (Array.isArray(value)) return value.join("; ");
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+};
+
+// Prefix formula-like values so spreadsheet applications treat participant input as text.
+const sanitizeCsvValue = (value) => {
+  const text = csvValue(value);
+  return /^[\s\uFEFF]*[=+\-@]/u.test(text) ? "'" + text : text;
+};
+
+const csvCell = (value) => `"${sanitizeCsvValue(value).replace(/"/g, '""')}"`;
+
+const csvDate = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+};
+
+const waitForDrain = (stream) =>
+  new Promise((resolve, reject) => {
+    const cleanup = () => {
+      stream.removeListener("drain", onDrain);
+      stream.removeListener("error", onError);
+      stream.removeListener("close", onClose);
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = (error) => {
+      cleanup();
+      reject(error);
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new Error("CSV client disconnected before export completed."));
+    };
+
+    stream.once("drain", onDrain);
+    stream.once("error", onError);
+    stream.once("close", onClose);
+  });
+
 // @route   GET /api/forms/:formId/responses
-// @desc    List responses for a form (Organizer only)
+// @desc    List a bounded page of responses for a form (Organizer only)
 router.get("/:formId/responses", protect, authorize("organizer", "admin"), async (req, res, next) => {
   try {
     const form = await Form.findById(req.params.formId).populate("event");
@@ -241,16 +297,47 @@ router.get("/:formId/responses", protect, authorize("organizer", "admin"), async
       return next(new AppError("Form not found.", 404));
     }
 
-    if (req.user.role !== "admin" && form.event.organizer.toString() !== req.user._id.toString()) {
+    const eventOrganizerId = form.event?.organizer?._id || form.event?.organizer;
+    if (
+      req.user.role !== "admin" &&
+      (!eventOrganizerId || eventOrganizerId.toString() !== req.user._id.toString())
+    ) {
       return next(new AppError("Not authorized to view responses.", 403));
     }
 
-    const responses = await FormResponse.find({ form: form._id }).sort({ submittedAt: -1 });
+    const page = parsePositiveQueryInteger(req.query.page, 1);
+    const requestedLimit = parsePositiveQueryInteger(
+      req.query.limit,
+      DEFAULT_RESPONSE_PAGE_SIZE
+    );
+    const limit = Math.min(requestedLimit, MAX_RESPONSE_PAGE_SIZE);
+    const skip = (page - 1) * limit;
+
+    // Avoid passing an unsafe offset to MongoDB for excessively large page
+    // numbers; these still return a predictable empty page.
+    const safeSkip = Number.isSafeInteger(skip) ? skip : Number.MAX_SAFE_INTEGER;
+
+    const [totalCount, responses] = await Promise.all([
+      FormResponse.countDocuments({ form: form._id }),
+      FormResponse.find({ form: form._id })
+        .sort({ submittedAt: -1, _id: -1 })
+        .skip(safeSkip)
+        .limit(limit)
+        .lean(),
+    ]);
 
     res.status(200).json({
       success: true,
-      count: responses.length,
-      responses
+      count: totalCount,
+      totalCount,
+      responses,
+      pagination: {
+        page,
+        currentPage: page,
+        limit,
+        totalPages: Math.ceil(totalCount / limit),
+        totalCount,
+      },
     });
   } catch (err) {
     next(err);
@@ -258,47 +345,78 @@ router.get("/:formId/responses", protect, authorize("organizer", "admin"), async
 });
 
 // @route   GET /api/forms/:formId/export
-// @desc    Export responses as CSV (Organizer only)
+// @desc    Stream all form responses as CSV (Organizer only)
 router.get("/:formId/export", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  let cursor;
+
   try {
     const form = await Form.findById(req.params.formId).populate("event");
     if (!form) {
       return next(new AppError("Form not found.", 404));
     }
 
-    if (req.user.role !== "admin" && form.event.organizer.toString() !== req.user._id.toString()) {
+    const eventOrganizerId = form.event?.organizer?._id || form.event?.organizer;
+    if (
+      req.user.role !== "admin" &&
+      (!eventOrganizerId || eventOrganizerId.toString() !== req.user._id.toString())
+    ) {
       return next(new AppError("Not authorized to export responses.", 403));
     }
 
-    const responses = await FormResponse.find({ form: form._id }).sort({ submittedAt: -1 });
+    const fields = form.fields.map((field) => field.label);
+    const header = [
+      "Response ID",
+      "Date Submitted",
+      ...fields,
+    ].map(csvCell).join(",") + "\r\n";
 
-    const fields = form.fields.map(f => f.label);
-    
-    // Construct header row
-    let csvContent = "Response ID,Date Submitted," + fields.map(f => `"${f.replace(/"/g, '""')}"`).join(",") + "\n";
+    // QueryCursor streams bounded batches from MongoDB rather than hydrating
+    // and retaining every response in application memory.
+    cursor = FormResponse.find({ form: form._id })
+      .sort({ submittedAt: -1, _id: -1 })
+      .lean()
+      .cursor({ batchSize: CSV_CURSOR_BATCH_SIZE });
 
-    responses.forEach(resp => {
-      let row = `${resp._id},${resp.submittedAt.toISOString()}`;
-      fields.forEach(field => {
-        const val = resp.answers[field];
-        let strVal = "";
-        if (val !== undefined && val !== null) {
-          if (Array.isArray(val)) {
-            strVal = val.join("; ");
-          } else {
-            strVal = String(val);
-          }
-        }
-        row += `,"${strVal.replace(/"/g, '""')}"`;
-      });
-      csvContent += row + "\n";
-    });
+    const safeFormId = String(req.params.formId).replace(/[^a-zA-Z0-9_-]/g, "");
+    res.status(200);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="responses-${safeFormId || "form"}.csv"`
+    );
 
-    res.setHeader("Content-Type", "text/csv");
-    res.setHeader("Content-Disposition", `attachment; filename=responses-${req.params.formId}.csv`);
-    res.status(200).send(csvContent);
+    res.write(header);
+
+    for await (const response of cursor) {
+      const row = [
+        response._id,
+        csvDate(response.submittedAt),
+        ...fields.map((field) => response.answers?.[field]),
+      ].map(csvCell).join(",") + "\r\n";
+
+      // Honor Node's writable backpressure so a slow client cannot cause the
+      // entire export to accumulate in the server's response buffer.
+      if (!res.write(row)) {
+        await waitForDrain(res);
+      }
+    }
+
+    res.end();
   } catch (err) {
+    if (res.headersSent) {
+      console.error("Form response CSV stream failed:", err);
+      res.destroy();
+      return;
+    }
     next(err);
+  } finally {
+    if (cursor && typeof cursor.close === "function") {
+      try {
+        await cursor.close();
+      } catch (closeErr) {
+        console.error("Failed to close form response CSV cursor:", closeErr);
+      }
+    }
   }
 });
 

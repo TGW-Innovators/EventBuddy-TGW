@@ -1,0 +1,11 @@
+{
+  "maxFileSizeBytes": 10485760,
+  "maxFileSizeLabel": "10 MB",
+  "allowedExtensions": ["pdf", "pptx"],
+  "allowedMimeTypes": {
+    "pdf": "application/pdf",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+  },
+  "acceptAttribute": ".pdf,.pptx",
+  "description": "PDF or PPTX (maximum 10 MB)"
+}

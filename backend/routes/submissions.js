@@ -1,9 +1,11 @@
 const express = require("express");
+const { isObjectIdOrHexString } = require("mongoose");
 const router = express.Router();
 const Submission = require("../models/Submission");
 const Event = require("../models/Event");
 const Registration = require("../models/Registration");
 const Track = require("../models/Track");
+const Round = require("../models/Round");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { upload, validateFileContent } = require("../middlewares/fileUpload");
@@ -134,6 +136,24 @@ router.post(
 
       if (!projectTitle || !projectDescription) {
         return next(new AppError("Project title and description are required.", 400));
+      }
+
+      if (trackId != null && trackId !== "") {
+        if (typeof trackId !== "string" || !isObjectIdOrHexString(trackId)) {
+          return next(new AppError("Invalid track for this event.", 400));
+        }
+        if (!(await Track.exists({ _id: { $eq: trackId }, event: event._id }))) {
+          return next(new AppError("Invalid track for this event.", 400));
+        }
+      }
+
+      if (roundId != null && roundId !== "") {
+        if (typeof roundId !== "string" || !isObjectIdOrHexString(roundId)) {
+          return next(new AppError("Invalid round for this event.", 400));
+        }
+        if (!(await Round.exists({ _id: { $eq: roundId }, event: event._id }))) {
+          return next(new AppError("Invalid round for this event.", 400));
+        }
       }
 
       // Upload file via storage service only after request validation succeeds
@@ -276,10 +296,23 @@ router.post(
         return next(new AppError("Not authorized to manage submissions for this event.", 403));
       }
 
-      // Fetch top N submissions sorted by AI Score (if count > 0)
+      // Only rank submissions whose AI screening completed successfully.
+      // A numeric score alone is insufficient: re-screening may leave an old score
+      // on a submission that is currently pending, processing, or failed.
       const topSubmissions =
         count > 0
-          ? await Submission.find({ event: eventId })
+          ? await Submission.find({
+              event: eventId,
+              status: {
+                $in: ["screened", "under_review", "shortlisted", "winner"],
+              },
+              aiProcessedAt: { $ne: null },
+              aiScore: {
+                $type: "number",
+                $gte: 0,
+                $lte: 100,
+              },
+            })
               .populate("participant", "name email")
               .sort({ aiScore: -1, createdAt: 1 })
               .limit(count)
@@ -337,7 +370,7 @@ router.post(
               eventTitle: event.title,
               isShortlisted: true,
               rank: idx + 1,
-              score: sub.aiScore || 85,
+              score: sub.aiScore ?? 85,
               nextSteps: "Please check your event dashboard for round 2 instructions and submission deadlines.",
             });
 
@@ -586,12 +619,40 @@ router.post(
 
       const screeningQueue = require("../utils/screeningQueue");
 
-      // Mark all as screening_pending (clearing stale shortlist state safely) and enqueue
+      // Atomically reset only records that have not already been claimed by
+      // a worker. A second process may claim a submission after the event-wide
+      // read above, so mutating and saving that stale document would allow a
+      // duplicate worker claim.
+      let enqueuedCount = 0;
+      let skippedClaimedCount = 0;
+
       for (const sub of submissions) {
         const transition = applySubmissionStatusTransition(sub, "screening_pending");
-        if (typeof sub.save === "function") {
-          await sub.save();
+        const queuedSubmission = await Submission.findOneAndUpdate(
+          { _id: sub._id, status: { $ne: "screening" } },
+          {
+            $set: {
+              status: "screening_pending",
+              shortlistStatus: "pending",
+              screeningStatus: "queued",
+              screeningAttempts: 0,
+              screeningClaimedAt: null,
+              screeningLeaseToken: null,
+              screeningRetryAt: null,
+              screeningLastError: null,
+              screeningFailedAt: null,
+            },
+          },
+          { new: true }
+        );
+
+        if (!queuedSubmission) {
+          // Leave active or stale claims untouched; the lease scanner will
+          // recover expired claims without racing a currently-running worker.
+          skippedClaimedCount += 1;
+          continue;
         }
+
         if (transition.lostShortlist) {
           try {
             const { revokeShortlistAccessForRecord } = require("../socket");
@@ -603,12 +664,14 @@ router.post(
           }
         }
         await screeningQueue.enqueue(sub._id);
+        enqueuedCount += 1;
       }
 
       res.status(200).json({
         success: true,
-        message: `Successfully enqueued ${submissions.length} submissions for AI screening.`,
-        count: submissions.length
+        message: `Successfully enqueued ${enqueuedCount} submissions for AI screening.`,
+        count: enqueuedCount,
+        skippedClaimedCount,
       });
     } catch (err) {
       next(err);
