@@ -13,22 +13,119 @@ function intervalsOverlap(startA, endA, startB, endB) {
 }
 
 /**
- * Distributed Event Scheduling & Conflict Resolution Engine.
- * Supports constraint-based conflict detection across venues, speakers, and resources,
- * atomic reservation locks to prevent concurrent double-bookings, and automated
- * fallback slot suggestions.
+ * Shared in-memory store adapter (also used for multi-instance simulation in tests).
  */
-class SchedulingEngine {
-  constructor({ defaultLockTtlMs = 5000 } = {}) {
-    this.defaultLockTtlMs = defaultLockTtlMs;
+class InMemoryReservationStore {
+  constructor() {
     this.locks = new Map();
     this.bookings = [];
   }
 
-  /**
-   * Validates a candidate booking's time range.
-   * @param {object} candidate
-   */
+  async acquireLock(key, token, ttlMs) {
+    const now = Date.now();
+    const existing = this.locks.get(key);
+    if (existing && existing.expiresAt > now) {
+      return false;
+    }
+    this.locks.set(key, { token, expiresAt: now + ttlMs });
+    return true;
+  }
+
+  async releaseLock(key, token) {
+    const existing = this.locks.get(key);
+    if (!existing || existing.token !== token) {
+      return false;
+    }
+    this.locks.delete(key);
+    return true;
+  }
+
+  async listConfirmedBookings() {
+    return this.bookings.filter((b) => b.status !== 'cancelled');
+  }
+
+  async createBooking(candidate) {
+    const booking = {
+      id: candidate.id || crypto.randomUUID(),
+      status: 'confirmed',
+      ...candidate,
+    };
+    this.bookings.push(booking);
+    return booking;
+  }
+}
+
+/**
+ * MongoDB-backed distributed reservation & lock store for multi-instance deployments.
+ */
+class MongoReservationStore {
+  constructor({ Reservation, ResourceLock }) {
+    this.Reservation = Reservation;
+    this.ResourceLock = ResourceLock;
+  }
+
+  async acquireLock(key, token, ttlMs) {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + ttlMs);
+    try {
+      const doc = await this.ResourceLock.findOneAndUpdate(
+        { key, expiresAt: { $lte: now } },
+        { $set: { token, expiresAt } },
+        { new: true }
+      );
+      if (doc) return true;
+
+      await this.ResourceLock.create({ key, token, expiresAt });
+      return true;
+    } catch (err) {
+      if (err && err.code === 11000) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  async releaseLock(key, token) {
+    const res = await this.ResourceLock.deleteOne({ key, token });
+    return res.deletedCount > 0;
+  }
+
+  async listConfirmedBookings(candidate) {
+    const query = {
+      status: 'confirmed',
+      startTime: { $lt: candidate.endTime },
+      endTime: { $gt: candidate.startTime },
+    };
+    const or = [];
+    if (candidate.venueId) or.push({ venueId: candidate.venueId });
+    if (candidate.speakerId) or.push({ speakerId: candidate.speakerId });
+    if (candidate.resourceIds && candidate.resourceIds.length > 0) {
+      or.push({ resourceIds: { $in: candidate.resourceIds } });
+    }
+    if (or.length > 0) {
+      query.$or = or;
+    }
+    return this.Reservation.find(query).lean();
+  }
+
+  async createBooking(candidate) {
+    const doc = await this.Reservation.create({
+      ...candidate,
+      status: 'confirmed',
+    });
+    return doc.toObject ? doc.toObject() : doc;
+  }
+}
+
+/**
+ * Distributed Event Scheduling & Conflict Resolution Engine.
+ */
+class SchedulingEngine {
+  constructor({ defaultLockTtlMs = 5000, store = new InMemoryReservationStore() } = {}) {
+    this.defaultLockTtlMs = defaultLockTtlMs;
+    this.store = store;
+  }
+
   _validateCandidate(candidate) {
     if (!candidate || typeof candidate.startTime !== 'number' || typeof candidate.endTime !== 'number') {
       throw new Error('Candidate booking must include numeric startTime and endTime');
@@ -38,19 +135,14 @@ class SchedulingEngine {
     }
   }
 
-  /**
-   * Detects conflicts between a candidate booking and existing bookings.
-   * @param {Array<object>} bookings
-   * @param {object} candidate
-   * @returns {Array<{booking: object, reasons: string[]}>}
-   */
   detectConflicts(bookings, candidate) {
     this._validateCandidate(candidate);
     const conflicts = [];
     const candidateResources = new Set(candidate.resourceIds || []);
 
     for (const existing of bookings) {
-      if (candidate.id && existing.id === candidate.id) continue;
+      const existingId = existing.id || (existing._id ? String(existing._id) : null);
+      if (candidate.id && existingId === String(candidate.id)) continue;
       if (!intervalsOverlap(existing.startTime, existing.endTime, candidate.startTime, candidate.endTime)) {
         continue;
       }
@@ -78,43 +170,6 @@ class SchedulingEngine {
     return conflicts;
   }
 
-  /**
-   * Acquires an atomic lock for a resource key.
-   * @param {string} key
-   * @param {number} [ttlMs]
-   * @returns {string|null} Lock token if acquired, null if already locked.
-   */
-  acquireLock(key, ttlMs = this.defaultLockTtlMs) {
-    const now = Date.now();
-    const existing = this.locks.get(key);
-    if (existing && existing.expiresAt > now) {
-      return null;
-    }
-    const token = crypto.randomUUID();
-    this.locks.set(key, { token, expiresAt: now + ttlMs });
-    return token;
-  }
-
-  /**
-   * Releases a lock only if the caller holds the matching token.
-   * @param {string} key
-   * @param {string} token
-   * @returns {boolean}
-   */
-  releaseLock(key, token) {
-    const existing = this.locks.get(key);
-    if (!existing || existing.token !== token) {
-      return false;
-    }
-    this.locks.delete(key);
-    return true;
-  }
-
-  /**
-   * Builds deterministic sorted lock keys for a candidate booking to prevent deadlocks.
-   * @param {object} candidate
-   * @returns {string[]}
-   */
   _buildLockKeys(candidate) {
     const keys = [];
     if (candidate.venueId) keys.push(`venue:${candidate.venueId}`);
@@ -122,53 +177,39 @@ class SchedulingEngine {
     for (const resId of candidate.resourceIds || []) {
       keys.push(`resource:${resId}`);
     }
-    return keys.sort();
+    return [...new Set(keys)].sort();
   }
 
-  /**
-   * Atomically reserves a slot if no conflicts exist and all resource locks are acquired.
-   * @param {object} candidate
-   * @returns {{success: boolean, booking?: object, conflicts?: Array, error?: string}}
-   */
-  reserveSlot(candidate) {
+  async reserveSlot(candidate) {
     this._validateCandidate(candidate);
     const lockKeys = this._buildLockKeys(candidate);
     const acquired = [];
 
     try {
       for (const key of lockKeys) {
-        const token = this.acquireLock(key);
-        if (!token) {
+        const token = crypto.randomUUID();
+        const ok = await this.store.acquireLock(key, token, this.defaultLockTtlMs);
+        if (!ok) {
           return { success: false, error: `Resource lock contention on ${key}` };
         }
         acquired.push({ key, token });
       }
 
-      const conflicts = this.detectConflicts(this.bookings, candidate);
+      const existingBookings = await this.store.listConfirmedBookings(candidate);
+      const conflicts = this.detectConflicts(existingBookings, candidate);
       if (conflicts.length > 0) {
         return { success: false, conflicts, error: 'Scheduling conflict detected' };
       }
 
-      const booking = {
-        id: candidate.id || crypto.randomUUID(),
-        ...candidate,
-      };
-      this.bookings.push(booking);
+      const booking = await this.store.createBooking(candidate);
       return { success: true, booking };
     } finally {
       for (const { key, token } of acquired) {
-        this.releaseLock(key, token);
+        await this.store.releaseLock(key, token);
       }
     }
   }
 
-  /**
-   * Suggests alternative conflict-free time slots after the requested startTime.
-   * @param {Array<object>} bookings
-   * @param {object} candidate
-   * @param {object} [options]
-   * @returns {Array<{startTime: number, endTime: number}>}
-   */
   suggestAlternatives(bookings, candidate, { stepMs = 30 * 60 * 1000, maxSuggestions = 3, maxIterations = 48 } = {}) {
     this._validateCandidate(candidate);
     const duration = candidate.endTime - candidate.startTime;
@@ -189,5 +230,7 @@ class SchedulingEngine {
 
 module.exports = {
   SchedulingEngine,
+  InMemoryReservationStore,
+  MongoReservationStore,
   intervalsOverlap,
 };

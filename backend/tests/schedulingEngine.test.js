@@ -1,6 +1,10 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { SchedulingEngine, intervalsOverlap } = require('../utils/schedulingEngine');
+const {
+  SchedulingEngine,
+  InMemoryReservationStore,
+  intervalsOverlap,
+} = require('../utils/schedulingEngine');
 
 describe('SchedulingEngine', () => {
   it('detects venue, speaker, and resource conflicts', () => {
@@ -21,20 +25,30 @@ describe('SchedulingEngine', () => {
     assert.deepEqual(conflicts[0].reasons, ['venue:hall-a', 'speaker:spk-1', 'resource:mic-1']);
   });
 
-  it('allows adjacent non-overlapping bookings', () => {
+  it('allows adjacent non-overlapping bookings', async () => {
     assert.equal(intervalsOverlap(1000, 2000, 2000, 3000), false);
     const engine = new SchedulingEngine();
-    const r1 = engine.reserveSlot({ id: 'b1', venueId: 'hall-a', startTime: 1000, endTime: 2000 });
-    const r2 = engine.reserveSlot({ id: 'b2', venueId: 'hall-a', startTime: 2000, endTime: 3000 });
+    const r1 = await engine.reserveSlot({ id: 'b1', venueId: 'hall-a', startTime: 1000, endTime: 2000 });
+    const r2 = await engine.reserveSlot({ id: 'b2', venueId: 'hall-a', startTime: 2000, endTime: 3000 });
     assert.equal(r1.success, true);
     assert.equal(r2.success, true);
   });
 
-  it('prevents double-booking under concurrent reservation attempts', async () => {
-    const engine = new SchedulingEngine();
+  it('prevents double-booking across two engine instances sharing a distributed store', async () => {
+    const sharedStore = new InMemoryReservationStore();
+    // Simulate async DB latency in listConfirmedBookings to expose real race windows
+    const origList = sharedStore.listConfirmedBookings.bind(sharedStore);
+    sharedStore.listConfirmedBookings = async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      return origList();
+    };
+
+    const instanceA = new SchedulingEngine({ store: sharedStore });
+    const instanceB = new SchedulingEngine({ store: sharedStore });
+
     const attempts = await Promise.all([
-      Promise.resolve(engine.reserveSlot({ venueId: 'hall-a', speakerId: 'spk-1', startTime: 1000, endTime: 2000 })),
-      Promise.resolve(engine.reserveSlot({ venueId: 'hall-a', speakerId: 'spk-2', startTime: 1200, endTime: 1800 })),
+      instanceA.reserveSlot({ venueId: 'hall-a', speakerId: 'spk-1', startTime: 1000, endTime: 2000 }),
+      instanceB.reserveSlot({ venueId: 'hall-a', speakerId: 'spk-2', startTime: 1200, endTime: 1800 }),
     ]);
 
     const successes = attempts.filter((r) => r.success);
