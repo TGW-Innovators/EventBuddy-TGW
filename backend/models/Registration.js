@@ -47,6 +47,10 @@ const registrationSchema = new mongoose.Schema(
       type: Date,
       default: Date.now,
     },
+    waitlistedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -55,5 +59,6 @@ const registrationSchema = new mongoose.Schema(
 
 // Compound index: ensure a participant can only be the main registrant for an event once
 registrationSchema.index({ event: 1, participant: 1 }, { unique: true });
+registrationSchema.index({ event: 1, status: 1, waitlistedAt: 1, registeredAt: 1 });
 
 module.exports = mongoose.model("Registration", registrationSchema);

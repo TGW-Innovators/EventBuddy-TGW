@@ -4,6 +4,8 @@ const {
   validateFileContent,
   validateImageContent,
   validatePptxZipStructure,
+  MAX_SUBMISSION_FILE_SIZE,
+  submissionUploadPolicy,
 } = require("../middlewares/fileUpload");
 
 /**
@@ -341,5 +343,14 @@ describe("File Upload Security & Magic-Byte Validation Tests", () => {
       assert.match(err.message, /does not match image format/i);
       done();
     });
+  });
+});
+
+
+describe("Submission upload policy", () => {
+  test("backend upload limit and accepted MIME types come from the shared policy", () => {
+    assert.strictEqual(MAX_SUBMISSION_FILE_SIZE, 10 * 1024 * 1024);
+    assert.deepStrictEqual(submissionUploadPolicy.allowedExtensions, ["pdf", "pptx"]);
+    assert.deepStrictEqual(Object.keys(submissionUploadPolicy.allowedMimeTypes), ["pdf", "pptx"]);
   });
 });

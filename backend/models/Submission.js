@@ -158,6 +158,43 @@ const submissionSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Screening lifecycle is tracked separately from the organizer-facing
+    // submission status so failed AI jobs remain visible and retryable.
+    screeningStatus: {
+      type: String,
+      enum: ["queued", "processing", "completed", "failed"],
+      default: function () {
+        if (this.aiProcessedAt || this.status === "screened") return "completed";
+        if (this.status === "screening") return "processing";
+        if (this.status === "screening_pending") return "queued";
+        return null;
+      },
+    },
+    screeningAttempts: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    screeningClaimedAt: {
+      type: Date,
+      default: null,
+    },
+    screeningLeaseToken: {
+      type: String,
+      default: null,
+    },
+    screeningRetryAt: {
+      type: Date,
+      default: null,
+    },
+    screeningLastError: {
+      type: String,
+      default: null,
+    },
+    screeningFailedAt: {
+      type: Date,
+      default: null,
+    },
     submittedAt: {
       type: Date,
       default: Date.now,

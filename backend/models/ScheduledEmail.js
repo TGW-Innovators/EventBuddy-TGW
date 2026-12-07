@@ -1,5 +1,20 @@
 const mongoose = require("mongoose");
 
+const deliveryRecipientSchema = new mongoose.Schema(
+  {
+    email: { type: String, required: true, trim: true, lowercase: true },
+    name: { type: String, default: "" },
+    status: {
+      type: String,
+      enum: ["pending", "sending", "sent", "failed"],
+      default: "pending",
+    },
+    lastError: { type: String, default: "" },
+    sentAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
 const scheduledEmailSchema = new mongoose.Schema(
   {
     event: {
@@ -38,8 +53,29 @@ const scheduledEmailSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["scheduled", "sent", "failed", "cancelled"],
+      enum: ["scheduled", "sending", "sent", "failed", "cancelled"],
       default: "scheduled",
+    },
+    processingToken: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    processingStartedAt: {
+      type: Date,
+      default: null,
+    },
+    processingLeaseUntil: {
+      type: Date,
+      default: null,
+    },
+    dispatchAttempts: {
+      type: Number,
+      default: 0,
+    },
+    deliveryRecipients: {
+      type: [deliveryRecipientSchema],
+      default: [],
     },
     sentAt: {
       type: Date,
@@ -63,7 +99,8 @@ const scheduledEmailSchema = new mongoose.Schema(
   }
 );
 
-// Index for the cron job to efficiently query due emails
+// Efficient due-email scans and expired-lease recovery.
 scheduledEmailSchema.index({ status: 1, scheduledAt: 1 });
+scheduledEmailSchema.index({ status: 1, processingLeaseUntil: 1 });
 
 module.exports = mongoose.model("ScheduledEmail", scheduledEmailSchema);

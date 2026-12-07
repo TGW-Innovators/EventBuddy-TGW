@@ -305,6 +305,12 @@ userSchema.methods.incrementAttempts = function () {
   }
 };
 
+// Clear failed OTP attempts and any expired lockout state.
+userSchema.methods.resetAttempts = function () {
+  this.otpAttempts = 0;
+  this.otpLockUntil = null;
+};
+
 // Generate random 6-digit Mobile OTP
 userSchema.methods.generateMobileOtp = function () {
   const rawOtp = Math.floor(100000 + Math.random() * 900000).toString();
