@@ -85,16 +85,25 @@ const ResetPassword = () => {
 
         {/* Error message alert box */}
         {errorMsg && (
-          <div className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
-            <ShieldAlert className="h-5 w-5 shrink-0" />
+          <div
+            id="reset-error"
+            role="alert"
+            aria-live="assertive"
+            className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm"
+          >
+            <ShieldAlert className="h-5 w-5 shrink-0" aria-hidden="true" />
             <span>{errorMsg}</span>
           </div>
         )}
 
         {/* Success message alert box */}
         {successMsg && (
-          <div className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm">
-            <CheckCircle className="h-5 w-5 shrink-0" />
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm"
+          >
+            <CheckCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
             <span>{successMsg}</span>
           </div>
         )}
@@ -103,41 +112,49 @@ const ResetPassword = () => {
           <form onSubmit={handleSubmit} className="space-y-5">
             {/* New Password input field */}
             <div className="space-y-1 relative">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <label htmlFor="reset-password" className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                 New Password
               </label>
               <div className="relative">
                 <input
+                  id="reset-password"
                   type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full rounded-xl bg-surface border border-white/10 pl-4 pr-10 py-3 text-text-primary placeholder-text-secondary focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                  aria-invalid={Boolean(errorMsg)}
+                  aria-describedby={errorMsg ? "reset-error" : undefined}
+                  className="w-full rounded-xl bg-surface border border-white/10 pl-4 pr-10 py-3 text-text-primary placeholder-text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                   disabled={isSubmitting}
                   required
                 />
                 <button
                   type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-white"
+                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-r-xl"
                   disabled={isSubmitting}
                 >
-                  {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                  {showPassword ? <EyeOff className="h-5 w-5" aria-hidden="true" /> : <Eye className="h-5 w-5" aria-hidden="true" />}
                 </button>
               </div>
             </div>
 
             {/* Confirm Password input field */}
             <div className="space-y-1">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <label htmlFor="reset-confirm-password" className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                 Confirm Password
               </label>
               <input
+                id="reset-confirm-password"
                 type={showPassword ? "text" : "password"}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full rounded-xl bg-surface border border-white/10 px-4 py-3 text-text-primary placeholder-text-secondary focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                aria-invalid={Boolean(errorMsg)}
+                aria-describedby={errorMsg ? "reset-error" : undefined}
+                className="w-full rounded-xl bg-surface border border-white/10 px-4 py-3 text-text-primary placeholder-text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                 disabled={isSubmitting}
                 required
               />
