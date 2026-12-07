@@ -21,4 +21,7 @@ const formResponseSchema = new mongoose.Schema(
   }
 );
 
+// Match the organizer pagination/export filter and stable submission order.
+formResponseSchema.index({ form: 1, submittedAt: -1, _id: -1 });
+
 module.exports = mongoose.model("FormResponse", formResponseSchema);

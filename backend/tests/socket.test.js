@@ -367,6 +367,7 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
 
     server = http.createServer();
     io = initSocket(server);
+    await io.redisReady;
 
     await new Promise((resolve) => {
       server.listen(0, () => {
@@ -389,6 +390,13 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
     if (io) {
       io.disconnectSockets(true);
       await new Promise((resolve) => io.close(resolve));
+      if (Array.isArray(io.redisClients)) {
+        await Promise.allSettled(
+          io.redisClients.map((client) =>
+            client.isOpen ? client.quit() : Promise.resolve()
+          )
+        );
+      }
     }
     if (server) {
       if (server.closeAllConnections) server.closeAllConnections();

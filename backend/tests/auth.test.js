@@ -84,6 +84,22 @@ describe("Authentication & User Model Unit Tests", () => {
     assert.ok(user.otpLockUntil.getTime() > Date.now() + 14 * 60 * 1000);
   });
 
+  test("OTP attempt reset clears the counter and lockout timestamp", () => {
+    const user = new User({
+      name: "Reset Attempts User",
+      email: "reset-attempts@example.com",
+    });
+
+    user.otpAttempts = 3;
+    user.otpLockUntil = new Date(Date.now() + 60 * 1000);
+
+    user.resetAttempts();
+
+    assert.strictEqual(user.otpAttempts, 0);
+    assert.strictEqual(user.otpLockUntil, null);
+    assert.strictEqual(user.isLocked(), false);
+  });
+
   test("Mobile OTP generation and verification", () => {
     const user = new User({
       name: "Mobile Test",

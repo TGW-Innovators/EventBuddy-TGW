@@ -1,0 +1,426 @@
+const { randomUUID } = require("crypto");
+const ScheduledEmail = require("../models/ScheduledEmail");
+const Registration = require("../models/Registration");
+const Submission = require("../models/Submission");
+const { sendMailHelper } = require("./emailService");
+
+const DEFAULT_LEASE_MS = 5 * 60 * 1000;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 60 * 1000;
+
+class ClaimLostError extends Error {
+  constructor() {
+    super("The scheduled email processing claim is no longer owned by this worker.");
+    this.name = "ClaimLostError";
+  }
+}
+
+/**
+ * Resolve one stable recipient list for a scheduled email.
+ */
+async function resolveRecipients(scheduledEmail) {
+  const { targetAudience, customRecipients, event } = scheduledEmail;
+
+  if (targetAudience === "custom") {
+    return customRecipients || [];
+  }
+
+  if (targetAudience === "all_registered") {
+    const registrations = await Registration.find({
+      event,
+      status: "registered",
+    }).populate("participant", "name email");
+
+    return registrations
+      .filter((registration) => registration.participant && registration.participant.email)
+      .map((registration) => ({
+        email: registration.participant.email,
+        name: registration.participant.name || "",
+      }));
+  }
+
+  if (targetAudience === "shortlisted" || targetAudience === "rejected") {
+    const submissions = await Submission.find({
+      event,
+      shortlistStatus: targetAudience,
+    }).populate("participant", "name email");
+
+    return submissions
+      .filter((submission) => submission.participant && submission.participant.email)
+      .map((submission) => ({
+        email: submission.participant.email,
+        name: submission.participant.name || "",
+      }));
+  }
+
+  return [];
+}
+
+function normalizeRecipients(recipients) {
+  const seen = new Set();
+  const normalized = [];
+
+  for (const recipient of recipients || []) {
+    const email = String(recipient.email || "").trim().toLowerCase();
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    normalized.push({
+      email,
+      name: String(recipient.name || "").trim(),
+      status: "pending",
+      lastError: "",
+      sentAt: null,
+    });
+  }
+
+  return normalized;
+}
+
+function countRecipientStates(recipients) {
+  return recipients.reduce(
+    (counts, recipient) => {
+      if (recipient.status === "sent") counts.sentCount += 1;
+      if (recipient.status === "failed") counts.failedCount += 1;
+      return counts;
+    },
+    { sentCount: 0, failedCount: 0 }
+  );
+}
+
+function createScheduledEmailDispatcher(options = {}) {
+  const Model = options.model || ScheduledEmail;
+  const resolve = options.resolveRecipients || resolveRecipients;
+  const sendMail = options.sendMail || sendMailHelper;
+  const leaseMs = options.leaseMs || DEFAULT_LEASE_MS;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs || DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const clock = options.clock || (() => new Date());
+
+  async function dispatchScheduledEmail(id, dispatchOptions = {}) {
+    const source = dispatchOptions.source || "cron";
+    const now = dispatchOptions.now || clock();
+    const token = randomUUID();
+    const staleSending = {
+      status: "sending",
+      $or: [
+        { processingLeaseUntil: { $lte: now } },
+        { processingLeaseUntil: null },
+      ],
+    };
+    const eligibleStates =
+      source === "manual"
+        ? [{ status: "scheduled" }, { status: "failed" }, staleSending]
+        : [
+            { status: "scheduled", scheduledAt: { $lte: now } },
+            staleSending,
+          ];
+
+    // This is the single atomic gate used by both the cron worker and Send Now.
+    const email = await Model.findOneAndUpdate(
+      { _id: id, $or: eligibleStates },
+      {
+        $set: {
+          status: "sending",
+          processingToken: token,
+          processingStartedAt: now,
+          processingLeaseUntil: new Date(now.getTime() + leaseMs),
+        },
+        $inc: { dispatchAttempts: 1 },
+      },
+      { new: true }
+    );
+
+    if (!email) {
+      const current = await Model.findById(id);
+      return {
+        claimed: false,
+        status: current ? current.status : "not_found",
+        scheduledEmail: current,
+      };
+    }
+
+    const lockFilter = {
+      _id: id,
+      status: "sending",
+      processingToken: token,
+    };
+    let leaseLost = false;
+    let heartbeatRunning = false;
+
+    const renewLease = async () => {
+      if (leaseLost) throw new ClaimLostError();
+      let result;
+      try {
+        result = await Model.updateOne(lockFilter, {
+          $set: { processingLeaseUntil: new Date(clock().getTime() + leaseMs) },
+        });
+      } catch (error) {
+        leaseLost = true;
+        throw new ClaimLostError();
+      }
+      if (!result || result.matchedCount === 0) {
+        leaseLost = true;
+        throw new ClaimLostError();
+      }
+    };
+
+    const heartbeat = setInterval(async () => {
+      if (heartbeatRunning || leaseLost) return;
+      heartbeatRunning = true;
+      try {
+        const result = await Model.updateOne(lockFilter, {
+          $set: { processingLeaseUntil: new Date(clock().getTime() + leaseMs) },
+        });
+        if (!result || result.matchedCount === 0) leaseLost = true;
+      } catch (error) {
+        // Stop sending if the lease cannot be renewed. The expired lease can be recovered later.
+        leaseLost = true;
+        console.error("[Email Scheduler] Could not renew processing lease:", error.message);
+      } finally {
+        heartbeatRunning = false;
+      }
+    }, heartbeatIntervalMs);
+    if (typeof heartbeat.unref === "function") heartbeat.unref();
+
+    const updateRecipient = async (recipient, status, details, counts) => {
+      let result;
+      try {
+        result = await Model.updateOne(
+          lockFilter,
+          {
+            $set: {
+              "deliveryRecipients.$[recipient].status": status,
+              "deliveryRecipients.$[recipient].lastError": details.lastError || "",
+              "deliveryRecipients.$[recipient].sentAt": details.sentAt || null,
+              sentCount: counts.sentCount,
+              failedCount: counts.failedCount,
+            },
+          },
+          { arrayFilters: [{ "recipient.email": recipient.email }] }
+        );
+      } catch (error) {
+        leaseLost = true;
+        throw new ClaimLostError();
+      }
+
+      if (!result || result.matchedCount === 0) {
+        leaseLost = true;
+        throw new ClaimLostError();
+      }
+      recipient.status = status;
+      recipient.lastError = details.lastError || "";
+      recipient.sentAt = details.sentAt || null;
+    };
+
+    let recipients = [];
+    const readLatest = async () => {
+      try {
+        return await Model.findById(id);
+      } catch (error) {
+        return null;
+      }
+    };
+
+    try {
+      recipients = Array.from(email.deliveryRecipients || []).map((recipient) => ({
+        email: String(recipient.email || "").trim().toLowerCase(),
+        name: recipient.name || "",
+        status: recipient.status || "pending",
+        lastError: recipient.lastError || "",
+        sentAt: recipient.sentAt || null,
+      }));
+
+      // Freeze the target list before the first delivery so recovery resumes the same dispatch.
+      if (recipients.length === 0) {
+        recipients = normalizeRecipients(await resolve(email));
+        await renewLease();
+
+        if (recipients.length === 0) {
+          const completedAt = clock();
+          const result = await Model.updateOne(lockFilter, {
+            $set: {
+              status: "sent",
+              sentAt: completedAt,
+              sentCount: 0,
+              failedCount: 0,
+              errorLog: "No recipients found for the selected audience.",
+              processingToken: null,
+              processingStartedAt: null,
+              processingLeaseUntil: null,
+            },
+          });
+          if (!result || result.matchedCount === 0) throw new ClaimLostError();
+          return {
+            claimed: true,
+            completed: true,
+            scheduledEmail: await readLatest(),
+          };
+        }
+
+        const result = await Model.updateOne(lockFilter, {
+          $set: {
+            deliveryRecipients: recipients,
+            sentCount: 0,
+            failedCount: 0,
+          },
+        });
+        if (!result || result.matchedCount === 0) throw new ClaimLostError();
+        email.deliveryRecipients = recipients;
+      }
+
+      let counts = countRecipientStates(recipients);
+
+      for (let index = 0; index < recipients.length; index += 1) {
+        const recipient = recipients[index];
+        if (recipient.status === "sent") continue;
+
+        await renewLease();
+
+        // A failed recipient becomes eligible for retry; already delivered recipients are never resent.
+        if (recipient.status === "failed") counts.failedCount = Math.max(0, counts.failedCount - 1);
+        await updateRecipient(
+          recipient,
+          "sending",
+          { lastError: "", sentAt: null },
+          counts
+        );
+
+        let deliveryError = null;
+        try {
+          await sendMail({
+            to: recipient.email,
+            subject: email.subject,
+            html: email.htmlContent,
+            // Send authored HTML only; avoid an unsafe regex-based HTML-to-text conversion.
+            // Nodemailer supports HTML-only messages without a separate text part.
+          });
+        } catch (error) {
+          deliveryError = error;
+        }
+
+        if (deliveryError) {
+          counts.failedCount += 1;
+          const reason = String(
+            deliveryError.message || "Unknown delivery failure"
+          ).slice(0, 1000);
+          await updateRecipient(
+            recipient,
+            "failed",
+            { lastError: reason, sentAt: null },
+            counts
+          );
+          console.error(
+            "[Email Scheduler] Delivery failed for scheduled email " + id +
+              " (recipient #" + (index + 1) + "): " + reason
+          );
+        } else {
+          counts.sentCount += 1;
+          await updateRecipient(
+            recipient,
+            "sent",
+            { lastError: "", sentAt: clock() },
+            counts
+          );
+        }
+      }
+
+      const finalCounts = countRecipientStates(recipients);
+      const errors = recipients
+        .map((recipient, index) =>
+          recipient.status === "failed"
+            ? "Recipient #" + (index + 1) + ": " + recipient.lastError
+            : null
+        )
+        .filter(Boolean)
+        .slice(0, 10);
+      const completedAt = clock();
+      const finalStatus = finalCounts.failedCount > 0 ? "failed" : "sent";
+      const result = await Model.updateOne(lockFilter, {
+        $set: {
+          status: finalStatus,
+          sentAt: completedAt,
+          sentCount: finalCounts.sentCount,
+          failedCount: finalCounts.failedCount,
+          errorLog: errors.join("\n"),
+          processingToken: null,
+          processingStartedAt: null,
+          processingLeaseUntil: null,
+        },
+      });
+      if (!result || result.matchedCount === 0) throw new ClaimLostError();
+
+      return {
+        claimed: true,
+        completed: true,
+        scheduledEmail: await readLatest(),
+      };
+    } catch (error) {
+      if (error instanceof ClaimLostError || leaseLost) {
+        return {
+          claimed: true,
+          completed: false,
+          lostLease: true,
+          scheduledEmail: await readLatest(),
+        };
+      }
+
+      console.error("[Email Scheduler] Failed processing scheduled email " + id + ":", error);
+      try {
+        const counts = countRecipientStates(recipients.length ? recipients : email.deliveryRecipients || []);
+        await Model.updateOne(lockFilter, {
+          $set: {
+            status: "failed",
+            sentCount: counts.sentCount,
+            failedCount: counts.failedCount,
+            errorLog: String(error.message || "Unknown scheduler error").slice(0, 4000),
+            processingToken: null,
+            processingStartedAt: null,
+            processingLeaseUntil: null,
+          },
+        });
+      } catch (releaseError) {
+        console.error("[Email Scheduler] Could not release failed processing claim:", releaseError);
+      }
+
+      return {
+        claimed: true,
+        completed: true,
+        scheduledEmail: await readLatest(),
+      };
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
+  async function cancelScheduledEmail(id) {
+    const cancelledEmail = await Model.findOneAndUpdate(
+      { _id: id, status: "scheduled" },
+      { $set: { status: "cancelled" } },
+      { new: true }
+    );
+
+    if (cancelledEmail) {
+      return { cancelled: true, status: "cancelled", scheduledEmail: cancelledEmail };
+    }
+
+    const current = await Model.findById(id);
+    return {
+      cancelled: false,
+      status: current ? current.status : "not_found",
+      scheduledEmail: current,
+    };
+  }
+
+  return { dispatchScheduledEmail, cancelScheduledEmail };
+}
+
+const defaultDispatcher = createScheduledEmailDispatcher();
+
+module.exports = {
+  createScheduledEmailDispatcher,
+  dispatchScheduledEmail: defaultDispatcher.dispatchScheduledEmail,
+  cancelScheduledEmail: defaultDispatcher.cancelScheduledEmail,
+  resolveRecipients,
+  normalizeRecipients,
+  countRecipientStates,
+  DEFAULT_LEASE_MS,
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+};
