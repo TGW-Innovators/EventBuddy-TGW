@@ -7,6 +7,38 @@ const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { getMaxTokens } = require("../utils/aiConfig");
 const rateLimit = require("express-rate-limit");
+const User = require("../models/User");
+const emailService = require("../utils/emailService");
+const { promoteWaitlistedRegistrations } = require("../utils/waitlistService");
+
+const NEARBY_RESULTS_LIMIT = 100;
+
+async function notifyPromotedWaitlistRegistrations(registrations, eventTitle) {
+  for (const registration of registrations) {
+    const recipients =
+      registration.registrationType === "team" && Array.isArray(registration.teamMembers)
+        ? registration.teamMembers
+        : [await User.findById(registration.participant).select("name email")];
+
+    const notified = new Set();
+    for (const recipient of recipients.filter(Boolean)) {
+      const email = String(recipient.email || "").trim().toLowerCase();
+      if (!email || notified.has(email)) continue;
+      notified.add(email);
+
+      try {
+        await emailService.sendWaitlistPromotionEmail(
+          email,
+          recipient.name || "Participant",
+          eventTitle,
+          registration.teamName || ""
+        );
+      } catch (mailErr) {
+        console.error("Failed to send waitlist promotion email:", mailErr?.message || mailErr);
+      }
+    }
+  }
+}
 
 // Rate limiter for expensive AI generation calls (production protection with local bypass)
 const aiLimiter = rateLimit({
@@ -229,75 +261,72 @@ router.get("/nearby", async (req, res, next) => {
 
     const hasRadius = req.query.radius !== undefined && req.query.radius !== "";
     const radiusKm = hasRadius ? Number(req.query.radius) : 50;
-    if (!Number.isFinite(radiusKm) || radiusKm <= 0) {
+    const radiusMeters = radiusKm * 1000;
+    if (!Number.isFinite(radiusMeters) || radiusKm <= 0) {
       return next(new AppError("Invalid radius. Must be a positive number.", 400));
     }
 
     const { category, status } = req.query;
+    if ((category !== undefined && typeof category !== "string") ||
+        (status !== undefined && typeof status !== "string")) {
+      return next(new AppError("Category and status must be strings.", 400));
+    }
 
     const query = {
       visibility: "public",
-      status: status && status !== "All" ? status.toLowerCase() : { $in: ["published", "ongoing"] },
+      status: status && status !== "All" ? { $eq: status.toLowerCase() } : { $in: ["published", "ongoing"] },
     };
 
     if (category && category !== "All") {
-      query.category = category.toLowerCase();
+      query.category = { $eq: category.toLowerCase() };
     }
 
-    const events = await Event.find(query).populate("organizer", "name email");
-
-    if (isNaN(lat) || isNaN(lng)) {
-      // Fallback: return sorted events without distance
+    if (!hasLat) {
+      const events = await Event.find(query)
+        .sort({ _id: 1 })
+        .limit(NEARBY_RESULTS_LIMIT)
+        .populate("organizer", "name email")
+        .lean();
       return res.status(200).json({
         success: true,
         count: events.length,
-        events: events.map((e) => ({ ...e.toObject(), distanceKm: null })),
+        events: events.map((event) => ({ ...event, distanceKm: null })),
       });
     }
 
-    // Haversine distance calculator
-    const haversine = (lat1, lon1, lat2, lon2) => {
-      const R = 6371; // Earth radius in km
-      const dLat = ((lat2 - lat1) * Math.PI) / 180;
-      const dLon = ((lon2 - lon1) * Math.PI) / 180;
-      const a =
-        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-        Math.cos((lat1 * Math.PI) / 180) *
-          Math.cos((lat2 * Math.PI) / 180) *
-          Math.sin(dLon / 2) *
-          Math.sin(dLon / 2);
-      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-      return R * c;
-    };
+    const [locatedEvents, virtualEvents] = await Promise.all([
+      Event.aggregate([
+        {
+          $geoNear: {
+            near: { type: "Point", coordinates: [lng, lat] },
+            key: "locationGeo",
+            spherical: true,
+            distanceField: "distanceMeters",
+            maxDistance: radiusMeters,
+            query: {
+              ...query,
+              // Older records without an event type are treated as physical events.
+              eventType: { $in: ["physical", "hybrid", null] },
+              "locationGeo.coordinates": { $exists: true, $ne: [0, 0] },
+            },
+          },
+        },
+        { $sort: { distanceMeters: 1, _id: 1 } },
+        { $limit: NEARBY_RESULTS_LIMIT },
+      ]),
+      Event.find({ ...query, eventType: "virtual" })
+        .sort({ _id: 1 })
+        .limit(NEARBY_RESULTS_LIMIT)
+        .lean(),
+    ]);
 
-    // Calculate distance and filter by radius
-    const nearbyEvents = events
-      .map((e) => {
-        const coords = e.locationGeo?.coordinates;
-        let distance = null;
-        if (coords && (coords[0] !== 0 || coords[1] !== 0)) {
-          // coords is [lng, lat]
-          distance = haversine(lat, lng, coords[1], coords[0]);
-        } else {
-          // Virtual or unassigned default distance
-          distance = e.eventType === "virtual" ? 0 : null;
-        }
+    const nearbyEvents = locatedEvents
+      .concat(virtualEvents.map((event) => ({ ...event, distanceMeters: 0 })))
+      .sort((a, b) => a.distanceMeters - b.distanceMeters || String(a._id).localeCompare(String(b._id)))
+      .slice(0, NEARBY_RESULTS_LIMIT)
+      .map(({ distanceMeters, ...event }) => ({ ...event, distanceKm: Math.round(distanceMeters / 100) / 10 }));
 
-        return {
-          ...e.toObject(),
-          distanceKm: distance !== null ? Math.round(distance * 10) / 10 : null,
-        };
-      })
-      // Policy:
-      // - Virtual events have no physical coordinates and are included with distanceKm = 0.
-      // - Physical/hybrid events without valid non-[0,0] coordinates receive distanceKm = null
-      //   and are excluded from radius-based nearby results.
-      .filter((e) => e.distanceKm !== null && e.distanceKm <= radiusKm)
-      .sort((a, b) => {
-        if (a.distanceKm === null) return 1;
-        if (b.distanceKm === null) return -1;
-        return a.distanceKm - b.distanceKm;
-      });
+    await Event.populate(nearbyEvents, { path: "organizer", select: "name email" });
 
     res.status(200).json({
       success: true,
@@ -485,6 +514,15 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       { $set: updatedData },
       { new: true, runValidators: true }
     ).populate("organizer", "name email avatar");
+
+    // Capacity increases may make queued solo or team registrations eligible.
+    try {
+      const promoted = await promoteWaitlistedRegistrations(updatedEvent._id);
+      await notifyPromotedWaitlistRegistrations(promoted, updatedEvent.title);
+    } catch (promotionErr) {
+      // Keep the successful event update independent from notification/promotion retries.
+      console.error("Waitlist promotion after event update failed:", promotionErr);
+    }
 
     // Reconcile live socket subscriptions against updated status/visibility
     try {

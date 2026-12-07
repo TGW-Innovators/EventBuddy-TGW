@@ -7,6 +7,7 @@ import {
   Github, Globe, Video, CheckCircle2, Eye, Sparkles, AlertCircle, Save
 } from "lucide-react";
 import Navbar from "../components/layout/Navbar";
+import { validateSubmissionFile, submissionUploadPolicy } from "../utils/submissionUpload.js";
 
 const EventSubmit = () => {
   const params = useParams();
@@ -100,14 +101,9 @@ const EventSubmit = () => {
   const processFile = (file) => {
     if (!file) return;
 
-    if (file.size > 15 * 1024 * 1024) {
-      toast.error("File size exceeds the 15MB limit.");
-      return;
-    }
-
-    const ext = file.name.split(".").pop().toLowerCase();
-    if (!["pdf", "pptx", "zip", "docx"].includes(ext)) {
-      toast.error("Allowed formats: PDF, PPTX, DOCX, ZIP.");
+    const validationError = validateSubmissionFile(file);
+    if (validationError) {
+      toast.error(validationError);
       return;
     }
 
@@ -372,7 +368,7 @@ const EventSubmit = () => {
                 id="deliverable_file_input"
                 type="file"
                 className="hidden"
-                accept=".pdf,.pptx,.docx,.zip"
+                accept={submissionUploadPolicy.acceptAttribute}
                 onChange={(e) => processFile(e.target.files[0])}
               />
 
@@ -405,7 +401,7 @@ const EventSubmit = () => {
                     Drag and drop your pitch deck or archive here, or <span className="text-primary underline">browse files</span>
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Supports PDF, PPTX, DOCX, ZIP (Max 15MB)
+                    Supports PDF and PPTX (Max 10 MB)
                   </p>
                 </div>
               )}

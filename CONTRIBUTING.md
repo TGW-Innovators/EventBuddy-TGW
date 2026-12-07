@@ -48,7 +48,7 @@ To ensure smooth collaboration and prevent duplicate effort:
 Ensure you have the following installed:
 - **Node.js**: `v22.x` or `v24.x` (Active LTS release lines recommended)
 - **npm**: `v10.x` or later
-- **MongoDB**: Local MongoDB community server (`mongodb://127.0.0.1:27017`) or free MongoDB Atlas cluster
+- **MongoDB**: MongoDB replica set (local single-node replica set or MongoDB Atlas; transactions are required for capacity-safe registration and waitlist promotion)
 - **Git**: Installed and configured
 
 ---
@@ -73,7 +73,7 @@ cd ../frontend
 cp .env.example .env
 cd ..
 ```
-*Review [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) for variable explanations. Default values support local development.*
+*Review [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) for variable explanations and local MongoDB replica-set setup. Registration and waitlist transactions require a replica set or MongoDB Atlas.*
 
 ### 3. Install Dependencies
 ```bash

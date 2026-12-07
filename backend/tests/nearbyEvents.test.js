@@ -1,4 +1,4 @@
-const { test, describe, beforeEach, afterEach } = require("node:test");
+const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
 
 const Event = require("../models/Event");
@@ -33,70 +33,91 @@ async function invokeNearby(query = {}) {
 }
 
 describe("Nearby Events Coordinate Filtering & Validation (#31)", () => {
-  let originalFind;
+  function mockEventQueries(t, { located = [], found = [] } = {}) {
+    const populate = t.mock.method(Event, "populate", async (events) => events);
+    const aggregate = t.mock.method(Event, "aggregate", async () => located);
+    const builder = {
+      sort: t.mock.fn(() => builder),
+      limit: t.mock.fn(() => builder),
+      populate: t.mock.fn(() => builder),
+      lean: async () => found,
+    };
+    const find = t.mock.method(Event, "find", () => builder);
+    return { aggregate, find, builder, populate };
+  }
 
-  beforeEach(() => {
-    originalFind = Event.find;
-  });
-
-  afterEach(() => {
-    Event.find = originalFind;
-  });
-
-  test("excludes physical events with default [0,0] or missing coordinates, keeps within-radius and virtual events", async () => {
-    const mockEvents = [
-      {
-        _id: "near",
-        title: "Near Physical",
-        eventType: "physical",
-        locationGeo: { type: "Point", coordinates: [77.209, 28.6139] }, // New Delhi (~0 km)
-        toObject() { return this; },
-      },
-      {
-        _id: "far",
-        title: "Far Physical",
-        eventType: "physical",
-        locationGeo: { type: "Point", coordinates: [72.8777, 19.076] }, // Mumbai (~1150 km)
-        toObject() { return this; },
-      },
-      {
-        _id: "default-coords",
-        title: "Unlocated Physical [0,0]",
-        eventType: "physical",
-        locationGeo: { type: "Point", coordinates: [0, 0] },
-        toObject() { return this; },
-      },
-      {
-        _id: "missing-coords",
-        title: "Missing Geo Physical",
-        eventType: "physical",
-        toObject() { return this; },
-      },
-      {
-        _id: "virtual",
-        title: "Virtual Summit",
-        eventType: "virtual",
-        locationGeo: { type: "Point", coordinates: [0, 0] },
-        toObject() { return this; },
-      },
-    ];
-
-    Event.find = () => ({
-      populate: async () => mockEvents,
+  test("queries the spatial index within the radius and includes virtual events", async (t) => {
+    const { aggregate, find, builder, populate } = mockEventQueries(t, {
+      located: [{ _id: "located", eventType: "hybrid", distanceMeters: 1650 }],
+      found: [{ _id: "virtual", eventType: "virtual" }],
     });
 
-    const res = await invokeNearby({ lat: "28.6139", lng: "77.2090", radius: "25" });
-    assert.equal(res.status, 200);
-    assert.equal(res.data.success, true);
+    const res = await invokeNearby({
+      lat: "28.6139", lng: "77.2090", radius: "25", category: "Education", status: "Published",
+    });
 
-    const ids = res.data.events.map((e) => e._id);
-    assert.deepEqual(ids, ["near", "virtual"]);
-    assert.equal(res.data.events[0].distanceKm, 0);
-    assert.equal(res.data.events[1].distanceKm, 0);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data.events, [
+      { _id: "virtual", eventType: "virtual", distanceKm: 0 },
+      { _id: "located", eventType: "hybrid", distanceKm: 1.7 },
+    ]);
+    assert.equal(res.data.count, 2);
+    assert.deepEqual(res.data.userLocation, { lat: 28.6139, lng: 77.209, radiusKm: 25 });
+    const filters = { visibility: "public", status: { $eq: "published" }, category: { $eq: "education" } };
+    assert.deepEqual(aggregate.mock.calls[0].arguments[0], [
+      {
+        $geoNear: {
+          near: { type: "Point", coordinates: [77.209, 28.6139] },
+          key: "locationGeo",
+          spherical: true,
+          distanceField: "distanceMeters",
+          maxDistance: 25000,
+          query: {
+            ...filters,
+            eventType: { $in: ["physical", "hybrid", null] },
+            "locationGeo.coordinates": { $exists: true, $ne: [0, 0] },
+          },
+        },
+      },
+      { $sort: { distanceMeters: 1, _id: 1 } },
+      { $limit: 100 },
+    ]);
+    assert.deepEqual(find.mock.calls[0].arguments[0], { ...filters, eventType: "virtual" });
+    assert.deepEqual(builder.sort.mock.calls[0].arguments, [{ _id: 1 }]);
+    assert.deepEqual(builder.limit.mock.calls[0].arguments, [100]);
+    assert.deepEqual(populate.mock.calls[0].arguments[1], { path: "organizer", select: "name email" });
   });
 
-  test("rejects invalid latitude, longitude, radius, and partial coordinates with 400", async () => {
-    Event.find = () => ({ populate: async () => [] });
+  test("limits the combined results and breaks equal-distance ties by ID", async (t) => {
+    const located = Array.from({ length: 100 }, (_, i) => ({
+      _id: String(i).padStart(3, "0"), distanceMeters: 100,
+    }));
+    const { populate } = mockEventQueries(t, { located, found: [{ _id: "virtual" }] });
+
+    const res = await invokeNearby({ lat: "28.6", lng: "77.2" });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.data.count, 100);
+    assert.equal(res.data.events[0]._id, "virtual");
+    assert.equal(res.data.events[1]._id, "000");
+    assert.equal(res.data.events.at(-1)._id, "098");
+    assert.equal(populate.mock.calls[0].arguments[0].length, 100);
+  });
+
+  test("limits coordinate-free results and returns no distance", async (t) => {
+    const { aggregate, builder } = mockEventQueries(t, { found: [{ _id: "unlocated" }] });
+
+    const res = await invokeNearby();
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data.events, [{ _id: "unlocated", distanceKm: null }]);
+    assert.equal(aggregate.mock.callCount(), 0);
+    assert.deepEqual(builder.sort.mock.calls[0].arguments, [{ _id: 1 }]);
+    assert.deepEqual(builder.limit.mock.calls[0].arguments, [100]);
+  });
+
+  test("rejects invalid latitude, longitude, radius, and partial coordinates with 400", async (t) => {
+    const { aggregate, find } = mockEventQueries(t);
 
     const badLat = await invokeNearby({ lat: "95", lng: "77.2", radius: "10" });
     assert.equal(badLat.status, 400);
@@ -109,5 +130,10 @@ describe("Nearby Events Coordinate Filtering & Validation (#31)", () => {
 
     const partial = await invokeNearby({ lat: "28.6" });
     assert.equal(partial.status, 400);
+
+    const badFilter = await invokeNearby({ status: ["published"] });
+    assert.equal(badFilter.status, 400);
+    assert.equal(aggregate.mock.callCount(), 0);
+    assert.equal(find.mock.callCount(), 0);
   });
 });

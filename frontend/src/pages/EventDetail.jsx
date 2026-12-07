@@ -29,6 +29,9 @@ const EventDetail = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isRegistered, setIsRegistered] = useState(false);
   const [isPending, setIsPending] = useState(false);
+  const [isWaitlisted, setIsWaitlisted] = useState(false);
+  const [waitlist, setWaitlist] = useState([]);
+  const [waitlistLoading, setWaitlistLoading] = useState(false);
   const [checkingRegistration, setCheckingRegistration] = useState(false);
   const [showTeamDrawer, setShowTeamDrawer] = useState(false);
   const [socket, setSocket] = useState(null);
@@ -81,6 +84,7 @@ const EventDetail = () => {
         if (res.data && res.data.success) {
           setIsRegistered(res.data.isRegistered);
           setIsPending(res.data.isPending);
+          setIsWaitlisted(res.data.isWaitlisted);
         }
       } catch (err) {
         console.error("Error checking registration status", err);
@@ -97,6 +101,40 @@ const EventDetail = () => {
   useEffect(() => {
     checkRegistration();
   }, [id, isAuthenticated, user]);
+
+  useEffect(() => {
+    const organizerId = event?.organizer?._id || event?.organizer;
+    const canViewWaitlist =
+      user?.role === "admin" ||
+      (user?.role === "organizer" && String(organizerId) === String(user?.id));
+
+    if (!event || !isAuthenticated || !canViewWaitlist) {
+      setWaitlist([]);
+      return;
+    }
+
+    let active = true;
+    const fetchWaitlist = async () => {
+      try {
+        setWaitlistLoading(true);
+        const response = await api.get(`/registrations/event/${id}/waitlist`);
+        if (active && response.data?.success) {
+          setWaitlist(response.data.waitlist || []);
+        }
+      } catch (error) {
+        if (active) {
+          console.error("Failed to load event waitlist:", error);
+        }
+      } finally {
+        if (active) setWaitlistLoading(false);
+      }
+    };
+
+    fetchWaitlist();
+    return () => {
+      active = false;
+    };
+  }, [event, id, isAuthenticated, user]);
 
   // Socket connection & Round fetching for Live Timer
   useEffect(() => {
@@ -254,6 +292,7 @@ const EventDetail = () => {
 
   const regOpen = isRegistrationOpen();
   const isOrganizer = user && event && String(event.organizer?._id) === String(user?.id);
+  const canManageWaitlist = Boolean(user && event && (user.role === "admin" || isOrganizer));
 
   return (
     <div className="min-h-screen bg-dashboard text-white relative overflow-hidden py-12 px-4">
@@ -408,6 +447,61 @@ const EventDetail = () => {
           </div>
         </div>
 
+        {canManageWaitlist && (
+          <div className="glass-card p-6 sm:p-8 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/5 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-violet-300">Event Waitlist</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  FIFO queue. Team entries are promoted only when every team seat fits.
+                </p>
+              </div>
+              <span className="text-xs font-bold text-violet-200 bg-violet-500/10 border border-violet-500/20 px-3 py-1.5 rounded-lg">
+                {waitlist.length} waiting
+              </span>
+            </div>
+
+            {waitlistLoading ? (
+              <p className="text-xs text-slate-500">Loading waitlist...</p>
+            ) : waitlist.length === 0 ? (
+              <p className="text-xs text-slate-500 italic">No participants are currently waitlisted.</p>
+            ) : (
+              <div className="space-y-2">
+                {waitlist.map((entry) => {
+                  const participant = entry.participant || {};
+                  const label =
+                    entry.registrationType === "team"
+                      ? (entry.teamName || "Team registration")
+                      : (participant.name || participant.email || "Participant");
+                  const detail =
+                    entry.registrationType === "team"
+                      ? (entry.teamMembers || []).map((member) => member.name).filter(Boolean).join(", ")
+                      : participant.email;
+
+                  return (
+                    <div
+                      key={entry._id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-white/5 bg-slate-950/40 px-4 py-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-200">
+                          #{entry.queuePosition} · {label}
+                        </p>
+                        {detail && (
+                          <p className="text-[10px] text-slate-500 mt-1 truncate">{detail}</p>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-violet-300 font-semibold whitespace-nowrap">
+                        {entry.seatsRequired} {entry.seatsRequired === 1 ? "seat" : "seats"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Challenge Tracks */}
         <div className="glass-card p-6 sm:p-8 space-y-4">
           <h3 className="text-lg font-bold text-secondary pb-2 border-b border-white/5 flex items-center gap-2">
@@ -466,6 +560,15 @@ const EventDetail = () => {
                     <span>Submit Project</span>
                     <ArrowRight className="h-4 w-4" />
                   </Link>
+                </div>
+              ) : isWaitlisted ? (
+                <div className="flex items-center gap-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider bg-violet-500/10 text-violet-300 border border-violet-500/20 px-3 py-1.5 rounded-lg flex items-center gap-1.5">
+                    <Clock className="h-4 w-4" /> Waitlisted
+                  </span>
+                  <span className="text-xs text-slate-400">
+                    Your place is in the event queue. We will notify you if a seat becomes available.
+                  </span>
                 </div>
               ) : isPending ? (
                 // Pending registration (team invites pending)

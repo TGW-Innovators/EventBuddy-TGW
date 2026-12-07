@@ -1,5 +1,9 @@
 const multer = require("multer");
 const { AppError } = require("../utils/errorHandler");
+const submissionUploadPolicy = require("../../shared/submissionUploadPolicy.json");
+
+const MAX_SUBMISSION_FILE_SIZE = submissionUploadPolicy.maxFileSizeBytes;
+const ALLOWED_SUBMISSION_MIMES = Object.values(submissionUploadPolicy.allowedMimeTypes);
 
 // Use memory storage so we can inspect the buffer before writing to disk
 const storage = multer.memoryStorage();
@@ -8,19 +12,14 @@ const storage = multer.memoryStorage();
 const upload = multer({
   storage,
   limits: {
-    fileSize: 10 * 1024 * 1024, // 10 MB hard limit
+    fileSize: MAX_SUBMISSION_FILE_SIZE,
   },
   fileFilter: (req, file, cb) => {
     // Quick MIME type check (first line of defence)
-    const allowedMimes = [
-      "application/pdf",
-      "application/vnd.openxmlformats-officedocument.presentationml.presentation", // .pptx
-    ];
-
-    if (!allowedMimes.includes(file.mimetype)) {
+    if (!ALLOWED_SUBMISSION_MIMES.includes(file.mimetype)) {
       return cb(
         new AppError(
-          "Only PDF and PPTX files are allowed for submission.",
+          "Only PDF and PPTX files up to 10 MB are allowed for submission.",
           400
         ),
         false
@@ -339,4 +338,6 @@ module.exports = {
   validateFileContent,
   validateImageContent,
   validatePptxZipStructure,
+  MAX_SUBMISSION_FILE_SIZE,
+  submissionUploadPolicy,
 };
