@@ -500,8 +500,10 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       return next(new AppError(errorMsg, 400));
     }
 
+    const { status, ...eventDetails } = parseResult.data;
     const updatedData = {
-      ...parseResult.data,
+      ...eventDetails,
+      ...(req.body.status === undefined ? {} : { status }),
       registrationStart: parseResult.data.registrationStart ? new Date(parseResult.data.registrationStart) : null,
       registrationEnd: parseResult.data.registrationEnd ? new Date(parseResult.data.registrationEnd) : null,
       eventStart: new Date(parseResult.data.eventStart),
