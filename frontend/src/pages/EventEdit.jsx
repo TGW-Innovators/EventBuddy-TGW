@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import api from "../services/api";
 import { toast } from "react-hot-toast";
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import EvaluationRubricEditor from "../components/features/EvaluationRubricEditor";
 import RoundManager from "../components/features/RoundManager";
+import { formatEventDateInputs, resolveEventDateInputs } from "../utils/eventDateInputs";
 
 const EventEdit = () => {
   const { id } = useParams();
@@ -23,6 +24,7 @@ const EventEdit = () => {
   const [errorMsg, setErrorMsg] = useState("");
 
   // Event Details State
+  const savedEvent = useRef({});
   const [formData, setFormData] = useState({
     title: "",
     description: "",
@@ -70,13 +72,7 @@ const EventEdit = () => {
       const eventRes = await api.get(`/events/${id}`);
       if (eventRes.data && eventRes.data.success) {
         const ev = eventRes.data.event;
-        // Format ISO dates to datetime-local format (YYYY-MM-DDTHH:MM)
-        const formatDate = (dateStr) => {
-          if (!dateStr) return "";
-          const date = new Date(dateStr);
-          const pad = (num) => String(num).padStart(2, "0");
-          return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-        };
+        savedEvent.current = ev;
 
         setFormData({
           title: ev.title || "",
@@ -85,11 +81,7 @@ const EventEdit = () => {
           eventType: ev.eventType || "physical",
           location: ev.location || "",
           virtualLink: ev.virtualLink || "",
-          eventStart: formatDate(ev.eventStart),
-          eventEnd: formatDate(ev.eventEnd),
-          registrationStart: formatDate(ev.registrationStart),
-          registrationEnd: formatDate(ev.registrationEnd),
-          submissionDeadline: formatDate(ev.submissionDeadline),
+          ...formatEventDateInputs(ev),
           maxParticipants: ev.maxParticipants !== null ? String(ev.maxParticipants) : "",
           visibility: ev.visibility || "public",
           allowSolo: ev.allowSolo !== undefined ? ev.allowSolo : true,
@@ -161,45 +153,43 @@ const EventEdit = () => {
     }
 
     // Date validations
-    const start = new Date(formData.eventStart);
-    const end = new Date(formData.eventEnd);
+    const eventDates = resolveEventDateInputs(formData, savedEvent.current);
+    const { eventStart: start, eventEnd: end, registrationStart, registrationEnd, submissionDeadline } = eventDates;
+
+    if (!start || !end || Object.values(eventDates).some((date) => date && Number.isNaN(date.getTime()))) {
+      setErrorMsg("Please enter valid event dates and times.");
+      return;
+    }
 
     if (start >= end) {
       setErrorMsg("Event start date must occur before the event end date.");
       return;
     }
 
-    if (formData.registrationStart && formData.registrationEnd) {
-      const rStart = new Date(formData.registrationStart);
-      const rEnd = new Date(formData.registrationEnd);
-      if (rStart >= rEnd) {
+    if (registrationStart && registrationEnd) {
+      if (registrationStart >= registrationEnd) {
         setErrorMsg("Registration start date must occur before the registration end date.");
         return;
       }
-      if (rEnd > start) {
+      if (registrationEnd > start) {
         setErrorMsg("Registration must conclude before the event start date.");
         return;
       }
     }
 
-    if (formData.submissionDeadline) {
-      const subDead = new Date(formData.submissionDeadline);
-      if (subDead > end) {
-        setErrorMsg("Submission deadline must occur before the event ends.");
-        return;
-      }
+    if (submissionDeadline && submissionDeadline > end) {
+      setErrorMsg("Submission deadline must occur before the event ends.");
+      return;
     }
 
     setIsSubmitting(true);
     try {
       const parsedData = {
         ...formData,
+        ...Object.fromEntries(Object.entries(eventDates).map(([field, date]) => [field, date?.toISOString() ?? null])),
         maxParticipants: formData.maxParticipants ? parseInt(formData.maxParticipants) : null,
         minTeamSize: formData.allowTeam ? parseInt(formData.minTeamSize) : 2,
         maxTeamSize: formData.allowTeam ? parseInt(formData.maxTeamSize) : 4,
-        registrationStart: formData.registrationStart || null,
-        registrationEnd: formData.registrationEnd || null,
-        submissionDeadline: formData.submissionDeadline || null,
       };
 
       const res = await api.put(`/events/${id}`, parsedData);
