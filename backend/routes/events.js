@@ -500,8 +500,10 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       return next(new AppError(errorMsg, 400));
     }
 
+    const { status, ...eventDetails } = parseResult.data;
     const updatedData = {
-      ...parseResult.data,
+      ...eventDetails,
+      ...(req.body.status === undefined ? {} : { status }),
       registrationStart: parseResult.data.registrationStart ? new Date(parseResult.data.registrationStart) : null,
       registrationEnd: parseResult.data.registrationEnd ? new Date(parseResult.data.registrationEnd) : null,
       eventStart: new Date(parseResult.data.eventStart),
@@ -780,6 +782,15 @@ router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
 
 // @route   PUT /api/events/:id/evaluation-criteria
 // @desc    Set custom evaluation rubric/criteria for an event (Organizer only)
+const evaluationCriteriaSchema = z.array(z.object({
+  name: z.string().trim().min(1, "Criterion name is required."),
+  description: z.string().trim().nullish().transform(value => value ?? ""),
+  weight: z.preprocess(
+    value => typeof value === "string" && value.trim() !== "" ? Number(value) : value,
+    z.number().finite().min(0).max(100)
+  ),
+}));
+
 router.put("/:id/evaluation-criteria", protect, authorize("organizer", "admin"), async (req, res, next) => {
   try {
     const event = await Event.findById(req.params.id);
@@ -793,17 +804,21 @@ router.put("/:id/evaluation-criteria", protect, authorize("organizer", "admin"),
       return next(new AppError("Please provide an array of evaluation criteria.", 400));
     }
 
-    // Validate total weight sums to 100
-    const totalWeight = criteria.reduce((sum, c) => sum + (parseFloat(c.weight) || 0), 0);
+    const parsed = evaluationCriteriaSchema.safeParse(criteria);
+    if (!parsed.success) {
+      const { path, message } = parsed.error.issues[0];
+      const [index, field] = path;
+      const fieldLabel = field ? ` ${field}` : "";
+      return next(new AppError(`Invalid evaluation criterion ${index + 1}${fieldLabel}. ${message}`, 400));
+    }
+
+    // Check the same normalized weights that will be saved.
+    const totalWeight = parsed.data.reduce((sum, criterion) => sum + criterion.weight, 0);
     if (criteria.length > 0 && Math.abs(totalWeight - 100) > 1) {
       return next(new AppError(`Evaluation criteria weights must sum to 100. Current total: ${totalWeight}`, 400));
     }
 
-    event.evaluationCriteria = criteria.map(c => ({
-      name: c.name?.trim(),
-      description: c.description?.trim() || "",
-      weight: parseFloat(c.weight) || 25
-    }));
+    event.evaluationCriteria = parsed.data;
     await event.save();
 
     res.status(200).json({ success: true, evaluationCriteria: event.evaluationCriteria });
