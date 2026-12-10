@@ -12,6 +12,12 @@ const emailService = require("../utils/emailService");
 const { promoteWaitlistedRegistrations } = require("../utils/waitlistService");
 
 const NEARBY_RESULTS_LIMIT = 100;
+const PUBLIC_DISCOVERY_STATUSES = new Set(["published", "ongoing", "completed"]);
+const PUBLIC_DISCOVERY_CATEGORIES = new Set(Event.schema.path("category").enumValues);
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 async function notifyPromotedWaitlistRegistrations(registrations, eventTitle) {
   for (const registration of registrations) {
@@ -160,22 +166,46 @@ router.post("/", protect, authorize("organizer", "admin"), async (req, res, next
 });
 
 // @route   GET /api/events
-// @desc    Retrieve all public published events (Guest & Public access)
+// @desc    Retrieve public events by status (Guest & Public access)
 router.get("/", async (req, res, next) => {
   try {
-    const { category, search } = req.query;
+    const { category, search, status } = req.query;
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 10;
     const skip = (page - 1) * limit;
 
-    const query = { status: "published", visibility: "public" };
+    if (status !== undefined && typeof status !== "string") {
+      return next(new AppError("Status must be a string.", 400));
+    }
+
+    if (category !== undefined && typeof category !== "string") {
+      return next(new AppError("Category must be a string.", 400));
+    }
+
+    if (search !== undefined && typeof search !== "string") {
+      return next(new AppError("Search must be a string.", 400));
+    }
+
+    const normalizedStatus = status?.toLowerCase();
+    if (normalizedStatus && normalizedStatus !== "all" && !PUBLIC_DISCOVERY_STATUSES.has(normalizedStatus)) {
+      return next(new AppError("Invalid status. Must be published, ongoing, or completed.", 400));
+    }
+
+    if (category && category !== "all" && !PUBLIC_DISCOVERY_CATEGORIES.has(category)) {
+      return next(new AppError("Invalid category.", 400));
+    }
+
+    const query = {
+      status: normalizedStatus && normalizedStatus !== "all" ? normalizedStatus : "published",
+      visibility: "public",
+    };
 
     if (category && category !== "all") {
-      query.category = category;
+      query.category = { $eq: category };
     }
 
     if (search) {
-      query.title = { $regex: search, $options: "i" };
+      query.title = new RegExp(escapeRegex(search), "i");
     }
 
     const totalCount = await Event.countDocuments(query);
@@ -266,10 +296,11 @@ router.get("/nearby", async (req, res, next) => {
       return next(new AppError("Invalid radius. Must be a positive number.", 400));
     }
 
-    const { category, status } = req.query;
+    const { category, status, search } = req.query;
     if ((category !== undefined && typeof category !== "string") ||
-        (status !== undefined && typeof status !== "string")) {
-      return next(new AppError("Category and status must be strings.", 400));
+        (status !== undefined && typeof status !== "string") ||
+        (search !== undefined && typeof search !== "string")) {
+      return next(new AppError("Category, status, and search must be strings.", 400));
     }
 
     const query = {
@@ -279,6 +310,9 @@ router.get("/nearby", async (req, res, next) => {
 
     if (category && category !== "All") {
       query.category = { $eq: category.toLowerCase() };
+    }
+    if (search) {
+      query.title = { $regex: search, $options: "i" };
     }
 
     if (!hasLat) {

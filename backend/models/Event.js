@@ -169,7 +169,7 @@ eventSchema.pre("validate", function (next) {
     this.invalidate("maxTeamSize", "Maximum team size cannot be smaller than minimum team size.");
   }
 
-  next();
+  if (typeof next === "function") next();
 });
 
 module.exports = mongoose.model("Event", eventSchema);

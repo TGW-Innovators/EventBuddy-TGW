@@ -575,3 +575,236 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
     }
   });
 });
+
+describe("Round Date Ordering & Validation Tests", () => {
+  let server;
+  let baseUrl;
+  let origRoundCreate;
+  let origRoundCountDocuments;
+  let origRoundFindById;
+  let origUserFindById;
+  let origEventFindById;
+
+  const orgToken = () =>
+    jwt.sign(
+      { id: "u-org" },
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars",
+      { expiresIn: "1h" }
+    );
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars";
+
+    origUserFindById = User.findById;
+    origEventFindById = Event.findById;
+    origRoundCreate = Round.create;
+    origRoundCountDocuments = Round.countDocuments;
+    origRoundFindById = Round.findById;
+
+    User.findById = (id) =>
+      makeQuery(
+        id === "u-org"
+          ? { _id: "u-org", role: "organizer", email: "org@eb.test", isVerified: true }
+          : null
+      );
+    Event.findById = (id) =>
+      makeQuery(
+        id === "evt-1"
+          ? { _id: "evt-1", organizer: "u-org" }
+          : null
+      );
+    Round.countDocuments = async () => 0;
+    Round.create = async (doc) => ({ _id: "r-new", ...doc });
+
+    const app = express();
+    app.use(express.json());
+    app.use("/api/rounds", require("../routes/rounds"));
+    app.use(errorHandler);
+
+    await new Promise((resolve) => {
+      server = app.listen(0, () => {
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    User.findById = origUserFindById;
+    Event.findById = origEventFindById;
+    Round.create = origRoundCreate;
+    Round.countDocuments = origRoundCountDocuments;
+    Round.findById = origRoundFindById;
+    if (server) await new Promise((resolve) => server.close(resolve));
+  });
+
+  test("Round model accepts valid timeline and optional dates", async () => {
+    const valid = new Round({
+      event: "507f1f77bcf86cd799439011",
+      name: "Qualifier",
+      startDate: new Date("2026-06-01T10:00:00Z"),
+      endDate: new Date("2026-06-05T10:00:00Z"),
+      submissionDeadline: new Date("2026-06-05T10:00:00Z"),
+    });
+    await valid.validate();
+
+    const optionalOnly = new Round({
+      event: "507f1f77bcf86cd799439011",
+      name: "Open Round",
+    });
+    await optionalOnly.validate();
+  });
+
+  test("Round model rejects startDate >= endDate and submissionDeadline > endDate", async () => {
+    const inverted = new Round({
+      event: "507f1f77bcf86cd799439011",
+      name: "Inverted",
+      startDate: new Date("2026-06-10T10:00:00Z"),
+      endDate: new Date("2026-06-05T10:00:00Z"),
+    });
+    await assert.rejects(() => inverted.validate(), { name: "ValidationError" });
+
+    const lateDeadline = new Round({
+      event: "507f1f77bcf86cd799439011",
+      name: "Late Deadline",
+      startDate: new Date("2026-06-01T10:00:00Z"),
+      endDate: new Date("2026-06-05T10:00:00Z"),
+      submissionDeadline: new Date("2026-06-06T10:00:00Z"),
+    });
+    await assert.rejects(() => lateDeadline.validate(), { name: "ValidationError" });
+  });
+
+  test("POST /api/rounds/event/:eventId rejects invalid date strings and bad ordering with 400", async () => {
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${orgToken()}`,
+    };
+
+    const badDateRes = await fetch(`${baseUrl}/api/rounds/event/evt-1`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "R1", startDate: "not-a-date" }),
+    });
+    assert.equal(badDateRes.status, 400);
+
+    const invertedRes = await fetch(`${baseUrl}/api/rounds/event/evt-1`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "R1",
+        startDate: "2026-06-10T10:00:00Z",
+        endDate: "2026-06-05T10:00:00Z",
+      }),
+    });
+    assert.equal(invertedRes.status, 400);
+
+    const lateDeadlineRes = await fetch(`${baseUrl}/api/rounds/event/evt-1`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "R1",
+        startDate: "2026-06-01T10:00:00Z",
+        endDate: "2026-06-05T10:00:00Z",
+        submissionDeadline: "2026-06-06T10:00:00Z",
+      }),
+    });
+    assert.equal(lateDeadlineRes.status, 400);
+  });
+
+  test("POST /api/rounds/event/:eventId accepts valid timeline and empty optional dates", async () => {
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${orgToken()}`,
+    };
+
+    const res = await fetch(`${baseUrl}/api/rounds/event/evt-1`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "R1",
+        startDate: "2026-06-01T10:00:00Z",
+        endDate: "2026-06-05T10:00:00Z",
+        submissionDeadline: "",
+      }),
+    });
+    assert.equal(res.status, 201);
+    const data = await res.json();
+    assert.equal(data.round.submissionDeadline, null);
+  });
+
+  test("PUT /api/rounds/:roundId enforces date ordering on partial updates and allows valid updates", async () => {
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${orgToken()}`,
+    };
+
+    const storedRound = {
+      _id: "r-edit",
+      event: { _id: "evt-1", organizer: "u-org" },
+      name: "Round 1",
+      startDate: new Date("2026-06-01T10:00:00Z"),
+      endDate: new Date("2026-06-05T10:00:00Z"),
+      submissionDeadline: new Date("2026-06-04T10:00:00Z"),
+      save: async () => {},
+    };
+    Round.findById = () => makeQuery(storedRound);
+
+    const badStartRes = await fetch(`${baseUrl}/api/rounds/r-edit`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ startDate: "2026-06-07T10:00:00Z" }),
+    });
+    assert.equal(badStartRes.status, 400);
+
+    const badDeadlineRes = await fetch(`${baseUrl}/api/rounds/r-edit`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ submissionDeadline: "2026-06-08T10:00:00Z" }),
+    });
+    assert.equal(badDeadlineRes.status, 400);
+
+    const badStringRes = await fetch(`${baseUrl}/api/rounds/r-edit`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ endDate: "invalid-date" }),
+    });
+    assert.equal(badStringRes.status, 400);
+
+    const validRes = await fetch(`${baseUrl}/api/rounds/r-edit`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        endDate: "2026-06-10T10:00:00Z",
+        submissionDeadline: "",
+      }),
+    });
+    assert.equal(validRes.status, 200);
+    const data = await validRes.json();
+    assert.equal(data.round.submissionDeadline, null);
+
+    // Reject impossible calendar dates on PUT
+    for (const impossibleDate of ["2026-02-30", "2026-04-31T10:00:00Z", "2025-02-29"]) {
+      const badCalendarPut = await fetch(`${baseUrl}/api/rounds/r-edit`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ endDate: impossibleDate }),
+      });
+      assert.equal(badCalendarPut.status, 400);
+    }
+
+    // Reject impossible calendar dates on POST
+    for (const impossibleDate of ["2026-02-30", "2026-04-31T10:00:00Z", "2025-02-29"]) {
+      const badCalendarPost = await fetch(`${baseUrl}/api/rounds/event/evt-1`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          name: "Bad Calendar Round",
+          startDate: impossibleDate,
+          endDate: "2026-06-10T10:00:00Z",
+        }),
+      });
+      assert.equal(badCalendarPost.status, 400);
+    }
+  });
+});
