@@ -17,42 +17,69 @@ class ClaimLostError extends Error {
 /**
  * Resolve one stable recipient list for a scheduled email.
  */
+function emailKey(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function registrationRecipients(registration) {
+  return [
+    registration.participant,
+    ...(registration.teamMembers || []).filter((member) => member.status === "accepted"),
+  ].filter(Boolean);
+}
+
+function uniqueRecipients(recipients) {
+  const seen = new Set();
+  return recipients.flatMap((recipient) => {
+    const email = emailKey(recipient?.email);
+    if (!email || seen.has(email)) return [];
+    seen.add(email);
+    return [{ email, name: String(recipient.name || "").trim() }];
+  });
+}
+
 async function resolveRecipients(scheduledEmail) {
   const { targetAudience, customRecipients, event } = scheduledEmail;
 
-  if (targetAudience === "custom") {
-    return customRecipients || [];
-  }
+  if (targetAudience === "custom") return uniqueRecipients(customRecipients || []);
+  if (!["all_registered", "shortlisted", "rejected"].includes(targetAudience)) return [];
+
+  const registrations = await Registration.find({
+    event,
+    status: "registered",
+  }).populate("participant", "name email");
 
   if (targetAudience === "all_registered") {
-    const registrations = await Registration.find({
-      event,
-      status: "registered",
-    }).populate("participant", "name email");
-
-    return registrations
-      .filter((registration) => registration.participant && registration.participant.email)
-      .map((registration) => ({
-        email: registration.participant.email,
-        name: registration.participant.name || "",
-      }));
+    return uniqueRecipients(registrations.flatMap(registrationRecipients));
   }
 
-  if (targetAudience === "shortlisted" || targetAudience === "rejected") {
-    const submissions = await Submission.find({
-      event,
-      shortlistStatus: targetAudience,
-    }).populate("participant", "name email");
+  const submissions = await Submission.find({
+    event,
+    shortlistStatus: targetAudience,
+  }).populate("participant", "name email");
 
-    return submissions
-      .filter((submission) => submission.participant && submission.participant.email)
-      .map((submission) => ({
-        email: submission.participant.email,
-        name: submission.participant.name || "",
-      }));
+  // Submission snapshots omit invitation status and may contain pending or
+  // declined members. Match the submitter to a confirmed registration instead.
+  const byParticipant = new Map();
+  const byEmail = new Map();
+  for (const registration of registrations) {
+    const leader = registration.participant;
+    if (leader?._id) byParticipant.set(String(leader._id), registration);
+    for (const member of registrationRecipients(registration)) {
+      const email = emailKey(member.email);
+      if (email) byEmail.set(email, registration);
+      if (member.user) byParticipant.set(String(member.user), registration);
+    }
   }
 
-  return [];
+  return uniqueRecipients(submissions.flatMap((submission) => {
+    const participant = submission.participant;
+    if (!participant) return [];
+    const registration = (participant._id && byParticipant.get(String(participant._id)))
+      || byEmail.get(emailKey(participant.email));
+    // Without a confirmed registration, do not trust snapshot team addresses.
+    return registration ? registrationRecipients(registration) : [];
+  }));
 }
 
 function normalizeRecipients(recipients) {
