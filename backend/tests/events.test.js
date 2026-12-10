@@ -154,3 +154,100 @@ describe("Event evaluation criteria route", () => {
     assert.strictEqual(event.save.mock.callCount(), 1);
   });
 });
+
+describe("Public event discovery status filter", () => {
+  const listEvents = eventsRouter.stack.find(
+    ({ route }) => route?.path === "/" && route.methods.get
+  ).route.stack.at(-1).handle;
+
+  async function invokeList(query = {}) {
+    const result = {};
+    const req = { query };
+    const res = {
+      status(code) {
+        result.status = code;
+        return this;
+      },
+      json(body) {
+        result.body = body;
+      },
+    };
+    await listEvents(req, res, error => { result.error = error; });
+    return result;
+  }
+
+  function mockEventQueries(t) {
+    const filters = [];
+    const builder = {
+      populate: () => builder,
+      sort: () => builder,
+      skip: () => builder,
+      limit: async () => [],
+    };
+    const find = t.mock.method(Event, "find", query => {
+      filters.push(query);
+      return builder;
+    });
+    const countDocuments = t.mock.method(Event, "countDocuments", async (query) => {
+      filters.push(query);
+      return 0;
+    });
+    return { filters, find, countDocuments };
+  }
+
+  test("filters public discovery by supported status, defaulting to published", async (t) => {
+    const { filters } = mockEventQueries(t);
+
+    for (const [status, expected] of [
+      ["Ongoing", "ongoing"],
+      ["Completed", "completed"],
+      ["Published", "published"],
+      [undefined, "published"],
+    ]) {
+      const result = await invokeList(status === undefined ? {} : { status });
+      assert.strictEqual(result.status, 200);
+      assert.strictEqual(filters.at(-1).status, expected);
+      assert.strictEqual(filters.at(-1).visibility, "public");
+    }
+  });
+
+  test("rejects non-public discovery statuses and malformed filters", async (t) => {
+    const { find, countDocuments } = mockEventQueries(t);
+
+    for (const status of ["draft", "cancelled", ["published"]]) {
+      const result = await invokeList({ status });
+      assert.strictEqual(result.error?.statusCode, 400);
+    }
+
+    assert.strictEqual(find.mock.callCount(), 0);
+    assert.strictEqual(countDocuments.mock.callCount(), 0);
+  });
+
+  test("validates category filters and escapes search patterns", async (t) => {
+    const { filters, find, countDocuments } = mockEventQueries(t);
+    const result = await invokeList({ category: "hackathon", search: "AI.*" });
+
+    assert.strictEqual(result.status, 200);
+    const expectedFilter = {
+      status: "published",
+      visibility: "public",
+      category: { $eq: "hackathon" },
+      title: /AI\.\*/i,
+    };
+    assert.deepStrictEqual(filters, [expectedFilter, expectedFilter]);
+
+    for (const query of [
+      { category: ["hackathon"] },
+      { category: { $ne: "other" } },
+      { category: "$ne" },
+      { search: ["AI"] },
+      { search: { $ne: "" } },
+    ]) {
+      const invalid = await invokeList(query);
+      assert.strictEqual(invalid.error?.statusCode, 400);
+    }
+
+    assert.strictEqual(find.mock.callCount(), 1);
+    assert.strictEqual(countDocuments.mock.callCount(), 1);
+  });
+});

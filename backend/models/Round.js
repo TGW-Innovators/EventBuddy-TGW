@@ -83,4 +83,22 @@ const roundSchema = new mongoose.Schema(
 // Ensure round order is unique per event
 roundSchema.index({ event: 1, order: 1 }, { unique: true });
 
+// Ensure round dates are logically ordered before saving
+roundSchema.pre("validate", function () {
+  if (this.startDate && this.endDate && this.startDate >= this.endDate) {
+    this.invalidate("endDate", "Round end date must occur after the start date.");
+  }
+
+  if (
+    this.submissionDeadline &&
+    this.endDate &&
+    this.submissionDeadline > this.endDate
+  ) {
+    this.invalidate(
+      "submissionDeadline",
+      "Submission deadline must be at or before the round end date."
+    );
+  }
+});
+
 module.exports = mongoose.model("Round", roundSchema);
