@@ -197,6 +197,22 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
       toast.error("Round name is required.");
       return;
     }
+    if (
+      formData.startDate &&
+      formData.endDate &&
+      new Date(formData.startDate) >= new Date(formData.endDate)
+    ) {
+      toast.error("Round start date must be earlier than end date.");
+      return;
+    }
+    if (
+      formData.submissionDeadline &&
+      formData.endDate &&
+      new Date(formData.submissionDeadline) > new Date(formData.endDate)
+    ) {
+      toast.error("Submission deadline must be at or before the round end date.");
+      return;
+    }
     setSaving(true);
     try {
       if (editingRound) {

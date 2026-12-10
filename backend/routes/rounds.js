@@ -88,9 +88,101 @@ async function getNextAutomaticOrder(eventId) {
     .select("order")
     .lean();
 
-  return typeof latestRound?.order === "number" && Number.isFinite(latestRound.order)
+  return typeof latestRound?.order === "number" &&
+    Number.isFinite(latestRound.order)
     ? latestRound.order + 1
     : 1;
+}
+
+const ROUND_DATE_FIELDS = ["startDate", "endDate", "submissionDeadline"];
+
+/**
+ * Parse and validate round date fields and their chronological ordering.
+ * Empty strings and null clear optional dates; undefined preserves existing values.
+ */
+function parseStrictDate(raw) {
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? null : new Date(raw.getTime());
+  }
+
+  if (typeof raw !== "string") return null;
+
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const isoMatch =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.exec(
+      trimmed
+    );
+
+  if (!isoMatch) return null;
+
+  const year = Number(isoMatch[1]);
+  const month = Number(isoMatch[2]);
+  const day = Number(isoMatch[3]);
+
+  const check = new Date(Date.UTC(year, month - 1, day));
+
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  if (isoMatch[4] !== undefined) {
+    const hour = Number(isoMatch[4]);
+    const minute = Number(isoMatch[5]);
+    const second = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
+
+    if (hour > 23 || minute > 59 || second > 59) return null;
+  }
+
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function parseAndValidateRoundDates(input, existing = null) {
+  const parsed = {};
+
+  for (const field of ROUND_DATE_FIELDS) {
+    const raw = input[field];
+
+    if (raw === undefined) {
+      parsed[field] = existing ? existing[field] ?? null : null;
+      continue;
+    }
+
+    if (raw === null || raw === "") {
+      parsed[field] = null;
+      continue;
+    }
+
+    const date = parseStrictDate(raw);
+
+    if (!date) {
+      return { error: `Invalid ${field}: must be a valid date.` };
+    }
+
+    parsed[field] = date;
+  }
+
+  if (parsed.startDate && parsed.endDate && parsed.startDate >= parsed.endDate) {
+    return { error: "Round start date must be earlier than end date." };
+  }
+
+  if (
+    parsed.submissionDeadline &&
+    parsed.endDate &&
+    parsed.submissionDeadline > parsed.endDate
+  ) {
+    return {
+      error: "Submission deadline must be at or before the round end date.",
+    };
+  }
+
+  return { dates: parsed };
 }
 
 // @route   GET /api/rounds/event/:eventId
@@ -148,12 +240,25 @@ router.post(
 
       const { name, description, roundType, order, startDate, endDate, submissionDeadline, maxParticipants, isPublic } = req.body;
 
+
+      const dateCheck = parseAndValidateRoundDates({
+        startDate,
+        endDate,
+        submissionDeadline,
+      });
+      if (dateCheck.error) {
+        return next(new AppError(dateCheck.error, 400));
+      }
+
       const hasExplicitOrder = !isOmittedOrder(order);
       let explicitOrderValue;
+
       if (hasExplicitOrder) {
         const parsedOrder = parseExplicitOrder(order);
         if (!parsedOrder.valid) {
-          return next(new AppError("Round order must be a valid finite number.", 400));
+          return next(
+            new AppError("Round order must be a valid finite number.", 400)
+          );
         }
         explicitOrderValue = parsedOrder.value;
       }
@@ -163,9 +268,9 @@ router.post(
         name,
         description,
         roundType: roundType || "online",
-        startDate,
-        endDate,
-        submissionDeadline,
+        startDate: dateCheck.dates.startDate,
+        endDate: dateCheck.dates.endDate,
+        submissionDeadline: dateCheck.dates.submissionDeadline,
         maxParticipants,
         isPublic: isPublic !== undefined ? isPublic : true,
       };
@@ -203,6 +308,9 @@ router.post(
         }
       }
     } catch (err) {
+      if (err.name === "ValidationError") {
+        return next(new AppError(err.message, 400));
+      }
       next(err);
     }
   }
@@ -223,19 +331,46 @@ router.put(
         return next(new AppError("Not authorized to update this round.", 403));
       }
 
-      const allowed = ["name", "description", "roundType", "order", "startDate", "endDate", "status", "submissionDeadline", "maxParticipants", "isPublic"];
+
+
+      const dateCheck = parseAndValidateRoundDates(req.body, round);
+      if (dateCheck.error) {
+        return next(new AppError(dateCheck.error, 400));
+      }
+
+      const allowed = [
+        "name",
+        "description",
+        "roundType",
+        "order",
+        "status",
+        "maxParticipants",
+        "isPublic",
+      ];
+
       for (const field of allowed) {
         if (req.body[field] === undefined) continue;
+
         if (field === "order") {
           const parsedOrder = parseExplicitOrder(req.body.order);
           if (!parsedOrder.valid) {
-            return next(new AppError("Round order must be a valid finite number.", 400));
+            return next(
+              new AppError("Round order must be a valid finite number.", 400)
+            );
           }
           round.order = parsedOrder.value;
           continue;
         }
+
         round[field] = req.body[field];
       }
+
+      ROUND_DATE_FIELDS.forEach((field) => {
+        if (req.body[field] !== undefined) {
+          round[field] = dateCheck.dates[field];
+        }
+      });
+
 
       try {
         await round.save();
@@ -253,6 +388,9 @@ router.put(
 
       res.status(200).json({ success: true, round });
     } catch (err) {
+      if (err.name === "ValidationError") {
+        return next(new AppError(err.message, 400));
+      }
       next(err);
     }
   }
