@@ -64,6 +64,15 @@ const resendOtpSchema = z.object({
 // 1.1 SOCIAL AUTHENTICATION (Google + Facebook)
 // ==========================================
 
+/**
+ * Returns the frontend dashboard route for an authenticated user's role.
+ */
+const getDashboardRedirectPath = (role) => {
+  if (role === "admin") return "/admin";
+  if (role === "organizer") return "/organizer";
+  return "/participant";
+};
+
 // @route   GET /api/auth/google
 // @desc    Initiate Google OAuth flow
 router.get("/google", (req, res, next) => {
@@ -103,7 +112,7 @@ router.get(
         return res.redirect(`${clientUrl}/onboarding?token=${token}&step=${nextStep}&role=${user.role}&provider=google`);
       }
 
-      const redirectPath = user.role === "organizer" ? "/organizer/dashboard" : "/participant/dashboard";
+      const redirectPath = getDashboardRedirectPath(user.role);
       return res.redirect(`${clientUrl}/login?token=${token}&redirect=${encodeURIComponent(redirectPath)}`);
     })(req, res, next);
   }
@@ -148,7 +157,7 @@ router.get(
         return res.redirect(`${clientUrl}/onboarding?token=${token}&step=${nextStep}&role=${user.role}&provider=facebook`);
       }
 
-      const redirectPath = user.role === "organizer" ? "/organizer/dashboard" : "/participant/dashboard";
+      const redirectPath = getDashboardRedirectPath(user.role);
       return res.redirect(`${clientUrl}/login?token=${token}&redirect=${encodeURIComponent(redirectPath)}`);
     })(req, res, next);
   }
