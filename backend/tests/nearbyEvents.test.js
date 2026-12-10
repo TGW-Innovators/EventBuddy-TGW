@@ -54,6 +54,7 @@ describe("Nearby Events Coordinate Filtering & Validation (#31)", () => {
 
     const res = await invokeNearby({
       lat: "28.6139", lng: "77.2090", radius: "25", category: "Education", status: "Published",
+      search: "AI summit",
     });
 
     assert.equal(res.status, 200);
@@ -63,7 +64,12 @@ describe("Nearby Events Coordinate Filtering & Validation (#31)", () => {
     ]);
     assert.equal(res.data.count, 2);
     assert.deepEqual(res.data.userLocation, { lat: 28.6139, lng: 77.209, radiusKm: 25 });
-    const filters = { visibility: "public", status: { $eq: "published" }, category: { $eq: "education" } };
+    const filters = {
+      visibility: "public",
+      status: { $eq: "published" },
+      category: { $eq: "education" },
+      title: { $regex: "AI summit", $options: "i" },
+    };
     assert.deepEqual(aggregate.mock.calls[0].arguments[0], [
       {
         $geoNear: {
@@ -104,6 +110,24 @@ describe("Nearby Events Coordinate Filtering & Validation (#31)", () => {
     assert.equal(populate.mock.calls[0].arguments[0].length, 100);
   });
 
+  test("returns no nearby events when a title search has no matches", async (t) => {
+    const { aggregate, find } = mockEventQueries(t);
+
+    const res = await invokeNearby({ lat: "28.6", lng: "77.2", search: "No matching event" });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data.events, []);
+    assert.equal(res.data.count, 0);
+    assert.deepEqual(aggregate.mock.calls[0].arguments[0][0].$geoNear.query.title, {
+      $regex: "No matching event",
+      $options: "i",
+    });
+    assert.deepEqual(find.mock.calls[0].arguments[0].title, {
+      $regex: "No matching event",
+      $options: "i",
+    });
+  });
+
   test("limits coordinate-free results and returns no distance", async (t) => {
     const { aggregate, builder } = mockEventQueries(t, { found: [{ _id: "unlocated" }] });
 
@@ -131,8 +155,11 @@ describe("Nearby Events Coordinate Filtering & Validation (#31)", () => {
     const partial = await invokeNearby({ lat: "28.6" });
     assert.equal(partial.status, 400);
 
-    const badFilter = await invokeNearby({ status: ["published"] });
-    assert.equal(badFilter.status, 400);
+    const badStatus = await invokeNearby({ status: ["published"] });
+    assert.equal(badStatus.status, 400);
+
+    const badSearch = await invokeNearby({ search: ["hackathon"] });
+    assert.equal(badSearch.status, 400);
     assert.equal(aggregate.mock.callCount(), 0);
     assert.equal(find.mock.callCount(), 0);
   });
