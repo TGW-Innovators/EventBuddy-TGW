@@ -77,6 +77,7 @@ const EventsDiscovery = () => {
       };
       if (category !== "All") params.category = category;
       if (status !== "All") params.status = status;
+      if (search) params.search = search;
 
       const res = await api.get("/events/nearby", { params });
       if (res.data?.success) {
