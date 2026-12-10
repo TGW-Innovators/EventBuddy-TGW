@@ -4,9 +4,10 @@ import { useAuth } from "../../hooks/useAuth";
 import { toast } from "react-hot-toast";
 import { Zap, Eye, EyeOff, ShieldAlert } from "lucide-react";
 import SocialAuthButtons from "../../components/auth/SocialAuthButtons";
+import { getDashboardPathForRole, getSafeRedirectPath } from "../../utils/authRedirect";
 
 const Login = () => {
-  const { login, setUser } = useAuth();
+  const { login, loadUser } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const redirectUrl = searchParams.get("redirect");
@@ -22,15 +23,28 @@ const Login = () => {
 
   // Handle incoming OAuth callback tokens
   useEffect(() => {
-    if (tokenParam) {
+    let cancelled = false;
+
+    const handleOAuthToken = async () => {
+      if (!tokenParam) return;
+
       localStorage.setItem("token", tokenParam);
-      toast.success("Successfully authenticated with social login!");
-      if (redirectUrl) {
-        navigate(redirectUrl);
+      const result = await loadUser();
+      if (cancelled) return;
+
+      if (result?.success) {
+        toast.success("Successfully authenticated with social login!");
+        const fallbackTarget = getDashboardPathForRole(result.user?.role);
+        const safeTarget = getSafeRedirectPath(redirectUrl, fallbackTarget);
+        navigate(safeTarget, { replace: true });
       } else {
-        navigate("/");
+        localStorage.removeItem("token");
+        setErrorMsg("Social login session could not be verified. Please try again.");
       }
-    }
+    };
+
+    handleOAuthToken();
+
     if (errorParam) {
       if (errorParam === "google_not_configured") {
         setErrorMsg("Google OAuth is not configured in backend .env");
@@ -40,7 +54,11 @@ const Login = () => {
         setErrorMsg(decodeURIComponent(errorParam));
       }
     }
-  }, [tokenParam, errorParam, redirectUrl, navigate]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tokenParam, errorParam, redirectUrl, navigate, loadUser]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -72,13 +90,8 @@ const Login = () => {
           </div>
         ), { duration: 4000 });
         
-        if (redirectUrl) {
-          navigate(redirectUrl);
-        } else {
-          const userRole = result.user?.role || "participant";
-          const target = userRole === "admin" ? "/admin" : userRole === "organizer" ? "/organizer" : "/participant";
-          navigate(target);
-        }
+        const fallbackTarget = getDashboardPathForRole(result.user?.role);
+        navigate(getSafeRedirectPath(redirectUrl, fallbackTarget));
       } else if (result.requiresVerification) {
         toast.error(result.message);
         navigate("/onboarding", { search: `?step=2&userId=${result.userId}&email=${encodeURIComponent(email)}` });
