@@ -6,11 +6,12 @@ const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const mongoSanitize = require("express-mongo-sanitize");
 const { errorHandler } = require("./utils/errorHandler");
-const path = require("path");
+const { validatePort } = require("./utils/envConfig");
 
 const http = require("http");
 const passport = require("./utils/passport");
 const { initSocket } = require("./socket");
+const { UPLOADS_DIRECTORY } = require("./utils/localStoragePaths");
 
 const app = express();
 const server = http.createServer(app);
@@ -18,8 +19,11 @@ const server = http.createServer(app);
 // Trust reverse proxies (Vite, Nginx, Render, Railway, Vercel)
 app.set("trust proxy", 1);
 
-// Initialize Socket.io
-initSocket(server);
+// Initialize Socket.io. When configured, Redis must be ready before accepting traffic.
+const socketServer = initSocket(server);
+socketServer.redisReady.catch((err) => {
+  console.error("[FATAL] Socket.IO Redis adapter initialization failed:", err);
+});
 
 // Initialize Passport
 app.use(passport.initialize());
@@ -75,7 +79,7 @@ const globalLimiter = rateLimit({
 app.use("/api", globalLimiter);
 
 // Serve uploaded files statically
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+app.use("/uploads", express.static(UPLOADS_DIRECTORY));
 
 // Mount API Routes
 app.use("/api/auth", require("./routes/auth"));
@@ -92,10 +96,11 @@ app.use("/api/rounds", require("./routes/rounds"));
 app.use("/api/announcements", require("./routes/announcements"));
 app.use("/api/community", require("./routes/community"));
 
-// Healthcheck Route
-app.get("/api/health", (req, res) => {
-  res.status(200).json({ success: true, message: "EventBuddy API is online" });
-});
+const { livenessHandler, createReadinessHandler } = require("./utils/healthCheck");
+
+// Healthcheck Routes (liveness + dependency-aware readiness)
+app.get("/api/health", livenessHandler);
+app.get("/api/health/ready", createReadinessHandler());
 
 // Live Platform Stats (Public)
 app.get("/api/stats", async (req, res) => {
@@ -132,19 +137,28 @@ app.use("*", (req, res, next) => {
 // Global Error Handler Middleware
 app.use(errorHandler);
 
+// Validate PORT configuration before establishing DB connection or listening
+let PORT;
+try {
+  PORT = validatePort(process.env.PORT);
+} catch (err) {
+  console.error(`[FATAL] ${err.message}`);
+  process.exit(1);
+}
+
 // Establish database connection and start Express port listener
-const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/EventBuddy";
 
 mongoose
   .connect(MONGO_URI)
-  .then(() => {
+  .then(async () => {
+    await socketServer.redisReady;
     console.log("Connected successfully to MongoDB Atlas.");
     server.listen(PORT, () => {
       console.log(`Server listening on port ${PORT} [Mode: ${process.env.NODE_ENV || 'development'}]`);
     });
   })
   .catch((err) => {
-    console.error("MongoDB Atlas connection failure:", err);
+    console.error("Application startup failure:", err);
     process.exit(1);
   });

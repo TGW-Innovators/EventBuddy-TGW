@@ -14,7 +14,7 @@ The backend REST API and WebSocket server for **EventBuddy**, powered by Node.js
 - **Security & Protection**: [Helmet](https://helmetjs.github.io/), [express-mongo-sanitize](https://github.com/fiznool/express-mongo-sanitize), [express-rate-limit](https://github.com/express-rate-limit/express-rate-limit)
 - **Real-Time Communication**: [Socket.IO 4](https://socket.io/) with JWT connection verification
 - **File Uploads & Validation**: [Multer 2](https://github.com/expressjs/multer) with magic-byte signature validation (PDF, PPTX, JPEG, PNG, GIF, WebP)
-- **Cloud Asset Storage**: [Cloudinary](https://cloudinary.com/) SDK
+- **File Storage**: Provider-neutral upload interface with a development/test local filesystem adapter and Cloudinary for persistent storage
 - **AI Integrations**: [OpenRouter API](https://openrouter.ai/) via [OpenAI SDK](https://github.com/openai/openai-node)
 - **Email Delivery**: [Nodemailer](https://nodemailer.com/), [SendGrid](https://sendgrid.com/), and [Resend](https://resend.com/) with automated cron scheduling via [node-cron](https://github.com/node-cron/node-cron)
 - **Document Processing**: [pdf-parse](https://www.npmjs.com/package/pdf-parse), [officeparser](https://www.npmjs.com/package/officeparser), [exceljs](https://github.com/exceljs/exceljs), [pdfkit](https://pdfkit.org/)
@@ -101,7 +101,26 @@ Refer to [docs/ENVIRONMENT.md](../docs/ENVIRONMENT.md) for the complete referenc
 
 ---
 
-## 4. Available Scripts
+## 4. File Storage Provider
+
+The backend keeps the same `storageService.upload()` and `storageService.delete()` interface for both providers.
+
+For local development, set:
+
+```dotenv
+NODE_ENV=development
+STORAGE_PROVIDER=local
+```
+
+Local uploads are written beneath `backend/uploads/`, returned as `/uploads/...` paths, and served by the existing Express static route. The AI screening queue reads these paths from the same directory and validates that reads stay inside it. No Cloudinary credentials are needed for this mode.
+
+Local storage is restricted to explicitly configured `NODE_ENV=development` or `NODE_ENV=test`. It is not a production fallback. Production must use Cloudinary with `STORAGE_PROVIDER=cloudinary` and all three `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` values configured. Cloudinary remains the default when `STORAGE_PROVIDER` is omitted; startup fails when production Cloudinary credentials are missing.
+
+
+
+---
+
+## 5. Available Scripts
 
 | Command | Purpose |
 |---|---|
@@ -111,7 +130,7 @@ Refer to [docs/ENVIRONMENT.md](../docs/ENVIRONMENT.md) for the complete referenc
 
 ---
 
-## 5. Running Tests
+## 6. Running Tests
 
 ```bash
 node --check server.js

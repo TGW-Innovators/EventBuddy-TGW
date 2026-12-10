@@ -9,6 +9,7 @@ const PollOptionSchema = new mongoose.Schema({
     type: String,
     required: true,
     trim: true,
+    maxlength: [100, "Poll option cannot exceed 100 characters"],
   },
   votes: [
     {
@@ -39,6 +40,7 @@ const PollSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      maxlength: [300, "Poll question cannot exceed 300 characters"],
     },
     options: [PollOptionSchema],
     expiresAt: {

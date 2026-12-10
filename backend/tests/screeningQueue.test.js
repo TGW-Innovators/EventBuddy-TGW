@@ -341,4 +341,36 @@ describe("ScreeningQueue lease recovery", () => {
     assert.match(records[0].screeningLastError, /expired after 3 attempts/);
     assert.equal(records[0].screeningLeaseToken, undefined);
   });
+
+  test("does not complete screening when AI evaluation response is invalid", async () => {
+    records = [createSubmission()];
+    aiCalls = 0;
+
+    aiService.evaluateSubmission = async () => {
+      aiCalls += 1;
+      throw new Error(
+        "Invalid AI evaluation response: overallScore must be between 1 and 10"
+      );
+    };
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      leaseDurationMs: 1000,
+      heartbeatIntervalMs: 250,
+      retryBaseDelayMs: 60000,
+      maxAttempts: 3,
+    });
+
+    await queue.processNext();
+
+    assert.equal(aiCalls, 1);
+    assert.equal(records[0].status, "screening_pending");
+    assert.equal(records[0].screeningStatus, "queued");
+    assert.notEqual(records[0].status, "screened");
+    assert.notEqual(records[0].screeningStatus, "completed");
+    assert.equal(records[0].aiScore, undefined);
+    assert.match(records[0].screeningLastError, /Invalid AI evaluation response/);
+    assert.ok(records[0].screeningRetryAt instanceof Date);
+  });
 });

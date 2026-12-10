@@ -262,6 +262,10 @@ npm run dev
 
 Open your browser to [http://localhost:5173](http://localhost:5173).
 
+### Nearby event discovery
+
+`GET /api/events/nearby` returns up to 100 public events after applying the category and status filters. With both `lat` and `lng`, it includes virtual events at distance zero and in-person events with a recorded location within `radius` kilometers (50 km by default). Results are ordered by distance and then event ID. Without coordinates, results are ordered by event ID and have a null distance. The response's `count` is the number of events returned.
+
 ---
 
 ## 11. Testing & Building

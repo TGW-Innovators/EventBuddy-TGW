@@ -30,6 +30,7 @@ const FormGenerator = () => {
   // Selected Form Responses Table
   const [activeFormResponses, setActiveFormResponses] = useState(null);
   const [responsesLoading, setResponsesLoading] = useState(false);
+  const [exportingFormId, setExportingFormId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
   const [expandedResponseId, setExpandedResponseId] = useState(null);
 
@@ -147,27 +148,73 @@ const FormGenerator = () => {
     }
   };
 
+  const loadFormResponses = async (formId, page = 1, formDetails = {}) => {
+    try {
+      setResponsesLoading(true);
+      const res = await api.get(`/forms/${formId}/responses`, {
+        params: { page, limit: 20 }
+      });
+
+      if (res.data && res.data.success) {
+        setActiveFormResponses((current) => ({
+          formId,
+          title: formDetails.title || current?.title || "Form",
+          fields: formDetails.fields || current?.fields || [],
+          list: res.data.responses,
+          pagination: res.data.pagination || {
+            currentPage: page,
+            totalPages: 1,
+            totalCount: res.data.totalCount ?? res.data.count ?? res.data.responses.length,
+            limit: 20
+          }
+        }));
+        setExpandedResponseId(null);
+      }
+    } catch (err) {
+      toast.error("Failed to load form responses.");
+    } finally {
+      setResponsesLoading(false);
+    }
+  };
+
   const handleFetchResponses = async (form) => {
     if (activeFormResponses && activeFormResponses.formId === form._id) {
       setActiveFormResponses(null);
       return;
     }
 
+    await loadFormResponses(form._id, 1, {
+      title: form.title,
+      fields: form.fields.map((field) => field.label)
+    });
+  };
+
+  const handleResponsePageChange = (page) => {
+    if (!activeFormResponses || responsesLoading) return;
+    loadFormResponses(activeFormResponses.formId, page);
+  };
+
+  const handleExportResponses = async (formId) => {
     try {
-      setResponsesLoading(true);
-      const res = await api.get(`/forms/${form._id}/responses`);
-      if (res.data && res.data.success) {
-        setActiveFormResponses({
-          formId: form._id,
-          title: form.title,
-          fields: form.fields.map(f => f.label),
-          list: res.data.responses
-        });
-      }
+      setExportingFormId(formId);
+      const response = await api.get(`/forms/${formId}/export`, {
+        responseType: "blob"
+      });
+      const blob = new Blob([response.data], {
+        type: response.headers["content-type"] || "text/csv"
+      });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const downloadLink = document.createElement("a");
+      downloadLink.href = downloadUrl;
+      downloadLink.download = `form-responses-${formId}.csv`;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      downloadLink.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1000);
     } catch (err) {
-      toast.error("Failed to load form responses.");
+      toast.error("Failed to export form responses.");
     } finally {
-      setResponsesLoading(false);
+      setExportingFormId(null);
     }
   };
 
@@ -557,22 +604,30 @@ const FormGenerator = () => {
             <div className="flex justify-between items-center border-b border-white/5 pb-3">
               <div>
                 <h4 className="font-bold text-slate-200 text-sm">Response Entries: {activeFormResponses.title}</h4>
-                <p className="text-[10px] text-slate-500 mt-0.5">Found {activeFormResponses.list?.length || 0} total reply submission(s).</p>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  Found {activeFormResponses.pagination?.totalCount ?? activeFormResponses.list?.length ?? 0} total reply submission(s).
+                </p>
               </div>
 
-              {activeFormResponses.list?.length > 0 && (
-                <a
-                  href={`/api/forms/${activeFormResponses.formId}/export`}
-                  className="px-3.5 py-1.5 bg-slate-900 border border-white/15 rounded-xl text-[10px] font-bold uppercase tracking-wider hover:bg-slate-800 transition-colors flex items-center gap-1.5"
+              {activeFormResponses.pagination?.totalCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleExportResponses(activeFormResponses.formId)}
+                  disabled={exportingFormId === activeFormResponses.formId}
+                  className="px-3.5 py-1.5 bg-slate-900 border border-white/15 rounded-xl text-[10px] font-bold uppercase tracking-wider hover:bg-slate-800 transition-colors flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
-                  <span>Download Responses CSV</span>
-                </a>
+                  <span>{exportingFormId === activeFormResponses.formId ? "Preparing CSV..." : "Download Responses CSV"}</span>
+                </button>
               )}
             </div>
 
             {activeFormResponses.list?.length === 0 ? (
-              <p className="text-xs text-slate-500 italic py-4 text-center">No replies submitted to this form deployment yet.</p>
+              <p className="text-xs text-slate-500 italic py-4 text-center">
+                {activeFormResponses.pagination?.totalCount > 0
+                  ? "No responses on this page."
+                  : "No replies submitted to this form deployment yet."}
+              </p>
             ) : (
               <div className="overflow-x-auto max-h-[300px] overflow-y-auto">
                 <table className="w-full text-left text-xs border-collapse">
@@ -593,7 +648,10 @@ const FormGenerator = () => {
                       return (
                         <React.Fragment key={resp._id}>
                           <tr className="hover:bg-white/[0.01]">
-                            <td className="py-2.5 text-slate-300">{index + 1}</td>
+                            <td className="py-2.5 text-slate-300">
+                              {((activeFormResponses.pagination?.currentPage || 1) - 1) *
+                                (activeFormResponses.pagination?.limit || 20) + index + 1}
+                            </td>
                             <td className="py-2.5 text-slate-300">{email}</td>
                             <td className="py-2.5 text-slate-500">{new Date(resp.submittedAt).toLocaleString()}</td>
                             <td className="py-2.5 text-right">
@@ -627,6 +685,32 @@ const FormGenerator = () => {
                   </tbody>
                 </table>
               </div>
+            )}
+            {activeFormResponses.pagination && activeFormResponses.pagination.totalPages > 1 && (
+              <div className="flex items-center justify-between border-t border-white/5 pt-4">
+                <button
+                  type="button"
+                  onClick={() => handleResponsePageChange(activeFormResponses.pagination.currentPage - 1)}
+                  disabled={responsesLoading || activeFormResponses.pagination.currentPage <= 1}
+                  className="px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 text-xs font-semibold text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-white/10"
+                >
+                  Previous
+                </button>
+                <span className="text-[10px] text-slate-400">
+                  Page {activeFormResponses.pagination.currentPage} of {activeFormResponses.pagination.totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleResponsePageChange(activeFormResponses.pagination.currentPage + 1)}
+                  disabled={responsesLoading || activeFormResponses.pagination.currentPage >= activeFormResponses.pagination.totalPages}
+                  className="px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 text-xs font-semibold text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-white/10"
+                >
+                  Next
+                </button>
+              </div>
+            )}
+            {responsesLoading && (
+              <p className="text-[10px] text-slate-500 text-center">Loading responses...</p>
             )}
           </div>
         )}

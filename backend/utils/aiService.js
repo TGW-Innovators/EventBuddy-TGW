@@ -1,8 +1,37 @@
 const openRouterClient = require("./openRouterClient");
 const { AI_MAX_TOKENS } = require("./aiConfig");
+const { z } = require("zod");
 
 // Max characters of extracted text to send to AI (~12,500 tokens at 4 chars/token)
 const MAX_EXTRACT_CHARS = 50000;
+const evaluationResponseSchema = z.object({
+  technicalScore: z.number().finite().min(1).max(10),
+  designScore: z.number().finite().min(1).max(10),
+  viabilityScore: z.number().finite().min(1).max(10),
+  noveltyScore: z.number().finite().min(1).max(10),
+  overallScore: z.number().finite().min(1).max(10),
+  domain: z.string(),
+  trackMatch: z.string(),
+  summary: z.string(),
+  strengths: z.array(z.string()),
+  weaknesses: z.array(z.string()),
+  shortlistRecommendation: z.boolean(),
+  shortlistReason: z.string(),
+}).strict();
+
+function validateEvaluationResponse(response) {
+  const result = evaluationResponseSchema.safeParse(response);
+
+  if (!result.success) {
+    const details = result.error.issues
+      .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+      .join("; ");
+
+    throw new Error(`Invalid AI evaluation response: ${details}`);
+  }
+
+  return result.data;
+}
 
 class AIService {
   /**
@@ -78,9 +107,28 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
       throw aiErr;
     }
 
-    const content = response.choices[0].message.content;
-    const cleanedJson = content.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
-    return JSON.parse(cleanedJson);
+    const content = response?.choices?.[0]?.message?.content;
+
+    if (typeof content !== "string" || !content.trim()) {
+      throw new Error("Invalid AI evaluation response: missing response content.");
+    }
+
+    const cleanedJson = content
+      .replace(/^```json\s*/i, "")
+      .replace(/```$/, "")
+      .trim();
+
+    let parsedResponse;
+
+    try {
+      parsedResponse = JSON.parse(cleanedJson);
+    } catch (error) {
+      throw new Error(
+        `Invalid AI evaluation response: malformed JSON. ${error.message}`
+      );
+    }
+
+    return validateEvaluationResponse(parsedResponse);
   }
 
   /**
@@ -228,4 +276,8 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
   }
 }
 
-module.exports = new AIService();
+const aiService = new AIService();
+aiService.validateEvaluationResponse = validateEvaluationResponse;
+aiService.evaluationResponseSchema = evaluationResponseSchema;
+
+module.exports = aiService;

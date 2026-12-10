@@ -65,6 +65,17 @@ const eventSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+    // Denormalized seat counter, lazily initialized from confirmed registrations.
+    registeredParticipantCount: {
+      type: Number,
+      default: null,
+      min: 0,
+    },
+    // Serializes concurrent capacity decisions within MongoDB transactions.
+    registrationRevision: {
+      type: Number,
+      default: 0,
+    },
     status: {
       type: String,
       enum: ["draft", "published", "ongoing", "completed", "cancelled"],

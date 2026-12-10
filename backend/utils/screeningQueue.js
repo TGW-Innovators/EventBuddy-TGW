@@ -1,11 +1,10 @@
 const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
 const axios = require("axios");
 const Submission = require("../models/Submission");
 const Track = require("../models/Track");
 const { extractText } = require("./textExtractor");
 const aiService = require("./aiService");
+const { readLocalUpload } = require("./localStoragePaths");
 
 const DEFAULT_LEASE_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_SCAN_INTERVAL_MS = 30 * 1000;
@@ -293,22 +292,12 @@ class ScreeningQueue {
         });
         fileBuffer = Buffer.from(response.data);
       } else {
-        const relativePath = fileUrl.startsWith("/")
-          ? fileUrl.substring(1)
-          : fileUrl;
-        const fullPath = path.join(__dirname, "..", relativePath);
-        if (!fs.existsSync(fullPath)) {
-          throw new Error(
-            `Submission deliverable file not found on local disk: ${fullPath}`
-          );
-        }
-        fileBuffer = await fs.promises.readFile(fullPath);
+        fileBuffer = await readLocalUpload(fileUrl);
       }
 
       if (heartbeat.hasLostLease()) {
         throw new Error("Screening lease was lost before text extraction completed.");
       }
-
       console.log(
         `[Screening Queue] Extracting text from: ${submission.fileName}`
       );
@@ -375,7 +364,6 @@ class ScreeningQueue {
         );
         return;
       }
-
       console.log(
         `[Screening Queue] Successfully screened submission: ${submission.projectTitle} (Score: ${evaluation.score})`
       );

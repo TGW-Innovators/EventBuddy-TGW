@@ -313,12 +313,62 @@ const sendPasswordResetEmail = async (email, name, resetUrl) => {
   });
 };
 
+/**
+ * 7. Waitlist Status Notifications
+ */
+const sendWaitlistJoinedEmail = async (email, name, eventTitle, teamName = "") => {
+  const safeName = escapeHtml(name);
+  const safeEventTitle = escapeHtml(eventTitle);
+  const safeTeamName = escapeHtml(teamName);
+  const content =
+    "<h2>You are on the waitlist</h2>" +
+    "<p>Hello " + safeName + ",</p>" +
+    "<p>" + (safeTeamName ? "Your team <strong>" + safeTeamName + "</strong> is" : "You are") +
+    " on the waitlist for <strong>" + safeEventTitle + "</strong>.</p>" +
+    "<p>Your place is held in the event first-in, first-out queue. We will email you if enough seats become available and your registration is promoted.</p>";
+  const text =
+    "You are on the waitlist\n\nHello " + name + ",\n\n" +
+    (teamName ? "Your team " + teamName + " is" : "You are") +
+    " on the waitlist for " + eventTitle + ". The queue is first-in, first-out. We will email you if enough seats become available and your registration is promoted.";
+
+  await sendMailHelper({
+    to: email,
+    subject: "Waitlist update: " + eventTitle,
+    html: getBaseTemplate(content, email),
+    text,
+  });
+};
+
+const sendWaitlistPromotionEmail = async (email, name, eventTitle, teamName = "") => {
+  const safeName = escapeHtml(name);
+  const safeEventTitle = escapeHtml(eventTitle);
+  const safeTeamName = escapeHtml(teamName);
+  const content =
+    "<h2>Your waitlist place has been promoted!</h2>" +
+    "<p>Hello " + safeName + ",</p>" +
+    "<p>" + (safeTeamName ? "Your team <strong>" + safeTeamName + "</strong> has" : "Your registration has") +
+    " been promoted from the waitlist and is now <strong>confirmed</strong> for <strong>" + safeEventTitle + "</strong>.</p>" +
+    "<p>You can now open EventBuddy to view your event workspace and participant information.</p>";
+  const text =
+    "Your waitlist place has been promoted!\n\nHello " + name + ",\n\n" +
+    (teamName ? "Your team " + teamName + " has" : "Your registration has") +
+    " been promoted from the waitlist and is now confirmed for " + eventTitle + ".";
+
+  await sendMailHelper({
+    to: email,
+    subject: "Registration confirmed: " + eventTitle,
+    html: getBaseTemplate(content, email),
+    text,
+  });
+};
 module.exports = {
   sendMailHelper,
   sendOtpEmail,
   sendWelcomeEmail,
   sendTeamInvitationEmail,
   sendRegistrationConfirmationEmail,
+  sendWaitlistJoinedEmail,
+  sendWaitlistPromotionEmail,
   sendDeclineNotificationEmail,
   sendPasswordResetEmail,
   emailTemplates
