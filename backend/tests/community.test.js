@@ -365,6 +365,7 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
   const originalPollFind = Poll.find;
   const originalPollFindById = Poll.findById;
   const originalPollCreate = Poll.create;
+  const originalPollFindOneAndUpdate = Poll.findOneAndUpdate;
 
   before(async () => {
     User.findById = (id) => makeQuery(mockUsers[id?.toString()] || null);
@@ -520,6 +521,30 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       const p = mockPolls.find((pol) => pol._id === id);
       return makeQuery(p || null);
     };
+    Poll.findOneAndUpdate = async (filter, pipeline) => {
+      const poll = mockPolls.find((item) =>
+        item._id === filter._id &&
+        item.isClosed === false &&
+        item.options.some((option) => option.id === filter["options.id"]) &&
+        (!item.expiresAt || new Date(item.expiresAt) > new Date())
+      );
+      if (!poll) return null;
+
+      const expression = pipeline[0].$set.options.$map.in;
+      const condition = expression.$mergeObjects[1].votes.$cond;
+      const optionId = condition[0].$eq[1].$literal;
+      const userId = condition[1].$concatArrays[1][0].$literal;
+
+      poll.options.forEach((option) => {
+        option.votes = option.votes.filter(
+          (voter) => voter.toString() !== userId.toString()
+        );
+        if (option.id === optionId) option.votes.push(userId);
+      });
+
+      return poll;
+    };
+
     Poll.create = async (payload) => {
       const doc = {
         _id: `poll-${mockPolls.length + 1}`,
@@ -581,6 +606,7 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     Poll.find = originalPollFind;
     Poll.findById = originalPollFindById;
     Poll.create = originalPollCreate;
+    Poll.findOneAndUpdate = originalPollFindOneAndUpdate;
 
     if (server) {
       await new Promise((resolve) => server.close(resolve));
@@ -806,6 +832,75 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     const data = await resAllowed.json();
     assert.strictEqual(data.success, true);
     assert.strictEqual(data.poll.creator.email, undefined);
+  })
+
+  test("POST /polls/:pollId/vote: preserves simultaneous votes from different users", async () => {
+    const vote = (userId, optionId) =>
+      fetch(`${baseUrl}/api/community/polls/poll-1/vote`, {
+        method: "POST",
+        headers: {
+          ...getAuthHeader(userId),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ optionId }),
+      });
+
+    const responses = await Promise.all([
+      vote("user-registered", "opt_2"),
+      vote("user-organizer", "opt_1"),
+    ]);
+
+    assert.deepStrictEqual(
+      responses.map((response) => response.status),
+      [200, 200]
+    );
+
+    const poll = mockPolls.find((item) => item._id === "poll-1");
+    const optionOne = poll.options.find((option) => option.id === "opt_1");
+    const optionTwo = poll.options.find((option) => option.id === "opt_2");
+
+    assert.ok(optionOne.votes.includes("user-organizer"));
+    assert.ok(optionTwo.votes.includes("user-registered"));
+    assert.ok(!optionOne.votes.includes("user-registered"));
+    assert.ok(!optionTwo.votes.includes("user-organizer"));
+
+    for (const option of poll.options) {
+      assert.strictEqual(
+        option.votes.filter((id) => id === "user-registered").length +
+        option.votes.filter((id) => id === "user-organizer").length,
+        option.votes.filter((id) =>
+          id === "user-registered" || id === "user-organizer"
+        ).length
+      );
+    }
+  })
+
+
+
+  test("POST /polls/:pollId/vote: moving a vote removes the user's previous vote", async () => {
+    const vote = (optionId) =>
+      fetch(`${baseUrl}/api/community/polls/poll-1/vote`, {
+        method: "POST",
+        headers: {
+          ...getAuthHeader("user-registered"),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ optionId }),
+      });
+
+    const first = await vote("opt_1");
+    assert.strictEqual(first.status, 200);
+
+    const second = await vote("opt_2");
+    assert.strictEqual(second.status, 200);
+
+    const poll = mockPolls.find((item) => item._id === "poll-1");
+    const activeVotes = poll.options.filter((option) =>
+      option.votes.some((id) => id.toString() === "user-registered")
+    );
+
+    assert.strictEqual(activeVotes.length, 1);
+    assert.strictEqual(activeVotes[0].id, "opt_2");
   });
   // =========================================================================
   // SECTION 4: Phase 1.2 Audience Email Delivery, Revocation & Strict Validation
