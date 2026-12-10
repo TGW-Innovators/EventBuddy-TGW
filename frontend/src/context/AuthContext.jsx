@@ -1,4 +1,4 @@
-import React, { createContext, useState, useEffect, useRef } from "react";
+import React, { createContext, useState, useEffect, useRef, useCallback } from "react";
 import api from "../services/api";
 import { updateSocketAuth, disconnectSocket } from "../services/socket";
 
@@ -9,43 +9,62 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(localStorage.getItem("token"));
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [loading, setLoading] = useState(true);
-  const isFetchingUser = useRef(false);
+  const inFlightLoadRef = useRef(null);
 
-  // Load user details if token exists on application mount
-  const loadUser = async () => {
+  // Action: Log out user session
+  const logout = useCallback(() => {
+    localStorage.removeItem("token");
+    delete api.defaults.headers.common["Authorization"];
+    disconnectSocket();
+    setToken(null);
+    setUser(null);
+    setIsAuthenticated(false);
+    setLoading(false);
+  }, []);
+
+  // Load user details if token exists on application mount or OAuth token handoff
+  const loadUser = useCallback(async () => {
     const activeToken = localStorage.getItem("token");
     if (!activeToken) {
       setUser(null);
       setIsAuthenticated(false);
       setToken(null);
       setLoading(false);
-      return;
+      return { success: false };
     }
 
-    if (isFetchingUser.current) return;
-    isFetchingUser.current = true;
-
-    try {
-      api.defaults.headers.common["Authorization"] = `Bearer ${activeToken}`;
-      const res = await api.get("/auth/me");
-      if (res.data && res.data.success) {
-        setUser(res.data.user);
-        setIsAuthenticated(true);
-        setToken(activeToken);
-      } else {
-        // Clear invalid token session
-        logout();
-      }
-    } catch (err) {
-      console.error("Auth session recovery failed:", err);
-      if (err.response?.status === 401) {
-        logout();
-      }
-    } finally {
-      isFetchingUser.current = false;
-      setLoading(false);
+    if (inFlightLoadRef.current) {
+      return inFlightLoadRef.current;
     }
-  };
+
+    setLoading(true);
+    const requestPromise = (async () => {
+      try {
+        api.defaults.headers.common["Authorization"] = `Bearer ${activeToken}`;
+        const res = await api.get("/auth/me");
+        if (res.data && res.data.success) {
+          setUser(res.data.user);
+          setIsAuthenticated(true);
+          setToken(activeToken);
+          return { success: true, user: res.data.user };
+        }
+        logout();
+        return { success: false };
+      } catch (err) {
+        console.error("Auth session recovery failed:", err);
+        if (err.response?.status === 401) {
+          logout();
+        }
+        return { success: false };
+      } finally {
+        inFlightLoadRef.current = null;
+        setLoading(false);
+      }
+    })();
+
+    inFlightLoadRef.current = requestPromise;
+    return requestPromise;
+  }, [logout]);
 
   useEffect(() => {
     loadUser();
@@ -163,17 +182,6 @@ export const AuthProvider = ({ children }) => {
         message: err.response?.data?.message || "Failed to dispatch code."
       };
     }
-  };
-
-  // Action: Log out user session
-  const logout = () => {
-    localStorage.removeItem("token");
-    delete api.defaults.headers.common["Authorization"];
-    disconnectSocket();
-    setToken(null);
-    setUser(null);
-    setIsAuthenticated(false);
-    setLoading(false);
   };
 
   // Action: Update user profile

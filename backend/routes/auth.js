@@ -5,6 +5,7 @@ const { protect } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const passport = require("../utils/passport");
 const { sendOtpEmail, sendWelcomeEmail, sendPasswordResetEmail } = require("../utils/emailService");
+const { getDashboardPathForRole } = require("../utils/authRedirects");
 const { z } = require("zod");
 const rateLimit = require("express-rate-limit");
 
