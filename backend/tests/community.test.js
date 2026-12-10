@@ -1069,4 +1069,65 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     );
     assert.strictEqual(pollCreateRes.status, 403);
   });
+
+  test("POST /api/community/:communityId/channel/:channelId/polls validates question, options, duplicates, limits, and expiresAt", async () => {
+    const postPoll = (body) =>
+      fetch(`${baseUrl}/api/community/comm-101/channel/general/polls`, {
+        method: "POST",
+        headers: {
+          ...getAuthHeader("user-registered"),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+
+    // Empty / non-string / oversized question
+    assert.strictEqual((await postPoll({ question: "   ", options: ["A", "B"] })).status, 400);
+    assert.strictEqual((await postPoll({ question: 123, options: ["A", "B"] })).status, 400);
+    assert.strictEqual((await postPoll({ question: "q".repeat(301), options: ["A", "B"] })).status, 400);
+
+    // Empty, whitespace-only, non-string, oversized, duplicate, and excessive options
+    assert.strictEqual((await postPoll({ question: "Best track?", options: ["AI", ""] })).status, 400);
+    assert.strictEqual((await postPoll({ question: "Best track?", options: ["AI", "   "] })).status, 400);
+    assert.strictEqual((await postPoll({ question: "Best track?", options: ["AI", 42] })).status, 400);
+    assert.strictEqual((await postPoll({ question: "Best track?", options: ["AI", "x".repeat(101)] })).status, 400);
+    assert.strictEqual((await postPoll({ question: "Best track?", options: ["AI", " ai "] })).status, 400);
+    assert.strictEqual(
+      (await postPoll({
+        question: "Too many?",
+        options: Array.from({ length: 11 }, (_, i) => `Opt ${i + 1}`),
+      })).status,
+      400
+    );
+
+    // Invalid expiresAt
+    assert.strictEqual(
+      (await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt: "not-a-date" })).status,
+      400
+    );
+    assert.strictEqual(
+      (await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt: 12345 })).status,
+      400
+    );
+    for (const impossibleDate of ["2026-02-30", "2026-04-31T10:00:00Z", "2025-02-29"]) {
+      assert.strictEqual(
+        (await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt: impossibleDate })).status,
+        400
+      );
+    }
+
+    // Valid payload
+    const validRes = await postPoll({
+      question: "  Best track?  ",
+      options: ["  AI  ", "  Web  "],
+      expiresAt: "2027-01-01T00:00:00Z",
+    });
+    assert.strictEqual(validRes.status, 201);
+    const validJson = await validRes.json();
+    assert.strictEqual(validJson.poll.question, "Best track?");
+    assert.deepStrictEqual(
+      validJson.poll.options.map((o) => o.text),
+      ["AI", "Web"]
+    );
+  });
 });

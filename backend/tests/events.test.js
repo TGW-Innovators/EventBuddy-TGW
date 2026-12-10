@@ -1,6 +1,8 @@
 const { test, describe } = require("node:test");
 const assert = require("node:assert");
 const { z } = require("zod");
+const Event = require("../models/Event");
+const eventsRouter = require("../routes/events");
 
 describe("Event Management & Validation Tests", () => {
   // Replicate Event validation schema
@@ -69,27 +71,86 @@ describe("Event Management & Validation Tests", () => {
     assert.ok(result.error.errors.some((e) => e.path.includes("category")));
   });
 
-  test("Evaluation criteria weight sum validation checks exactly 100%", () => {
-    const validateRubricWeights = (criteria) => {
-      if (!Array.isArray(criteria)) return false;
-      const total = criteria.reduce((sum, c) => sum + (parseFloat(c.weight) || 0), 0);
-      return Math.abs(total - 100) <= 1;
+});
+
+describe("Event evaluation criteria route", () => {
+  const updateRubric = eventsRouter.stack.find(
+    ({ route }) => route?.path === "/:id/evaluation-criteria" && route.methods.put
+  ).route.stack.at(-1).handle;
+
+  async function submitRubric(t, criteria) {
+    const existingCriteria = [{ name: "Existing", description: "", weight: 100 }];
+    const event = { organizer: "organizer", evaluationCriteria: existingCriteria, save: t.mock.fn(async () => {}) };
+    t.mock.method(Event, "findById", async () => event);
+
+    const result = {};
+    const response = {
+      status(code) {
+        result.status = code;
+        return this;
+      },
+      json(body) {
+        result.body = body;
+      },
     };
+    const request = {
+      params: { id: "event" },
+      user: { role: "organizer", _id: "organizer" },
+      body: { criteria },
+    };
+    await updateRubric(request, response, error => { result.error = error; });
+    return { result, event, existingCriteria };
+  }
 
-    // Valid rubric: 4 criteria at 25% each = 100%
-    const validRubric = [
-      { name: "Innovation", weight: 25 },
-      { name: "Technical Execution", weight: 25 },
-      { name: "Design & UX", weight: 25 },
-      { name: "Presentation", weight: 25 },
+  test("saves zero and decimal weights exactly as validated", async (t) => {
+    const { result, event } = await submitRubric(t, [
+      { name: " Optional ", weight: 0 },
+      { name: "Execution", weight: "35.5", description: " Implementation " },
+      { name: "Impact", weight: 64.5 },
+    ]);
+    assert.strictEqual(result.status, 200);
+    const expected = [
+      { name: "Optional", description: "", weight: 0 },
+      { name: "Execution", description: "Implementation", weight: 35.5 },
+      { name: "Impact", description: "", weight: 64.5 },
     ];
-    assert.strictEqual(validateRubricWeights(validRubric), true);
+    assert.deepStrictEqual(event.evaluationCriteria, expected);
+    assert.deepStrictEqual(result.body.evaluationCriteria, expected);
+    assert.strictEqual(event.save.mock.callCount(), 1);
+  });
 
-    // Invalid rubric: sums to 80%
-    const invalidRubric = [
-      { name: "Innovation", weight: 30 },
-      { name: "Execution", weight: 50 },
-    ];
-    assert.strictEqual(validateRubricWeights(invalidRubric), false);
+  for (const [label, criterion] of [
+    ["missing weight", { name: "Optional" }],
+    ["blank weight", { name: "Optional", weight: " " }],
+    ["negative weight", { name: "Optional", weight: -1 }],
+    ["weight above 100", { name: "Optional", weight: 101 }],
+    ["non-finite weight", { name: "Optional", weight: "Infinity" }],
+    ["partially numeric weight", { name: "Optional", weight: "0abc" }],
+    ["missing name", { weight: 0 }],
+    ["blank name", { name: " ", weight: 0 }],
+    ["non-string name", { name: 1, weight: 0 }],
+  ]) {
+    test(`rejects a criterion with ${label} without saving`, async (t) => {
+      const { result, event, existingCriteria } = await submitRubric(t, [
+        { name: "Execution", weight: 100 }, criterion,
+      ]);
+      assert.strictEqual(result.error?.statusCode, 400);
+      assert.strictEqual(event.evaluationCriteria, existingCriteria);
+      assert.strictEqual(event.save.mock.callCount(), 0);
+    });
+  }
+
+  test("rejects a total outside the existing tolerance", async (t) => {
+    const { result, event } = await submitRubric(t, [{ name: "Execution", weight: 80 }]);
+    assert.strictEqual(result.error?.statusCode, 400);
+    assert.match(result.error.message, /Current total: 80/);
+    assert.strictEqual(event.save.mock.callCount(), 0);
+  });
+
+  test("allows an empty rubric to restore defaults", async (t) => {
+    const { result, event } = await submitRubric(t, []);
+    assert.strictEqual(result.status, 200);
+    assert.deepStrictEqual(event.evaluationCriteria, []);
+    assert.strictEqual(event.save.mock.callCount(), 1);
   });
 });
