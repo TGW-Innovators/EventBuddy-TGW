@@ -533,9 +533,21 @@ router.get(
         .populate("creator", "name avatar role")
         .sort({ createdAt: -1 });
 
+      const now = new Date();
+      const newlyExpiredIds = polls
+        .filter((poll) => !poll.isClosed && isPollExpired(poll, now) && poll._id)
+        .map((poll) => poll._id);
+
+      if (newlyExpiredIds.length > 0 && typeof Poll.updateMany === "function") {
+        await Poll.updateMany(
+          { _id: { $in: newlyExpiredIds }, isClosed: false },
+          { $set: { isClosed: true } }
+        );
+      }
+
       res.status(200).json({
         success: true,
-        polls,
+        polls: polls.map((poll) => serializePoll(poll, now)),
       });
     } catch (err) {
       next(err);
@@ -751,8 +763,9 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
       return next(new AppError(access.reason, access.status || 403));
     }
 
+    const now = new Date();
     if (poll.isClosed) return next(new AppError("This poll is closed.", 400));
-    if (poll.expiresAt && new Date() > new Date(poll.expiresAt)) {
+    if (isPollExpired(poll, now)) {
       poll.isClosed = true;
       await poll.save();
       return next(new AppError("This poll has expired.", 400));
@@ -792,11 +805,25 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      poll,
+      poll: serializePoll(poll, now),
     });
   } catch (err) {
     next(err);
   }
 });
+
+function isPollExpired(poll, now = new Date()) {
+  return Boolean(poll?.expiresAt && now >= new Date(poll.expiresAt));
+}
+
+function serializePoll(poll, now = new Date()) {
+  const plain = typeof poll?.toObject === "function" ? poll.toObject() : { ...poll };
+  const expired = isPollExpired(plain, now);
+  return {
+    ...plain,
+    isExpired: expired,
+    isClosed: Boolean(plain.isClosed || expired),
+  };
+}
 
 module.exports = router;

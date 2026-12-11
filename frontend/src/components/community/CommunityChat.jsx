@@ -5,6 +5,7 @@ import {
   Volume2, AlertCircle, Heart, ThumbsUp, Flame, Rocket, PartyPopper, Lightbulb
 } from "lucide-react";
 import api from "../../services/api";
+import { getPollAvailability } from "../../utils/pollStatus";
 import { AuthContext } from "../../context/AuthContext";
 import { getSocket } from "../../services/socket";
 import { toast } from "react-hot-toast";
@@ -397,6 +398,10 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   };
 
   const handleVotePoll = async (pollId, optionId) => {
+    const targetPoll = polls.find((p) => p._id === pollId);
+    if (targetPoll && !getPollAvailability(targetPoll).canVote) {
+      return;
+    }
     try {
       const res = await api.post(`/community/polls/${pollId}/vote`, { optionId });
       if (res.data?.success) {
@@ -564,17 +569,25 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
               {polls.map((poll) => {
                 const totalVotes = poll.options.reduce((acc, o) => acc + o.votes.length, 0);
                 const hasVoted = poll.options.some((o) => o.votes.includes(user?.id));
+                const { isExpired, isClosed, canVote } = getPollAvailability(poll);
 
                 return (
                   <div key={poll._id} className="glass-card border border-secondary/40 p-4 rounded-2xl bg-slate-950/70 space-y-3 shadow-lg">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className="text-sm">📊</span>
                         <h5 className="text-xs font-extrabold text-white">{poll.question}</h5>
                       </div>
-                      <span className="text-[10px] text-slate-500 font-mono">
-                        {totalVotes} total votes
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {isClosed && (
+                          <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                            {isExpired ? "Expired" : "Closed"}
+                          </span>
+                        )}
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          {totalVotes} total votes
+                        </span>
+                      </div>
                     </div>
 
                     {/* Poll Options with Percentage Bars */}
@@ -587,12 +600,17 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                         return (
                           <button
                             key={opt.id}
-                            onClick={() => handleVotePoll(poll._id, opt.id)}
+                            type="button"
+                            disabled={!canVote}
+                            aria-disabled={!canVote}
+                            onClick={() => canVote && handleVotePoll(poll._id, opt.id)}
                             className={`w-full relative overflow-hidden rounded-xl border p-2.5 text-left transition-all group ${
                               isSelected
                                 ? "border-secondary bg-secondary/15"
-                                : "border-white/10 bg-slate-900/60 hover:border-white/25"
-                            }`}
+                                : canVote
+                                  ? "border-white/10 bg-slate-900/60 hover:border-white/25"
+                                  : "border-white/10 bg-slate-900/40"
+                            } ${!canVote ? "cursor-not-allowed opacity-80" : ""}`}
                           >
                             {/* Background percentage fill */}
                             <div
