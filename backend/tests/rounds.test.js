@@ -734,7 +734,7 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
       if (findOneHook) {
         const origThen = query.then;
         query.then = (resolve, reject) =>
-          Promise.resolve(findOneHook(filter)).then(() => origThen(resolve, reject), reject);
+          Promise.resolve(findOneHook()).then(() => origThen(resolve, reject), reject);
       }
       return query;
     };
