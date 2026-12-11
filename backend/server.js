@@ -90,6 +90,7 @@ app.use("/api/submissions", require("./routes/submissions"));
 app.use("/api/forms", require("./routes/forms"));
 app.use("/api/email-scheduler", require("./routes/emailScheduler"));
 require("./utils/emailCron"); // Start cron on boot
+require("./utils/eventAssetCleanupCron"); // Retry external assets left by event deletion
 app.use("/api/matching", require("./routes/matching"));
 app.use("/api/admin", require("./routes/admin"));
 app.use("/api/rounds", require("./routes/rounds"));

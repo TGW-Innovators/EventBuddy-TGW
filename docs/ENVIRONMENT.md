@@ -20,8 +20,9 @@ This document provides a comprehensive reference for all environment variables u
 |---|---|---|---|---|---|
 | `NODE_ENV` | Sets execution environment mode | Optional | `development` | Server, Error Handler, Rate Limiter | Values: `development`, `production`, `test`. In production, strict rate limiting and sanitized errors are enforced. |
 | `PORT` | HTTP port on which Express listens | Optional | `5000` | `server.js` | Must be an integer between 1024 and 65535. |
-| `MONGO_URI` | MongoDB connection connection string | **Required** | `mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0` | `server.js`, Mongoose | Primary URI. Connects to MongoDB Atlas or a local replica set. Registration seat reservations and waitlist promotions use transactions; a standalone local MongoDB server is not sufficient. |
+| `MONGO_URI` | MongoDB connection string | **Required** | `mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0` | `server.js`, Mongoose | Primary URI. Connects to MongoDB Atlas or a local replica set. Registration seat reservations and waitlist promotions use transactions; a standalone local MongoDB server is not sufficient. |
 | `MONGODB_URI` | Legacy alias for MongoDB connection | Optional | (Fallback to `MONGO_URI`) | `server.js` | Supported for backwards compatibility with existing deployment environments. |
+| `TEST_MONGO_URI` | Replica-set MongoDB URI for integration tests | Optional (Tests) | `mongodb://127.0.0.1:27017/?replicaSet=rs0` | `backend/tests/registrations.test.js` | Required to run transaction-backed registration concurrency tests. |
 | `REDIS_URL` | Shared Redis connection for the Socket.IO adapter | Optional; required for multi-instance real-time synchronization | *None* | `socket/index.js`, `server.js` | Use the same private Redis endpoint on every backend replica. Use `rediss://` for TLS. Without it, Socket.IO uses its in-memory single-process adapter. |
 | `CLIENT_URL` | Frontend origin URL for CORS & redirects | Optional | `http://localhost:5173` | CORS, Socket.IO, Auth, Emails | Used for CORS origin validation, email verification links, and OAuth post-login redirects. |
 | `FRONTEND_URL` | Legacy alias for `CLIENT_URL` | Optional | (Fallback to `CLIENT_URL`) | Email templates, Auth redirects | Supported for backwards compatibility. |
@@ -71,7 +72,11 @@ This document provides a comprehensive reference for all environment variables u
    cd backend
    cp .env.example .env
    ```
-   For local testing, the defaults work with a local MongoDB instance (`mongodb://127.0.0.1:27017/EventBuddy`). To test email flows, fill in `SMTP_USER` and `SMTP_PASS` (or provide `EMAIL_API_KEY`).
+   For local development and testing, event registration capacity enforcement uses MongoDB multi-document transactions, which require a **replica-set or sharded MongoDB deployment** (standalone `mongod` instances do not support transactions).
+   - **Production**: Use MongoDB Atlas or a managed/self-hosted replica set.
+   - **Local Development**: Start `mongod` with `--replSet rs0` and run `rs.initiate()` once in `mongosh`, then set `MONGO_URI=mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0`.
+   - **Integration Tests**: Set `TEST_MONGO_URI=mongodb://127.0.0.1:27017/?replicaSet=rs0` before running `npm test` in `backend/` to execute the transaction-backed registration tests.
+   To test email flows, fill in `SMTP_USER` and `SMTP_PASS` (or provide `EMAIL_API_KEY`).
 
 2. **Frontend**:
    ```bash
