@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const express = require("express");
 const router = express.Router();
 const Community = require("../models/Community");
@@ -8,6 +9,105 @@ const Registration = require("../models/Registration");
 const { protect } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyCommunityChannelAccess } = require("../socket");
+
+const DEFAULT_MESSAGE_LIMIT = 50;
+const MAX_MESSAGE_LIMIT = 100;
+const MAX_CURSOR_LENGTH = 256;
+
+function parseMessageLimit(rawLimit) {
+  if (
+    rawLimit === undefined ||
+    rawLimit === null ||
+    (typeof rawLimit === "string" && rawLimit.trim() === "")
+  ) {
+    return { valid: true, value: DEFAULT_MESSAGE_LIMIT };
+  }
+
+  if (typeof rawLimit !== "string") {
+    return { valid: false, message: "Invalid limit: must be a positive integer." };
+  }
+
+  const trimmed = rawLimit.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { valid: false, message: "Invalid limit: must be a positive integer." };
+  }
+
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    return { valid: false, message: "Invalid limit: must be a positive integer." };
+  }
+
+  return { valid: true, value: Math.min(parsed, MAX_MESSAGE_LIMIT) };
+}
+
+function encodeMessageCursor(message) {
+  if (!message || !message._id || !message.createdAt) {
+    return null;
+  }
+
+  const createdAt = new Date(message.createdAt);
+  if (Number.isNaN(createdAt.getTime())) {
+    return null;
+  }
+
+  const payload = JSON.stringify({
+    createdAt: createdAt.toISOString(),
+    id: message._id.toString(),
+  });
+  return Buffer.from(payload, "utf8").toString("base64url");
+}
+
+function decodeMessageCursor(rawCursor) {
+  if (typeof rawCursor !== "string") {
+    return { valid: false, message: "Invalid pagination cursor." };
+  }
+
+  const trimmed = rawCursor.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_CURSOR_LENGTH ||
+    !/^[A-Za-z0-9_-]+$/.test(trimmed)
+  ) {
+    return { valid: false, message: "Invalid pagination cursor." };
+  }
+
+  let parsed;
+  try {
+    const decoded = Buffer.from(trimmed, "base64url").toString("utf8");
+    parsed = JSON.parse(decoded);
+  } catch {
+    return { valid: false, message: "Invalid pagination cursor." };
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    typeof parsed.createdAt !== "string" ||
+    typeof parsed.id !== "string"
+  ) {
+    return { valid: false, message: "Invalid pagination cursor." };
+  }
+
+  const cursorDate = new Date(parsed.createdAt);
+  if (
+    Number.isNaN(cursorDate.getTime()) ||
+    cursorDate.toISOString() !== parsed.createdAt
+  ) {
+    return { valid: false, message: "Invalid pagination cursor." };
+  }
+
+  const trimmedId = parsed.id.trim();
+  if (!/^[a-fA-F0-9]{24}$/.test(trimmedId)) {
+    return { valid: false, message: "Invalid pagination cursor." };
+  }
+
+  return {
+    valid: true,
+    createdAt: cursorDate,
+    id: new mongoose.Types.ObjectId(trimmedId),
+  };
+}
 
 /**
  * Checks whether an authenticated user is authorized to access and participate
@@ -182,7 +282,6 @@ router.get(
   async (req, res, next) => {
     try {
       const { communityId, channelId } = req.params;
-      const limit = parseInt(req.query.limit) || 50;
 
       const access = await verifyCommunityChannelAccess(
         communityId,
@@ -193,18 +292,59 @@ router.get(
         return next(new AppError(access.reason, access.status || 403));
       }
 
-      const messages = await Message.find({
+      const limitResult = parseMessageLimit(req.query.limit);
+      if (!limitResult.valid) {
+        return next(new AppError(limitResult.message, 400));
+      }
+      const limit = limitResult.value;
+
+      let cursor = null;
+      if (
+        req.query.before !== undefined &&
+        !(typeof req.query.before === "string" && req.query.before.trim() === "")
+      ) {
+        const cursorResult = decodeMessageCursor(req.query.before);
+        if (!cursorResult.valid) {
+          return next(new AppError(cursorResult.message, 400));
+        }
+        cursor = cursorResult;
+      }
+
+      const filter = {
         community: communityId,
         channel: channelId,
-      })
+      };
+
+      if (cursor) {
+        filter.createdAt = { $lte: cursor.createdAt };
+        filter.$or = [
+          { createdAt: { $lt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
+        ];
+      }
+
+      const rawMessages = await Message.find(filter)
         .populate("sender", "name avatar role")
         .populate("replyTo", "content sender")
-        .sort({ createdAt: 1 })
-        .limit(limit);
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(limit + 1);
+
+      const hasMore = rawMessages.length > limit;
+      const pageDesc = hasMore ? rawMessages.slice(0, limit) : rawMessages;
+      const messages = [...pageDesc].reverse();
+      const nextCursor =
+        hasMore && messages.length > 0
+          ? encodeMessageCursor(messages[0])
+          : null;
 
       res.status(200).json({
         success: true,
         messages,
+        pagination: {
+          limit,
+          hasMore,
+          nextCursor,
+        },
       });
     } catch (err) {
       next(err);
