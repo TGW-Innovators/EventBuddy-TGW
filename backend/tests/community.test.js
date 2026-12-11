@@ -1,4 +1,4 @@
-const { test, describe, before, after } = require("node:test");
+const { test, describe, before, after, beforeEach } = require("node:test");
 const assert = require("node:assert");
 const http = require("http");
 const express = require("express");
@@ -1129,5 +1129,494 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       validJson.poll.options.map((o) => o.text),
       ["AI", "Web"]
     );
+  });
+});
+
+describe("Community Channel Message History Pagination Tests (#112)", () => {
+  const getJwtSecret = () => {
+    if (!process.env.JWT_SECRET) {
+      process.env.JWT_SECRET = "test-community-secret-32-chars-long!";
+    }
+    return process.env.JWT_SECRET;
+  };
+
+  let server;
+  let baseUrl;
+  let storedMessages = [];
+
+  const mockUsers = {
+    "user-org": {
+      _id: "user-org",
+      role: "organizer",
+      name: "Organizer User",
+      email: "org@eventbuddy.test",
+      isVerified: true,
+    },
+    "user-member": {
+      _id: "user-member",
+      role: "participant",
+      name: "Participant Alice",
+      email: "alice@eventbuddy.test",
+      isVerified: true,
+    },
+    "user-unreg": {
+      _id: "user-unreg",
+      role: "participant",
+      name: "Unregistered Bob",
+      email: "bob@eventbuddy.test",
+      isVerified: true,
+    },
+  };
+
+  const mockEvent = {
+    _id: "evt-msg-1",
+    title: "Chat Pagination Event",
+    organizer: "user-org",
+    visibility: "public",
+    status: "published",
+    judges: [],
+  };
+
+  const mockCommunity = {
+    _id: "comm-msg-1",
+    event: mockEvent,
+    name: "Pagination Community",
+    channels: [
+      { id: "general", name: "general", type: "text" },
+      { id: "announcements", name: "announcements", type: "announcement" },
+    ],
+    members: [],
+    save: async function () {
+      return this;
+    },
+  };
+
+  const orig = {
+    UserFindById: User.findById,
+    CommunityFindById: Community.findById,
+    RegistrationFindOne: Registration.findOne,
+    MessageFind: Message.find,
+  };
+
+  const objectIdHex = (n) => n.toString(16).padStart(24, "0");
+
+  function makeMessageQuery(filter = {}) {
+    let sortSpec = null;
+    let limitNum = null;
+    const populateCalls = [];
+
+    const matchesBranch = (msg, branch) => {
+      if (branch.createdAt?.$lt) {
+        if (!(new Date(msg.createdAt).getTime() < new Date(branch.createdAt.$lt).getTime())) {
+          return false;
+        }
+      } else if (branch.createdAt !== undefined) {
+        if (new Date(msg.createdAt).getTime() !== new Date(branch.createdAt).getTime()) {
+          return false;
+        }
+      }
+      if (branch._id?.$lt) {
+        if (!(String(msg._id) < String(branch._id.$lt))) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const execute = async () => {
+      let rows = storedMessages.filter((msg) => {
+        if (filter.community && String(msg.community) !== String(filter.community)) {
+          return false;
+        }
+        if (filter.channel && msg.channel !== filter.channel) {
+          return false;
+        }
+        if (filter.createdAt?.$lte) {
+          if (new Date(msg.createdAt).getTime() > new Date(filter.createdAt.$lte).getTime()) {
+            return false;
+          }
+        }
+        if (Array.isArray(filter.$or)) {
+          if (!filter.$or.some((branch) => matchesBranch(msg, branch))) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+      rows = rows.map((r) => {
+        const populated = { ...r };
+        if (populateCalls.some((p) => p.path === "sender" && p.select === "name avatar role")) {
+          const senderId = typeof r.sender === "string" ? r.sender : r.sender?._id;
+          const u = mockUsers[senderId];
+          if (u) {
+            populated.sender = { _id: u._id, name: u.name, avatar: "", role: u.role };
+          }
+        }
+        if (populateCalls.some((p) => p.path === "replyTo" && p.select === "content sender") && r.replyTo) {
+          const parent = storedMessages.find((m) => String(m._id) === String(r.replyTo));
+          if (parent) {
+            populated.replyTo = { _id: parent._id, content: parent.content, sender: parent.sender };
+          }
+        }
+        return populated;
+      });
+
+      if (sortSpec) {
+        rows.sort((a, b) => {
+          if (sortSpec.createdAt) {
+            const diff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+            if (diff !== 0) return diff * sortSpec.createdAt;
+          }
+          if (sortSpec._id) {
+            const cmp = String(a._id) < String(b._id) ? -1 : String(a._id) > String(b._id) ? 1 : 0;
+            if (cmp !== 0) return cmp * sortSpec._id;
+          }
+          return 0;
+        });
+      }
+
+      if (typeof limitNum === "number") {
+        rows = rows.slice(0, limitNum);
+      }
+
+      return rows;
+    };
+
+    const q = {
+      select: () => q,
+      populate: (path, select) => {
+        populateCalls.push({ path, select });
+        return q;
+      },
+      sort: (spec) => {
+        sortSpec = spec;
+        return q;
+      },
+      limit: (n) => {
+        limitNum = n;
+        return q;
+      },
+      then: (resolve, reject) => execute().then(resolve, reject),
+      catch: (reject) => execute().catch(reject),
+    };
+    return q;
+  }
+
+  const authHeaders = (userId) => ({
+    Authorization: `Bearer ${jwt.sign({ id: userId }, getJwtSecret(), { expiresIn: "1h" })}`,
+  });
+
+  before(async () => {
+    getJwtSecret();
+    User.findById = (id) => {
+      const q = Promise.resolve(mockUsers[id?.toString()] || null);
+      q.select = () => q;
+      return q;
+    };
+    Community.findById = (id) => {
+      const result = id?.toString() === "comm-msg-1" ? mockCommunity : null;
+      const q = Promise.resolve(result);
+      q.populate = () => q;
+      return q;
+    };
+    Registration.findOne = (filter) => {
+      const participant = filter.$or?.some(
+        (c) => c.participant && c.participant.toString() === "user-member"
+      );
+      const q = Promise.resolve(
+        participant ? { event: "evt-msg-1", participant: "user-member", status: "registered" } : null
+      );
+      q.select = () => q;
+      return q;
+    };
+    Message.find = (filter) => makeMessageQuery(filter);
+
+    const app = express();
+    app.use(express.json());
+    app.use("/api/community", require("../routes/community"));
+    app.use((err, req, res, next) => {
+      res.status(err.statusCode || 500).json({
+        success: false,
+        message: err.message,
+      });
+    });
+
+    server = http.createServer(app);
+    await new Promise((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  beforeEach(() => {
+    storedMessages = [];
+    mockCommunity.members = [];
+  });
+
+  after(async () => {
+    User.findById = orig.UserFindById;
+    Community.findById = orig.CommunityFindById;
+    Registration.findOne = orig.RegistrationFindOne;
+    Message.find = orig.MessageFind;
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  test("Message schema defines compound index on { community: 1, channel: 1, createdAt: -1, _id: -1 }", () => {
+    const indexes = Message.schema.indexes();
+    const hasIndex = indexes.some(
+      ([fields]) =>
+        fields.community === 1 &&
+        fields.channel === 1 &&
+        fields.createdAt === -1 &&
+        fields._id === -1
+    );
+    assert.strictEqual(hasIndex, true);
+  });
+
+  test("loads the latest 50 messages by default in chronological order when channel has > 50 messages", async () => {
+    const baseTime = Date.UTC(2026, 0, 1, 10, 0, 0);
+    // Insert 75 messages out of order to ensure DB sorting (not array insertion order) determines results
+    for (let i = 1; i <= 75; i++) {
+      storedMessages.push({
+        _id: objectIdHex(i),
+        community: "comm-msg-1",
+        channel: "general",
+        sender: { _id: "user-member", name: "Participant Alice", role: "participant", avatar: "" },
+        content: `Message ${i}`,
+        reactions: [],
+        createdAt: new Date(baseTime + i * 1000),
+      });
+    }
+    storedMessages.reverse();
+
+    // Unrelated channel messages must not leak into general
+    storedMessages.push({
+      _id: objectIdHex(999),
+      community: "comm-msg-1",
+      channel: "announcements",
+      sender: { _id: "user-org", name: "Organizer User", role: "organizer", avatar: "" },
+      content: "Announcement message",
+      reactions: [],
+      createdAt: new Date(baseTime + 999 * 1000),
+    });
+
+    const res = await fetch(
+      `${baseUrl}/api/community/comm-msg-1/channel/general/messages`,
+      { headers: authHeaders("user-member") }
+    );
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+
+    assert.strictEqual(data.success, true);
+    assert.strictEqual(data.messages.length, 50);
+    assert.strictEqual(data.messages[0].content, "Message 26");
+    assert.strictEqual(data.messages[49].content, "Message 75");
+    assert.strictEqual(data.messages[0].sender.email, undefined);
+    assert.strictEqual(data.messages[0].sender.name, "Participant Alice");
+    assert.deepStrictEqual(data.pagination.limit, 50);
+    assert.strictEqual(data.pagination.hasMore, true);
+    assert.strictEqual(typeof data.pagination.nextCursor, "string");
+    assert.ok(data.pagination.nextCursor.length > 0);
+  });
+
+  test("paginates older history via before cursor without duplicates or skips and resolves exact end", async () => {
+    const baseTime = Date.UTC(2026, 0, 1, 12, 0, 0);
+    // Exact multiple of page size: 100 messages with limit=50
+    for (let i = 1; i <= 100; i++) {
+      storedMessages.push({
+        _id: objectIdHex(i),
+        community: "comm-msg-1",
+        channel: "general",
+        sender: { _id: "user-member", name: "Participant Alice", role: "participant", avatar: "" },
+        content: `Msg ${i}`,
+        reactions: [],
+        createdAt: new Date(baseTime + i * 1000),
+      });
+    }
+
+    const page1Res = await fetch(
+      `${baseUrl}/api/community/comm-msg-1/channel/general/messages?limit=50`,
+      { headers: authHeaders("user-member") }
+    );
+    assert.strictEqual(page1Res.status, 200);
+    const page1 = await page1Res.json();
+    assert.strictEqual(page1.messages.length, 50);
+    assert.strictEqual(page1.messages[0].content, "Msg 51");
+    assert.strictEqual(page1.messages[49].content, "Msg 100");
+    assert.strictEqual(page1.pagination.hasMore, true);
+    assert.ok(page1.pagination.nextCursor);
+
+    const page2Res = await fetch(
+      `${baseUrl}/api/community/comm-msg-1/channel/general/messages?limit=50&before=${encodeURIComponent(page1.pagination.nextCursor)}`,
+      { headers: authHeaders("user-member") }
+    );
+    assert.strictEqual(page2Res.status, 200);
+    const page2 = await page2Res.json();
+    assert.strictEqual(page2.messages.length, 50);
+    assert.strictEqual(page2.messages[0].content, "Msg 1");
+    assert.strictEqual(page2.messages[49].content, "Msg 50");
+    assert.strictEqual(page2.pagination.hasMore, false);
+    assert.strictEqual(page2.pagination.nextCursor, null);
+
+    // Combined pages contain all 100 distinct messages in strict chronological order
+    const combinedIds = [...page2.messages, ...page1.messages].map((m) => m.content);
+    assert.strictEqual(new Set(combinedIds).size, 100);
+    assert.deepStrictEqual(
+      combinedIds,
+      Array.from({ length: 100 }, (_, idx) => `Msg ${idx + 1}`)
+    );
+  });
+
+  test("handles identical createdAt timestamps deterministically via _id tie-breaker across cursor boundaries", async () => {
+    const sharedTimestamp = new Date(Date.UTC(2026, 2, 1, 9, 0, 0));
+    for (let i = 1; i <= 5; i++) {
+      storedMessages.push({
+        _id: objectIdHex(i),
+        community: "comm-msg-1",
+        channel: "general",
+        sender: { _id: "user-member", name: "Participant Alice", role: "participant", avatar: "" },
+        content: `Tied ${i}`,
+        reactions: [],
+        createdAt: sharedTimestamp,
+      });
+    }
+
+    const p1 = await (
+      await fetch(`${baseUrl}/api/community/comm-msg-1/channel/general/messages?limit=2`, {
+        headers: authHeaders("user-member"),
+      })
+    ).json();
+    assert.deepStrictEqual(p1.messages.map((m) => m.content), ["Tied 4", "Tied 5"]);
+    assert.strictEqual(p1.pagination.hasMore, true);
+
+    const p2 = await (
+      await fetch(
+        `${baseUrl}/api/community/comm-msg-1/channel/general/messages?limit=2&before=${encodeURIComponent(p1.pagination.nextCursor)}`,
+        { headers: authHeaders("user-member") }
+      )
+    ).json();
+    assert.deepStrictEqual(p2.messages.map((m) => m.content), ["Tied 2", "Tied 3"]);
+    assert.strictEqual(p2.pagination.hasMore, true);
+
+    const p3 = await (
+      await fetch(
+        `${baseUrl}/api/community/comm-msg-1/channel/general/messages?limit=2&before=${encodeURIComponent(p2.pagination.nextCursor)}`,
+        { headers: authHeaders("user-member") }
+      )
+    ).json();
+    assert.deepStrictEqual(p3.messages.map((m) => m.content), ["Tied 1"]);
+    assert.strictEqual(p3.pagination.hasMore, false);
+    assert.strictEqual(p3.pagination.nextCursor, null);
+  });
+
+  test("clamps oversized limit to 100 and rejects malformed limits or cursors with 400", async () => {
+    for (let i = 1; i <= 120; i++) {
+      storedMessages.push({
+        _id: objectIdHex(i),
+        community: "comm-msg-1",
+        channel: "general",
+        sender: { _id: "user-member", name: "Participant Alice", role: "participant", avatar: "" },
+        content: `Bulk ${i}`,
+        reactions: [],
+        createdAt: new Date(Date.UTC(2026, 0, 1) + i * 1000),
+      });
+    }
+
+    const clampedRes = await fetch(
+      `${baseUrl}/api/community/comm-msg-1/channel/general/messages?limit=500`,
+      { headers: authHeaders("user-member") }
+    );
+    assert.strictEqual(clampedRes.status, 200);
+    const clampedData = await clampedRes.json();
+    assert.strictEqual(clampedData.pagination.limit, 100);
+    assert.strictEqual(clampedData.messages.length, 100);
+    assert.strictEqual(clampedData.messages[0].content, "Bulk 21");
+    assert.strictEqual(clampedData.messages[99].content, "Bulk 120");
+    assert.strictEqual(clampedData.pagination.hasMore, true);
+
+    for (const badLimit of ["0", "-5", "abc", "12.5"]) {
+      const res = await fetch(
+        `${baseUrl}/api/community/comm-msg-1/channel/general/messages?limit=${encodeURIComponent(badLimit)}`,
+        { headers: authHeaders("user-member") }
+      );
+      assert.strictEqual(res.status, 400);
+    }
+
+    const badDateCursor = Buffer.from(
+      JSON.stringify({ createdAt: "not-a-date", id: objectIdHex(1) }),
+      "utf8"
+    ).toString("base64url");
+    const badIdCursor = Buffer.from(
+      JSON.stringify({ createdAt: new Date().toISOString(), id: "not-an-objectid" }),
+      "utf8"
+    ).toString("base64url");
+    const twelveCharStringIdCursor = Buffer.from(
+      JSON.stringify({ createdAt: new Date().toISOString(), id: "abcdefghijkl" }),
+      "utf8"
+    ).toString("base64url");
+    const nonCanonicalDateCursor = Buffer.from(
+      JSON.stringify({ createdAt: "2026-01-01T00:00:00Z", id: objectIdHex(1) }),
+      "utf8"
+    ).toString("base64url");
+    const oversizedCursor = "a".repeat(257);
+    const emptyObjCursor = Buffer.from("{}", "utf8").toString("base64url");
+
+    for (const badCursor of [
+      "!!!invalid!!!",
+      badDateCursor,
+      badIdCursor,
+      twelveCharStringIdCursor,
+      nonCanonicalDateCursor,
+      oversizedCursor,
+      emptyObjCursor,
+    ]) {
+      const res = await fetch(
+        `${baseUrl}/api/community/comm-msg-1/channel/general/messages?before=${encodeURIComponent(badCursor)}`,
+        { headers: authHeaders("user-member") }
+      );
+      assert.strictEqual(res.status, 400);
+    }
+
+    // Duplicate array query parameters are rejected with 400
+    const arrayLimitRes = await fetch(
+      `${baseUrl}/api/community/comm-msg-1/channel/general/messages?limit=10&limit=20`,
+      { headers: authHeaders("user-member") }
+    );
+    assert.strictEqual(arrayLimitRes.status, 400);
+
+    const arrayCursorRes = await fetch(
+      `${baseUrl}/api/community/comm-msg-1/channel/general/messages?before=abc&before=def`,
+      { headers: authHeaders("user-member") }
+    );
+    assert.strictEqual(arrayCursorRes.status, 400);
+
+    // Unauthorized caller still gets 403 even with malformed query params
+    const unregRes = await fetch(
+      `${baseUrl}/api/community/comm-msg-1/channel/general/messages?limit=0&before=bad`,
+      { headers: authHeaders("user-unreg") }
+    );
+    assert.strictEqual(unregRes.status, 403);
+  });
+
+  test("returns empty chronological array and clean pagination metadata for an empty channel", async () => {
+    const res = await fetch(
+      `${baseUrl}/api/community/comm-msg-1/channel/general/messages`,
+      { headers: authHeaders("user-member") }
+    );
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.strictEqual(data.success, true);
+    assert.deepStrictEqual(data.messages, []);
+    assert.deepStrictEqual(data.pagination, {
+      limit: 50,
+      hasMore: false,
+      nextCursor: null,
+    });
   });
 });

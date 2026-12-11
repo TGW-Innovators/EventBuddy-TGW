@@ -169,6 +169,11 @@ describe("ScreeningQueue lease recovery", () => {
     const queue = new ScreeningQueue({
       autoStart: false,
       autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "Sample extracted project document content.",
+        error: null,
+      }),
       leaseDurationMs: 1000,
       heartbeatIntervalMs: 250,
       maxAttempts: 3,
@@ -213,6 +218,11 @@ describe("ScreeningQueue lease recovery", () => {
     const queue = new ScreeningQueue({
       autoStart: false,
       autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "Sample extracted project document content.",
+        error: null,
+      }),
       leaseDurationMs: 1000,
       heartbeatIntervalMs: 250,
       maxAttempts: 3,
@@ -252,6 +262,11 @@ describe("ScreeningQueue lease recovery", () => {
     const firstWorker = new ScreeningQueue({
       autoStart: false,
       autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "Sample extracted project document content.",
+        error: null,
+      }),
       leaseDurationMs: 150,
       heartbeatIntervalMs: 30,
       maxAttempts: 3,
@@ -259,6 +274,11 @@ describe("ScreeningQueue lease recovery", () => {
     const secondWorker = new ScreeningQueue({
       autoStart: false,
       autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "Sample extracted project document content.",
+        error: null,
+      }),
       leaseDurationMs: 150,
       heartbeatIntervalMs: 30,
       maxAttempts: 3,
@@ -293,6 +313,11 @@ describe("ScreeningQueue lease recovery", () => {
     const queue = new ScreeningQueue({
       autoStart: false,
       autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "Sample extracted project document content.",
+        error: null,
+      }),
       leaseDurationMs: 1000,
       heartbeatIntervalMs: 250,
       retryBaseDelayMs: 60_000,
@@ -326,6 +351,11 @@ describe("ScreeningQueue lease recovery", () => {
     const queue = new ScreeningQueue({
       autoStart: false,
       autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "Sample extracted project document content.",
+        error: null,
+      }),
       leaseDurationMs: 1000,
       heartbeatIntervalMs: 250,
       maxAttempts: 3,
@@ -342,9 +372,171 @@ describe("ScreeningQueue lease recovery", () => {
     assert.equal(records[0].screeningLeaseToken, undefined);
   });
 
-  test("does not complete screening when AI evaluation response is invalid", async () => {
-    records = [createSubmission()];
+  test("does not call AI when PDF extraction fails", async () => {
+    const extractionError = "PDF text extraction failed: corrupted document";
+    records = [createSubmission({ fileName: "submission.pdf" })];
     aiCalls = 0;
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      extractText: async () => ({
+        success: false,
+        text: "",
+        error: extractionError,
+      }),
+      maxAttempts: 3,
+      retryBaseDelayMs: 60000,
+    });
+
+    aiService.evaluateSubmission = async () => {
+      aiCalls += 1;
+      throw new Error("AI must not be called");
+    };
+
+    await queue.processNext();
+
+    assert.equal(aiCalls, 0);
+    assert.equal(records[0].screeningStatus, "queued");
+    assert.equal(records[0].status, "screening_pending");
+    assert.match(records[0].screeningLastError, /PDF text extraction failed/);
+    assert.ok(records[0].screeningRetryAt instanceof Date);
+  });
+
+  test("does not call AI when PPTX extraction fails", async () => {
+    records = [createSubmission({ fileName: "submission.pptx" })];
+    aiCalls = 0;
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      extractText: async () => ({
+        success: false,
+        text: "",
+        error: "PPTX text extraction failed: invalid presentation",
+      }),
+      maxAttempts: 3,
+    });
+
+    aiService.evaluateSubmission = async () => {
+      aiCalls += 1;
+      throw new Error("AI must not be called");
+    };
+
+    await queue.processNext();
+
+    assert.equal(aiCalls, 0);
+    assert.equal(records[0].screeningStatus, "queued");
+    assert.match(records[0].screeningLastError, /PPTX text extraction failed/);
+  });
+
+  test("does not call AI when extraction returns empty text", async () => {
+    records = [createSubmission({ fileName: "submission.pdf" })];
+    aiCalls = 0;
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "   \n\t ",
+        error: null,
+      }),
+      maxAttempts: 3,
+    });
+
+    aiService.evaluateSubmission = async () => {
+      aiCalls += 1;
+      throw new Error("AI must not be called");
+    };
+
+    await queue.processNext();
+
+    assert.equal(aiCalls, 0);
+    assert.equal(records[0].screeningStatus, "queued");
+    assert.match(records[0].screeningLastError, /meaningful extractable text/);
+  });
+
+  test("does not call AI when extraction reports an unsupported format", async () => {
+    records = [createSubmission({ fileName: "submission.docx" })];
+    aiCalls = 0;
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      extractText: async () => ({
+        success: false,
+        text: "",
+        error: "Unsupported file format for text extraction: .docx",
+      }),
+      maxAttempts: 3,
+    });
+
+    aiService.evaluateSubmission = async () => {
+      aiCalls += 1;
+      throw new Error("AI must not be called");
+    };
+
+    await queue.processNext();
+
+    assert.equal(aiCalls, 0);
+    assert.equal(records[0].screeningStatus, "queued");
+    assert.match(records[0].screeningLastError, /Unsupported file format/);
+  });
+
+  test("successfully evaluates a document with valid extracted text", async () => {
+    records = [createSubmission({ fileName: "submission.pdf" })];
+    aiCalls = 0;
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "A valid project proposal with meaningful content.",
+        error: null,
+      }),
+      maxAttempts: 3,
+    });
+
+    aiService.evaluateSubmission = async () => {
+      aiCalls += 1;
+      return {
+        score: 90,
+        feedback: "Successfully evaluated",
+        domains: { technical: 90, design: 90, viability: 90 },
+        aiAnalysis: { summary: "Valid document" },
+      };
+    };
+
+    await queue.processNext();
+
+    assert.equal(aiCalls, 1);
+    assert.equal(records[0].screeningStatus, "completed");
+    assert.equal(records[0].status, "screened");
+    assert.equal(
+      records[0].extractedText,
+      "A valid project proposal with meaningful content."
+    );
+    });
+
+  test("does not complete screening when AI evaluation response is invalid", async () => {
+    records = [createSubmission({ fileName: "submission.pdf" })];
+    aiCalls = 0;
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "A valid project proposal with meaningful content.",
+        error: null,
+      }),
+      leaseDurationMs: 1000,
+      heartbeatIntervalMs: 250,
+      retryBaseDelayMs: 60000,
+      maxAttempts: 3,
+    });
 
     aiService.evaluateSubmission = async () => {
       aiCalls += 1;
@@ -352,15 +544,6 @@ describe("ScreeningQueue lease recovery", () => {
         "Invalid AI evaluation response: overallScore must be between 1 and 10"
       );
     };
-
-    const queue = new ScreeningQueue({
-      autoStart: false,
-      autoDrain: false,
-      leaseDurationMs: 1000,
-      heartbeatIntervalMs: 250,
-      retryBaseDelayMs: 60000,
-      maxAttempts: 3,
-    });
 
     await queue.processNext();
 
@@ -373,4 +556,5 @@ describe("ScreeningQueue lease recovery", () => {
     assert.match(records[0].screeningLastError, /Invalid AI evaluation response/);
     assert.ok(records[0].screeningRetryAt instanceof Date);
   });
+
 });
