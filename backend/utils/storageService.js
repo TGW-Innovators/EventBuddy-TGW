@@ -75,10 +75,13 @@ class CloudinaryStorageService extends StorageInterface {
           : publicIdWithExt;
 
       const result = await cloudinary.uploader.destroy(publicId);
-      return result.result === "ok";
+      // Cloudinary's "not found" response is idempotent success: a prior
+      // retry may already have removed this asset.
+      if (result.result === "ok" || result.result === "not found") return true;
+      throw new Error(`Cloudinary deletion was not confirmed: ${result.result || "unknown result"}`);
     } catch (err) {
       console.error("Cloudinary asset deletion failed:", err);
-      return false;
+      throw err;
     }
   }
 }
