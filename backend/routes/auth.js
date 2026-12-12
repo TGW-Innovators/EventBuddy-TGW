@@ -66,37 +66,12 @@ const resendOtpSchema = z.object({
 // ==========================================
 
 /**
- * Determines the next onboarding step for an OAuth user based on missing profile fields.
- *
- * @param {object} user
- * @returns {number}
+ * Returns the frontend dashboard route for an authenticated user's role.
  */
-const getNextOnboardingStep = (user) => {
-  if (!user.phone || !user.role) return 1;
-  if (process.env.SMS_ENABLED === "true" && !user.isMobileVerified) return 2;
-  if ((user.role === "participant" && !user.college) || (user.role === "organizer" && !user.organizationName)) return 3;
-  if (!user.skills || user.skills.length === 0) return 4;
-  return 5;
-};
-
-const createOAuthCallbackHandler = (provider) => (req, res, next) => {
-  passport.authenticate(provider, { session: false }, (err, data) => {
-    const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
-    if (err || !data) {
-      return res.redirect(`${clientUrl}/login?error=${encodeURIComponent(err?.message || `${provider}_auth_failed`)}`);
-    }
-
-    const { user, isNew } = data;
-    const token = user.generateJwt();
-
-    if (isNew || !user.isOnboardingComplete) {
-      const nextStep = getNextOnboardingStep(user);
-      return res.redirect(`${clientUrl}/onboarding?token=${token}&step=${nextStep}&role=${user.role}&provider=${provider}`);
-    }
-
-    const redirectPath = getDashboardPathForRole(user.role);
-    return res.redirect(`${clientUrl}/login?token=${token}&redirect=${encodeURIComponent(redirectPath)}`);
-  })(req, res, next);
+const getDashboardRedirectPath = (role) => {
+  if (role === "admin") return "/admin";
+  if (role === "organizer") return "/organizer";
+  return "/participant";
 };
 
 // @route   GET /api/auth/google
@@ -110,7 +85,39 @@ router.get("/google", (req, res, next) => {
 
 // @route   GET /api/auth/google/callback
 // @desc    Google OAuth callback handler
-router.get("/google/callback", createOAuthCallbackHandler("google"));
+router.get(
+  "/google/callback",
+  (req, res, next) => {
+    passport.authenticate("google", { session: false }, (err, data) => {
+      const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
+      if (err || !data) {
+        return res.redirect(`${clientUrl}/login?error=${encodeURIComponent(err?.message || "google_auth_failed")}`);
+      }
+
+      const { user, isNew } = data;
+      const token = user.generateJwt();
+
+      if (isNew || !user.isOnboardingComplete) {
+        let nextStep = 1;
+        if (!user.phone || !user.role) {
+          nextStep = 1;
+        } else if (process.env.SMS_ENABLED === "true" && !user.isMobileVerified) {
+          nextStep = 2;
+        } else if ((user.role === "participant" && !user.college) || (user.role === "organizer" && !user.organizationName)) {
+          nextStep = 3;
+        } else if (!user.skills || user.skills.length === 0) {
+          nextStep = 4;
+        } else {
+          nextStep = 5;
+        }
+        return res.redirect(`${clientUrl}/onboarding?token=${token}&step=${nextStep}&role=${user.role}&provider=google`);
+      }
+
+      const redirectPath = getDashboardRedirectPath(user.role);
+      return res.redirect(`${clientUrl}/login?token=${token}&redirect=${encodeURIComponent(redirectPath)}`);
+    })(req, res, next);
+  }
+);
 
 // @route   GET /api/auth/facebook
 // @desc    Initiate Facebook OAuth flow
@@ -123,7 +130,39 @@ router.get("/facebook", (req, res, next) => {
 
 // @route   GET /api/auth/facebook/callback
 // @desc    Facebook OAuth callback handler
-router.get("/facebook/callback", createOAuthCallbackHandler("facebook"));
+router.get(
+  "/facebook/callback",
+  (req, res, next) => {
+    passport.authenticate("facebook", { session: false }, (err, data) => {
+      const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
+      if (err || !data) {
+        return res.redirect(`${clientUrl}/login?error=${encodeURIComponent(err?.message || "facebook_auth_failed")}`);
+      }
+
+      const { user, isNew } = data;
+      const token = user.generateJwt();
+
+      if (isNew || !user.isOnboardingComplete) {
+        let nextStep = 1;
+        if (!user.phone || !user.role) {
+          nextStep = 1;
+        } else if (process.env.SMS_ENABLED === "true" && !user.isMobileVerified) {
+          nextStep = 2;
+        } else if ((user.role === "participant" && !user.college) || (user.role === "organizer" && !user.organizationName)) {
+          nextStep = 3;
+        } else if (!user.skills || user.skills.length === 0) {
+          nextStep = 4;
+        } else {
+          nextStep = 5;
+        }
+        return res.redirect(`${clientUrl}/onboarding?token=${token}&step=${nextStep}&role=${user.role}&provider=facebook`);
+      }
+
+      const redirectPath = getDashboardRedirectPath(user.role);
+      return res.redirect(`${clientUrl}/login?token=${token}&redirect=${encodeURIComponent(redirectPath)}`);
+    })(req, res, next);
+  }
+);
 
 // ==========================================
 // 1.2 MULTI-STEP ONBOARDING REGISTRATION FLOW
