@@ -741,7 +741,6 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     const poll = await Poll.findById(pollId);
     if (!poll) return next(new AppError("Poll not found.", 404));
 
-    // Verify user authorization for this community and channel
     const access = await verifyCommunityChannelAccess(
       poll.community,
       poll.channel,
@@ -752,48 +751,100 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     }
 
     if (poll.isClosed) return next(new AppError("This poll is closed.", 400));
-    if (poll.expiresAt && new Date() > new Date(poll.expiresAt)) {
+
+    const now = new Date();
+    if (poll.expiresAt && now > new Date(poll.expiresAt)) {
       poll.isClosed = true;
       await poll.save();
       return next(new AppError("This poll has expired.", 400));
     }
 
+    if (!poll.options.some((option) => option.id === optionId)) {
+      return next(new AppError("Option not found.", 404));
+    }
+
     const userId = req.user._id;
+    const filteredVotes = {
+      $filter: {
+        input: { $ifNull: ["$$option.votes", []] },
+        as: "voter",
+        cond: { $ne: ["$$voter", { $literal: userId }] },
+      },
+    };
 
-    // Remove user's previous vote on other options in this poll
-    poll.options.forEach((opt) => {
-      const idx = opt.votes.indexOf(userId);
-      if (idx > -1) {
-        opt.votes.splice(idx, 1);
+    const updatedPoll = await Poll.findOneAndUpdate(
+      {
+        _id: pollId,
+        isClosed: false,
+        "options.id": optionId,
+        $or: [
+          { expiresAt: null },
+          { expiresAt: { $exists: false } },
+          { expiresAt: { $gt: now } },
+        ],
+      },
+      [
+        {
+          $set: {
+            options: {
+              $map: {
+                input: "$options",
+                as: "option",
+                in: {
+                  $mergeObjects: [
+                    "$$option",
+                    {
+                      votes: {
+                        $cond: [
+                          { $eq: ["$$option.id", { $literal: optionId }] },
+                          {
+                            $concatArrays: [
+                              filteredVotes,
+                              [{ $literal: userId }],
+                            ],
+                          },
+                          filteredVotes,
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      ],
+      { new: true }
+    );
+
+    if (!updatedPoll) {
+      const currentPoll = await Poll.findById(pollId);
+      if (!currentPoll) return next(new AppError("Poll not found.", 404));
+      if (currentPoll.isClosed) {
+        return next(new AppError("This poll is closed.", 400));
       }
-    });
+      if (currentPoll.expiresAt && new Date() > new Date(currentPoll.expiresAt)) {
+        return next(new AppError("This poll has expired.", 400));
+      }
+      return next(new AppError("Unable to record vote. Please try again.", 409));
+    }
 
-    // Add vote to the chosen option
-    const targetOption = poll.options.find((opt) => opt.id === optionId);
-    if (!targetOption) return next(new AppError("Option not found.", 404));
+    await updatedPoll.populate("creator", "name avatar role");
 
-    targetOption.votes.push(userId);
-    await poll.save();
-    await poll.populate("creator", "name avatar role");
-
-    // Emit live vote update
     try {
       const { getIO } = require("../socket");
       const io = getIO();
       if (io) {
-        io.to(`channel_${poll.community}_${poll.channel}`).emit(
+        io.to(`channel_${updatedPoll.community}_${updatedPoll.channel}`).emit(
           "poll_voted",
-          poll
+          updatedPoll
         );
       }
     } catch (sErr) {
       console.error("Socket poll vote emit error:", sErr);
     }
 
-    res.status(200).json({
-      success: true,
-      poll,
-    });
+    res.status(200).json({ success: true, poll: updatedPoll });
   } catch (err) {
     next(err);
   }
