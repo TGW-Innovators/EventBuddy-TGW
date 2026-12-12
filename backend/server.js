@@ -96,6 +96,7 @@ app.use("/api/admin", require("./routes/admin"));
 app.use("/api/rounds", require("./routes/rounds"));
 app.use("/api/announcements", require("./routes/announcements"));
 app.use("/api/community", require("./routes/community"));
+app.use("/api/rbac", require("./routes/rbac"));
 
 const { livenessHandler, createReadinessHandler } = require("./utils/healthCheck");
 

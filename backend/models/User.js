@@ -34,6 +34,12 @@ const userSchema = new mongoose.Schema(
       enum: ["organizer", "participant", "judge", "admin"],
       default: "participant",
     },
+    tenantId: {
+      type: String,
+      trim: true,
+      default: null,
+      index: true,
+    },
     avatar: {
       type: String,
       default: "",
