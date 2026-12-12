@@ -60,16 +60,25 @@ const ForgotPassword = () => {
 
         {/* Error message alert box */}
         {errorMsg && (
-          <div className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
-            <ShieldAlert className="h-5 w-5 shrink-0" />
+          <div
+            id="forgot-error"
+            role="alert"
+            aria-live="assertive"
+            className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm"
+          >
+            <ShieldAlert className="h-5 w-5 shrink-0" aria-hidden="true" />
             <span>{errorMsg}</span>
           </div>
         )}
 
         {/* Success message alert box */}
         {successMsg && (
-          <div className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm">
-            <CheckCircle className="h-5 w-5 shrink-0" />
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm"
+          >
+            <CheckCircle className="h-5 w-5 shrink-0" aria-hidden="true" />
             <span>{successMsg}</span>
           </div>
         )}
@@ -78,15 +87,18 @@ const ForgotPassword = () => {
           <form onSubmit={handleSubmit} className="space-y-5">
             {/* Email input field */}
             <div className="space-y-1">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <label htmlFor="forgot-email" className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                 Email Address
               </label>
               <input
+                id="forgot-email"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full rounded-xl bg-surface border border-white/10 px-4 py-3 text-text-primary placeholder-text-secondary focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                aria-invalid={Boolean(errorMsg)}
+                aria-describedby={errorMsg ? "forgot-error" : undefined}
+                className="w-full rounded-xl bg-surface border border-white/10 px-4 py-3 text-text-primary placeholder-text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                 disabled={isSubmitting}
                 required
               />

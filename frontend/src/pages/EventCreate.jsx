@@ -160,7 +160,12 @@ const EventCreate = () => {
 
         {/* Error panel */}
         {errorMsg && (
-          <div className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+          <div
+            id="event-create-error"
+            role="alert"
+            aria-live="assertive"
+            className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm"
+          >
             <span>{errorMsg}</span>
           </div>
         )}
@@ -173,28 +178,34 @@ const EventCreate = () => {
             <h3 className="text-lg font-bold text-primary pb-2 border-b border-white/5">1. Basic Info</h3>
             
             <div className="space-y-1">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Title</label>
+              <label htmlFor="event-title" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Title</label>
               <input
+                id="event-title"
                 type="text"
                 name="title"
                 value={formData.title}
                 onChange={handleChange}
                 placeholder="e.g. CodeSprint 2026 Hackathon"
-                className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                aria-invalid={Boolean(errorMsg)}
+                aria-describedby={errorMsg ? "event-create-error" : undefined}
+                className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                 disabled={isSubmitting}
                 required
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Description</label>
+              <label htmlFor="event-description" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Description</label>
               <textarea
+                id="event-description"
                 name="description"
                 value={formData.description}
                 onChange={handleChange}
                 placeholder="Detail event guidelines, tracks, scoring metrics..."
                 rows={4}
-                className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                aria-invalid={Boolean(errorMsg)}
+                aria-describedby={errorMsg ? "event-create-error" : undefined}
+                className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                 disabled={isSubmitting}
                 required
               />
@@ -224,13 +235,14 @@ const EventCreate = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Category</label>
+                <label htmlFor="event-category" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Category</label>
                 <div className="relative">
                   <select
+                    id="event-category"
                     name="category"
                     value={formData.category}
                     onChange={handleChange}
-                    className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200 appearance-none"
+                    className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200 appearance-none"
                     disabled={isSubmitting}
                   >
                     <option value="hackathon">Hackathon</option>
@@ -244,12 +256,13 @@ const EventCreate = () => {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Format</label>
+                <label htmlFor="event-type" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Format</label>
                 <select
+                  id="event-type"
                   name="eventType"
                   value={formData.eventType}
                   onChange={handleChange}
-                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                   disabled={isSubmitting}
                 >
                   <option value="physical">Physical (In-Person)</option>
@@ -261,32 +274,34 @@ const EventCreate = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Venue Address (Physical/Hybrid)</label>
+                <label htmlFor="event-location" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Venue Address (Physical/Hybrid)</label>
                 <div className="relative">
-                  <MapPin className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
+                  <MapPin className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" aria-hidden="true" />
                   <input
+                    id="event-location"
                     type="text"
                     name="location"
                     value={formData.location}
                     onChange={handleChange}
                     placeholder="e.g. Science Block Auditorium"
-                    className="w-full rounded-xl bg-slate-900/50 border border-white/10 pl-10 pr-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                    className="w-full rounded-xl bg-slate-900/50 border border-white/10 pl-10 pr-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                     disabled={isSubmitting}
                   />
                 </div>
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Virtual Event Link (Online/Hybrid)</label>
+                <label htmlFor="event-virtual-link" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Virtual Event Link (Online/Hybrid)</label>
                 <div className="relative">
-                  <LinkIcon className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
+                  <LinkIcon className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" aria-hidden="true" />
                   <input
+                    id="event-virtual-link"
                     type="url"
                     name="virtualLink"
                     value={formData.virtualLink}
                     onChange={handleChange}
                     placeholder="https://zoom.us/j/..."
-                    className="w-full rounded-xl bg-slate-900/50 border border-white/10 pl-10 pr-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                    className="w-full rounded-xl bg-slate-900/50 border border-white/10 pl-10 pr-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                     disabled={isSubmitting}
                   />
                 </div>
@@ -300,26 +315,28 @@ const EventCreate = () => {
             
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event Start Date/Time</label>
+                <label htmlFor="event-start" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event Start Date/Time</label>
                 <input
+                  id="event-start"
                   type="datetime-local"
                   name="eventStart"
                   value={formData.eventStart}
                   onChange={handleChange}
-                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                   disabled={isSubmitting}
                   required
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event End Date/Time</label>
+                <label htmlFor="event-end" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event End Date/Time</label>
                 <input
+                  id="event-end"
                   type="datetime-local"
                   name="eventEnd"
                   value={formData.eventEnd}
                   onChange={handleChange}
-                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                   disabled={isSubmitting}
                   required
                 />
@@ -328,25 +345,27 @@ const EventCreate = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Open Date</label>
+                <label htmlFor="reg-start" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Open Date</label>
                 <input
+                  id="reg-start"
                   type="datetime-local"
                   name="registrationStart"
                   value={formData.registrationStart}
                   onChange={handleChange}
-                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                   disabled={isSubmitting}
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Close Date</label>
+                <label htmlFor="reg-end" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Close Date</label>
                 <input
+                  id="reg-end"
                   type="datetime-local"
                   name="registrationEnd"
                   value={formData.registrationEnd}
                   onChange={handleChange}
-                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                   disabled={isSubmitting}
                 />
               </div>
@@ -354,29 +373,31 @@ const EventCreate = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Submission Deadline</label>
+                <label htmlFor="submission-deadline" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Submission Deadline</label>
                 <input
+                  id="submission-deadline"
                   type="datetime-local"
                   name="submissionDeadline"
                   value={formData.submissionDeadline}
                   onChange={handleChange}
-                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                  className="w-full rounded-xl bg-slate-900/50 border border-white/10 px-4 py-2.5 text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                   disabled={isSubmitting}
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Max Participant Slots</label>
+                <label htmlFor="max-participants" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Max Participant Slots</label>
                 <div className="relative">
-                  <Users className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
+                  <Users className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" aria-hidden="true" />
                   <input
+                    id="max-participants"
                     type="number"
                     name="maxParticipants"
                     value={formData.maxParticipants}
                     onChange={handleChange}
                     placeholder="e.g. 150"
                     min="1"
-                    className="w-full rounded-xl bg-slate-900/50 border border-white/10 pl-10 pr-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
+                    className="w-full rounded-xl bg-slate-900/50 border border-white/10 pl-10 pr-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200"
                     disabled={isSubmitting}
                   />
                 </div>

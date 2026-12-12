@@ -129,8 +129,13 @@ const Login = () => {
 
         {/* Error message alert box */}
         {errorMsg && (
-          <div className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
-            <ShieldAlert className="h-5 w-5 shrink-0" />
+          <div
+            id="login-error"
+            role="alert"
+            aria-live="assertive"
+            className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm"
+          >
+            <ShieldAlert className="h-5 w-5 shrink-0" aria-hidden="true" />
             <span>{errorMsg}</span>
           </div>
         )}
@@ -138,15 +143,18 @@ const Login = () => {
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Email input field */}
           <div className="space-y-1">
-            <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+            <label htmlFor="login-email" className="text-xs font-semibold uppercase tracking-wider text-slate-300">
               Email Address
             </label>
             <input
+              id="login-email"
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              className="w-full rounded-xl bg-surface border border-white/10 px-4 py-2.5 text-text-primary placeholder-text-secondary focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200 text-sm"
+              aria-invalid={Boolean(errorMsg)}
+              aria-describedby={errorMsg ? "login-error" : undefined}
+              className="w-full rounded-xl bg-surface border border-white/10 px-4 py-2.5 text-text-primary placeholder-text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200 text-sm"
               disabled={isSubmitting}
               required
             />
@@ -155,33 +163,38 @@ const Login = () => {
           {/* Password input field */}
           <div className="space-y-1 relative">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <label htmlFor="login-password" className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                 Password
               </label>
               <Link
                 to="/forgot-password"
-                className="text-xs font-semibold text-primary hover:text-primary/80 hover:underline transition-colors"
+                className="text-xs font-semibold text-primary hover:text-primary/80 hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
               >
                 Forgot Password?
               </Link>
             </div>
             <div className="relative">
               <input
+                id="login-password"
                 type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full rounded-xl bg-surface border border-white/10 pl-4 pr-10 py-2.5 text-text-primary placeholder-text-secondary focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200 text-sm"
+                aria-invalid={Boolean(errorMsg)}
+                aria-describedby={errorMsg ? "login-error" : undefined}
+                className="w-full rounded-xl bg-surface border border-white/10 pl-4 pr-10 py-2.5 text-text-primary placeholder-text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all duration-200 text-sm"
                 disabled={isSubmitting}
                 required
               />
               <button
                 type="button"
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-white"
+                className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-r-xl"
                 disabled={isSubmitting}
               >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
               </button>
             </div>
           </div>
