@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useContext } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useContext } from "react";
 import {
   Hash, MessageSquare, Send, Smile, PlusCircle, BarChart2,
   Users, Pin, ChevronRight, CheckCircle2, Clock, Sparkles,
@@ -8,6 +8,15 @@ import api from "../../services/api";
 import { AuthContext } from "../../context/AuthContext";
 import { getSocket } from "../../services/socket";
 import { toast } from "react-hot-toast";
+import {
+  DEFAULT_CHAT_PAGE_SIZE,
+  mergeInitialMessages,
+  mergeLiveMessage,
+  applySubmittedMessage,
+  prependOlderMessages,
+  mergeMessageReaction,
+  isNearBottom,
+} from "../../utils/communityMessages";
 
 const EMOJI_REACTIONS = ["👍", "🔥", "🚀", "❤️", "🎉", "💡"];
 
@@ -19,6 +28,10 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   const [polls, setPolls] = useState([]);
   const [inputText, setInputText] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [nextCursor, setNextCursor] = useState(null);
   const [authError, setAuthError] = useState(null);
   const [isSending, setIsSending] = useState(false);
   const [typingUsers, setTypingUsers] = useState(new Set());
@@ -30,8 +43,12 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   const [isSubmittingPoll, setIsSubmittingPoll] = useState(false);
 
   const socketRef = useRef(null);
+  const messagesContainerRef = useRef(null);
   const messagesEndRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+  const activeChannelRequestRef = useRef(0);
+  const pendingScrollRestoreRef = useRef(null);
+  const shouldScrollToBottomRef = useRef(false);
 
   // Fetch or Auto-create community
   useEffect(() => {
@@ -67,10 +84,20 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   useEffect(() => {
     if (!community?._id || !activeChannel) return;
 
+    const requestId = ++activeChannelRequestRef.current;
+    pendingScrollRestoreRef.current = null;
+    shouldScrollToBottomRef.current = false;
+    setMessages([]);
+    setPolls([]);
+    setHasMoreMessages(false);
+    setNextCursor(null);
+    setIsLoadingOlder(false);
+    setIsLoadingMessages(true);
+    setTypingUsers(new Set());
+
     const socket = getSocket();
     socketRef.current = socket;
 
-    const roomName = `channel_${community._id}_${activeChannel}`;
     const joinChannelRoom = () => {
       socket.emit("join_channel", {
         communityId: community._id,
@@ -79,8 +106,8 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     };
     joinChannelRoom();
 
-    // Fetch messages & polls for this channel
-    fetchChannelData(community._id, activeChannel);
+    // Fetch latest messages & polls for this channel
+    fetchChannelData(community._id, activeChannel, requestId);
 
     // Socket Event Handlers
     const handleSocketError = (err) => {
@@ -91,6 +118,8 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       if (!data?.eventId || String(data.eventId) === String(eventId)) {
         setMessages([]);
         setPolls([]);
+        setHasMoreMessages(false);
+        setNextCursor(null);
         setAuthError(
           "Your access to this event community was updated or revoked."
         );
@@ -98,15 +127,23 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     };
 
     const handleNewMessage = (msg) => {
-      if (msg.channel === activeChannel) {
-        setMessages((prev) => [...prev, msg]);
-        scrollToBottom();
+      if (
+        msg?.channel === activeChannel &&
+        (!msg.community || String(msg.community) === String(community._id))
+      ) {
+        if (
+          isNearBottom(messagesContainerRef.current) ||
+          msg.sender?._id === user?.id
+        ) {
+          shouldScrollToBottomRef.current = true;
+        }
+        setMessages((prev) => mergeLiveMessage(prev, msg));
       }
     };
 
     const handleReaction = (data) => {
       setMessages((prev) =>
-        prev.map((m) => (m._id === data.messageId ? { ...m, reactions: data.reactions } : m))
+        mergeMessageReaction(prev, data.messageId, data.reactions)
       );
     };
 
@@ -148,6 +185,11 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socket.on("user_stop_typing", handleUserStopTyping);
 
     return () => {
+      activeChannelRequestRef.current += 1;
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+        typingTimeoutRef.current = null;
+      }
       socket.emit("leave_channel", {
         communityId: community._id,
         channelId: activeChannel,
@@ -164,63 +206,157 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     };
   }, [community?._id, activeChannel, eventId, user?.id]);
 
-  const fetchChannelData = async (commId, channelId) => {
+  useLayoutEffect(() => {
+    const container = messagesContainerRef.current;
+    if (pendingScrollRestoreRef.current && container) {
+      const { scrollHeight, scrollTop } = pendingScrollRestoreRef.current;
+      pendingScrollRestoreRef.current = null;
+      container.scrollTop = container.scrollHeight - scrollHeight + scrollTop;
+      return;
+    }
+
+    if (shouldScrollToBottomRef.current) {
+      shouldScrollToBottomRef.current = false;
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages]);
+
+  const fetchChannelData = async (commId, channelId, requestId) => {
     try {
       const [msgRes, pollRes] = await Promise.allSettled([
-        api.get(`/community/${commId}/channel/${channelId}/messages`),
+        api.get(`/community/${commId}/channel/${channelId}/messages`, {
+          params: { limit: DEFAULT_CHAT_PAGE_SIZE },
+        }),
         api.get(`/community/${commId}/channel/${channelId}/polls`),
       ]);
 
-      if (msgRes.status === "fulfilled" && msgRes.value.data.success) {
-        setMessages(msgRes.value.data.messages || []);
-        scrollToBottom();
+      if (activeChannelRequestRef.current !== requestId) {
+        return;
       }
-      if (pollRes.status === "fulfilled" && pollRes.value.data.success) {
+
+      if (msgRes.status === "fulfilled" && msgRes.value.data?.success) {
+        const fetchedMessages = msgRes.value.data.messages || [];
+        const pagination = msgRes.value.data.pagination || {};
+        shouldScrollToBottomRef.current = true;
+        setMessages((prev) => mergeInitialMessages(prev, fetchedMessages));
+        setHasMoreMessages(Boolean(pagination.hasMore && pagination.nextCursor));
+        setNextCursor(pagination.nextCursor || null);
+      }
+      if (pollRes.status === "fulfilled" && pollRes.value.data?.success) {
         setPolls(pollRes.value.data.polls || []);
       }
     } catch (err) {
       console.error("Failed to load channel messages/polls:", err);
+    } finally {
+      if (activeChannelRequestRef.current === requestId) {
+        setIsLoadingMessages(false);
+      }
     }
   };
 
-  const scrollToBottom = () => {
-    setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }, 100);
+  const handleLoadOlderMessages = async () => {
+    if (
+      !community?._id ||
+      !activeChannel ||
+      !hasMoreMessages ||
+      !nextCursor ||
+      isLoadingOlder
+    ) {
+      return;
+    }
+
+    const requestId = activeChannelRequestRef.current;
+    const channelSnapshot = activeChannel;
+    setIsLoadingOlder(true);
+
+    try {
+      const res = await api.get(
+        `/community/${community._id}/channel/${channelSnapshot}/messages`,
+        {
+          params: {
+            before: nextCursor,
+            limit: DEFAULT_CHAT_PAGE_SIZE,
+          },
+        }
+      );
+
+      if (activeChannelRequestRef.current !== requestId) {
+        return;
+      }
+
+      if (res.data?.success) {
+        const olderMessages = res.data.messages || [];
+        const pagination = res.data.pagination || {};
+        const container = messagesContainerRef.current;
+        if (container) {
+          pendingScrollRestoreRef.current = {
+            scrollHeight: container.scrollHeight,
+            scrollTop: container.scrollTop,
+          };
+        }
+        setMessages((prev) => prependOlderMessages(prev, olderMessages));
+        setHasMoreMessages(Boolean(pagination.hasMore && pagination.nextCursor));
+        setNextCursor(pagination.nextCursor || null);
+      }
+    } catch (err) {
+      console.error("Failed to load older messages:", err);
+    } finally {
+      if (activeChannelRequestRef.current === requestId) {
+        setIsLoadingOlder(false);
+      }
+    }
   };
 
   const handleSendMessage = async (e) => {
     e?.preventDefault();
     if (!inputText.trim() || isSending || !community?._id) return;
 
+    const requestId = activeChannelRequestRef.current;
+    const targetCommunityId = community._id;
+    const targetChannelId = activeChannel;
+
     setIsSending(true);
     const text = inputText;
     setInputText("");
 
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+    }
+
     // Emit stop typing
     if (socketRef.current) {
       socketRef.current.emit("stop_typing", {
-        channelId: `${community._id}_${activeChannel}`,
+        channelId: `${targetCommunityId}_${targetChannelId}`,
         user: { _id: user?.id, name: user?.name },
       });
     }
 
     try {
-      const res = await api.post(`/community/${community._id}/channel/${activeChannel}/messages`, {
-        content: text,
-      });
+      const res = await api.post(
+        `/community/${targetCommunityId}/channel/${targetChannelId}/messages`,
+        {
+          content: text,
+        }
+      );
 
-      if (res.data?.success) {
-        // Optimistically append if not duplicated
-        setMessages((prev) => {
-          if (prev.some((m) => m._id === res.data.message._id)) return prev;
-          return [...prev, res.data.message];
-        });
-        scrollToBottom();
+      if (res.data?.success && activeChannelRequestRef.current === requestId) {
+        shouldScrollToBottomRef.current = true;
+        setMessages((prev) =>
+          applySubmittedMessage(prev, {
+            submittedMessage: res.data.message,
+            requestId,
+            currentRequestId: activeChannelRequestRef.current,
+            targetCommunityId,
+            targetChannelId,
+          })
+        );
       }
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to send message.");
-      setInputText(text); // restore
+      if (activeChannelRequestRef.current === requestId) {
+        setInputText(text); // restore only if still on the same channel
+      }
     } finally {
       setIsSending(false);
     }
@@ -238,7 +374,8 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
 
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
       typingTimeoutRef.current = setTimeout(() => {
-        socketRef.current.emit("stop_typing", {
+        typingTimeoutRef.current = null;
+        socketRef.current?.emit("stop_typing", {
           channelId: `${community._id}_${activeChannel}`,
           user: { _id: user?.id, name: user?.name },
         });
@@ -251,7 +388,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       const res = await api.post(`/community/messages/${messageId}/react`, { emoji });
       if (res.data?.success) {
         setMessages((prev) =>
-          prev.map((m) => (m._id === messageId ? { ...m, reactions: res.data.reactions } : m))
+          mergeMessageReaction(prev, messageId, res.data.reactions)
         );
       }
     } catch (err) {
@@ -416,7 +553,10 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         </div>
 
         {/* Messages & Polls Stream Area */}
-        <div className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4">
+        <div
+          ref={messagesContainerRef}
+          className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4"
+        >
           
           {/* Active Polls in this Channel */}
           {polls.length > 0 && (
@@ -479,15 +619,32 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
             </div>
           )}
 
-          {/* Empty State */}
-          {messages.length === 0 && polls.length === 0 ? (
+          {/* Empty / Loading / Messages State */}
+          {isLoadingMessages && messages.length === 0 ? (
+            <div className="flex items-center justify-center py-20">
+              <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+            </div>
+          ) : messages.length === 0 && polls.length === 0 ? (
             <div className="text-center py-20">
               <MessageSquare className="h-10 w-10 text-slate-600 mx-auto mb-2 opacity-60" />
               <p className="text-xs font-bold text-slate-400">No messages in #{activeChannel} yet.</p>
               <p className="text-[11px] text-slate-500 mt-0.5">Start the conversation or create a poll!</p>
             </div>
           ) : (
-            messages.map((msg) => {
+            <>
+              {hasMoreMessages && (
+                <div className="flex justify-center pb-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadOlderMessages}
+                    disabled={isLoadingOlder}
+                    className="px-3.5 py-1.5 rounded-full text-[11px] font-bold bg-slate-950/80 border border-white/10 text-slate-300 hover:text-white hover:border-primary/40 disabled:opacity-50 transition-all"
+                  >
+                    {isLoadingOlder ? "Loading older messages..." : "Load older messages"}
+                  </button>
+                </div>
+              )}
+              {messages.map((msg) => {
               const isSelf = msg.sender?._id === user?.id;
 
               return (
@@ -561,7 +718,8 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                   </div>
                 </div>
               );
-            })
+            })}
+            </>
           )}
 
           <div ref={messagesEndRef} />

@@ -6,6 +6,94 @@ const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyEventAccess } = require("../socket");
 
+const MAX_AUTO_ORDER_ATTEMPTS = 5;
+
+function isOmittedOrder(rawOrder) {
+  return (
+    rawOrder === undefined ||
+    rawOrder === null ||
+    (typeof rawOrder === "string" && rawOrder.trim() === "")
+  );
+}
+
+function parseExplicitOrder(rawOrder) {
+  if (typeof rawOrder === "number") {
+    return Number.isFinite(rawOrder)
+      ? { valid: true, value: rawOrder }
+      : { valid: false };
+  }
+
+  if (typeof rawOrder === "string") {
+    const trimmed = rawOrder.trim();
+    if (trimmed === "") {
+      return { valid: false };
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed)
+      ? { valid: true, value: parsed }
+      : { valid: false };
+  }
+
+  return { valid: false };
+}
+
+function isRoundOrderDuplicateError(err) {
+  const dupErr =
+    err?.code === 11000
+      ? err
+      : err?.cause?.code === 11000
+        ? err.cause
+        : null;
+
+  if (!dupErr) {
+    return false;
+  }
+
+  if (dupErr.keyPattern && typeof dupErr.keyPattern === "object") {
+    const keys = Object.keys(dupErr.keyPattern);
+    if (keys.length > 0) {
+      return (
+        keys.length === 2 &&
+        Object.prototype.hasOwnProperty.call(dupErr.keyPattern, "event") &&
+        Object.prototype.hasOwnProperty.call(dupErr.keyPattern, "order")
+      );
+    }
+  }
+
+  if (dupErr.keyValue && typeof dupErr.keyValue === "object") {
+    const keys = Object.keys(dupErr.keyValue);
+    if (keys.length > 0) {
+      return (
+        keys.length === 2 &&
+        Object.prototype.hasOwnProperty.call(dupErr.keyValue, "event") &&
+        Object.prototype.hasOwnProperty.call(dupErr.keyValue, "order")
+      );
+    }
+  }
+
+  if (typeof dupErr.index === "string" && dupErr.index.trim() !== "") {
+    return dupErr.index === "event_1_order_1";
+  }
+
+  if (typeof dupErr.message === "string") {
+    return /\bevent_1_order_1\b/.test(dupErr.message);
+  }
+
+  return false;
+}
+
+async function getNextAutomaticOrder(eventId) {
+  const latestRound = await Round.findOne({ event: eventId })
+    .sort({ order: -1 })
+    .select("order")
+    .lean();
+
+  return typeof latestRound?.order === "number" &&
+    Number.isFinite(latestRound.order)
+    ? latestRound.order + 1
+    : 1;
+}
+
 const ROUND_DATE_FIELDS = ["startDate", "endDate", "submissionDeadline"];
 
 /**
@@ -16,6 +104,7 @@ function parseStrictDate(raw) {
   if (raw instanceof Date) {
     return Number.isNaN(raw.getTime()) ? null : new Date(raw.getTime());
   }
+
   if (typeof raw !== "string") return null;
 
   const trimmed = raw.trim();
@@ -25,12 +114,15 @@ function parseStrictDate(raw) {
     /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.exec(
       trimmed
     );
+
   if (!isoMatch) return null;
 
   const year = Number(isoMatch[1]);
   const month = Number(isoMatch[2]);
   const day = Number(isoMatch[3]);
+
   const check = new Date(Date.UTC(year, month - 1, day));
+
   if (
     check.getUTCFullYear() !== year ||
     check.getUTCMonth() !== month - 1 ||
@@ -43,6 +135,7 @@ function parseStrictDate(raw) {
     const hour = Number(isoMatch[4]);
     const minute = Number(isoMatch[5]);
     const second = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
+
     if (hour > 23 || minute > 59 || second > 59) return null;
   }
 
@@ -55,18 +148,23 @@ function parseAndValidateRoundDates(input, existing = null) {
 
   for (const field of ROUND_DATE_FIELDS) {
     const raw = input[field];
+
     if (raw === undefined) {
       parsed[field] = existing ? existing[field] ?? null : null;
       continue;
     }
+
     if (raw === null || raw === "") {
       parsed[field] = null;
       continue;
     }
+
     const date = parseStrictDate(raw);
+
     if (!date) {
       return { error: `Invalid ${field}: must be a valid date.` };
     }
+
     parsed[field] = date;
   }
 
@@ -142,6 +240,7 @@ router.post(
 
       const { name, description, roundType, order, startDate, endDate, submissionDeadline, maxParticipants, isPublic } = req.body;
 
+
       const dateCheck = parseAndValidateRoundDates({
         startDate,
         endDate,
@@ -151,24 +250,63 @@ router.post(
         return next(new AppError(dateCheck.error, 400));
       }
 
-      // Auto-assign order if not provided
-      const existingRoundCount = await Round.countDocuments({ event: req.params.eventId });
-      const roundOrder = order || existingRoundCount + 1;
+      const hasExplicitOrder = !isOmittedOrder(order);
+      let explicitOrderValue;
 
-      const round = await Round.create({
+      if (hasExplicitOrder) {
+        const parsedOrder = parseExplicitOrder(order);
+        if (!parsedOrder.valid) {
+          return next(
+            new AppError("Round order must be a valid finite number.", 400)
+          );
+        }
+        explicitOrderValue = parsedOrder.value;
+      }
+
+      const roundData = {
         event: req.params.eventId,
         name,
         description,
         roundType: roundType || "online",
-        order: roundOrder,
         startDate: dateCheck.dates.startDate,
         endDate: dateCheck.dates.endDate,
         submissionDeadline: dateCheck.dates.submissionDeadline,
         maxParticipants,
         isPublic: isPublic !== undefined ? isPublic : true,
-      });
+      };
 
-      res.status(201).json({ success: true, round });
+      for (let attempt = 0; attempt < MAX_AUTO_ORDER_ATTEMPTS; attempt++) {
+        roundData.order = hasExplicitOrder
+          ? explicitOrderValue
+          : await getNextAutomaticOrder(req.params.eventId);
+
+        try {
+          const round = await Round.create(roundData);
+          return res.status(201).json({ success: true, round });
+        } catch (err) {
+          if (!isRoundOrderDuplicateError(err)) {
+            throw err;
+          }
+
+          if (hasExplicitOrder) {
+            return next(
+              new AppError(
+                `A round with order ${explicitOrderValue} already exists for this event.`,
+                409
+              )
+            );
+          }
+
+          if (attempt === MAX_AUTO_ORDER_ATTEMPTS - 1) {
+            return next(
+              new AppError(
+                "Could not assign a unique round order due to concurrent round creation. Please try again.",
+                409
+              )
+            );
+          }
+        }
+      }
     } catch (err) {
       if (err.name === "ValidationError") {
         return next(new AppError(err.message, 400));
@@ -193,22 +331,60 @@ router.put(
         return next(new AppError("Not authorized to update this round.", 403));
       }
 
+
+
       const dateCheck = parseAndValidateRoundDates(req.body, round);
       if (dateCheck.error) {
         return next(new AppError(dateCheck.error, 400));
       }
 
-      const allowed = ["name", "description", "roundType", "order", "status", "maxParticipants", "isPublic"];
-      allowed.forEach((field) => {
-        if (req.body[field] !== undefined) round[field] = req.body[field];
-      });
+      const allowed = [
+        "name",
+        "description",
+        "roundType",
+        "order",
+        "status",
+        "maxParticipants",
+        "isPublic",
+      ];
+
+      for (const field of allowed) {
+        if (req.body[field] === undefined) continue;
+
+        if (field === "order") {
+          const parsedOrder = parseExplicitOrder(req.body.order);
+          if (!parsedOrder.valid) {
+            return next(
+              new AppError("Round order must be a valid finite number.", 400)
+            );
+          }
+          round.order = parsedOrder.value;
+          continue;
+        }
+
+        round[field] = req.body[field];
+      }
+
       ROUND_DATE_FIELDS.forEach((field) => {
         if (req.body[field] !== undefined) {
           round[field] = dateCheck.dates[field];
         }
       });
 
-      await round.save();
+
+      try {
+        await round.save();
+      } catch (err) {
+        if (isRoundOrderDuplicateError(err)) {
+          return next(
+            new AppError(
+              `A round with order ${round.order} already exists for this event.`,
+              409
+            )
+          );
+        }
+        throw err;
+      }
 
       res.status(200).json({ success: true, round });
     } catch (err) {

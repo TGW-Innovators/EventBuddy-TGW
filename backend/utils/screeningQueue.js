@@ -19,6 +19,7 @@ const positiveInteger = (value, fallback) => {
 class ScreeningQueue {
   constructor(options = {}) {
     this.isProcessing = false;
+    this.extractText = options.extractText || extractText;
     this.autoDrain = options.autoDrain ?? true;
     this.leaseDurationMs = positiveInteger(
       options.leaseDurationMs ?? process.env.AI_SCREENING_LEASE_MS,
@@ -301,7 +302,25 @@ class ScreeningQueue {
       console.log(
         `[Screening Queue] Extracting text from: ${submission.fileName}`
       );
-      const text = await extractText(fileBuffer, submission.fileName);
+      const extraction = await this.extractText(
+        fileBuffer,
+        submission.fileName
+      );
+
+      if (!extraction || extraction.success !== true) {
+        throw new Error(
+          extraction?.error || "Document text extraction failed."
+        );
+      }
+
+      const text =
+        typeof extraction.text === "string" ? extraction.text : "";
+
+      if (!text.trim()) {
+        throw new Error(
+          "Document contains no meaningful extractable text."
+        );
+      }
 
       let trackName = "General";
       if (submission.track) {

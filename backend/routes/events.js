@@ -593,35 +593,8 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
       return next(new AppError("You do not have permission to delete this event.", 403));
     }
 
-    // Require cascade models locally to avoid circular dependency / cluttering top imports
-    const Registration = require("../models/Registration");
-    const Submission = require("../models/Submission");
-    const Form = require("../models/Form");
-    const FormResponse = require("../models/FormResponse");
-    const ScheduledEmail = require("../models/ScheduledEmail");
-
-    // Remove associated tracks
-    await Track.deleteMany({ event: req.params.id });
-
-    // Remove registrations
-    await Registration.deleteMany({ event: req.params.id });
-
-    // Remove submissions
-    await Submission.deleteMany({ event: req.params.id });
-
-    // Find and remove associated forms & form responses
-    const forms = await Form.find({ event: req.params.id });
-    const formIds = forms.map(form => form._id);
-    if (formIds.length > 0) {
-      await FormResponse.deleteMany({ form: { $in: formIds } });
-    }
-    await Form.deleteMany({ event: req.params.id });
-
-    // Remove scheduled emails
-    await ScheduledEmail.deleteMany({ event: req.params.id });
-
-    // Remove event
-    await Event.findByIdAndDelete(req.params.id);
+    const { deleteEvent } = require("../utils/eventDeletionService");
+    await deleteEvent(req.params.id);
 
     // Revoke any connected sockets still subscribed to the deleted event or its community
     try {
@@ -635,13 +608,14 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
 
     res.status(200).json({
       success: true,
-      message: "Event and all associated tracks, registrations, submissions, forms, responses, and scheduled emails deleted successfully."
+      message: "Event and all associated records deleted. Uploaded asset cleanup is queued for retry if the storage provider is temporarily unavailable.",
     });
   } catch (err) {
     next(err);
   }
 });
 
+//
 // @route   PUT /api/events/:id/status
 // @desc    Quick update status (Organizer only, owner check)
 router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, res, next) => {

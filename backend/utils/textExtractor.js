@@ -1,78 +1,115 @@
 const fs = require("fs");
 const path = require("path");
 
-// Lazy load parsers to avoid startup crashes if they are still installing
-let pdfParse = null;
-let officeParser = null;
-
-try {
-  pdfParse = require("pdf-parse");
-} catch (e) {}
-
-try {
-  officeParser = require("officeparser");
-} catch (e) {}
-
 /**
- * Extracts raw text from an uploaded file buffer.
- * Supports PDF and PPTX formats.
- * @param {Buffer} buffer - File buffer
- * @param {String} originalName - Original filename with extension
- * @returns {Promise<String>} Extracted text content
+ * Extracts text from an uploaded PDF or PPTX document.
+ * @returns {Promise<{success: boolean, text: string, error: string|null}>}
  */
 async function extractText(buffer, originalName) {
-  const ext = path.extname(originalName).toLowerCase();
-  
+  const ext = path.extname(originalName || "").toLowerCase();
+
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return {
+      success: false,
+      text: "",
+      error: "Uploaded document is empty or invalid.",
+    };
+  }
+
   if (ext === ".pdf") {
-    if (!pdfParse) {
-      pdfParse = require("pdf-parse");
-    }
+    let parser = null;
+
     try {
-      const data = await pdfParse(buffer);
-      return data.text || "";
+      const { PDFParse } = require("pdf-parse");
+
+      parser = new PDFParse({ data: buffer });
+      const result = await parser.getText();
+      const text = typeof result?.text === "string" ? result.text : "";
+
+      if (!text.trim()) {
+        return {
+          success: false,
+          text: "",
+          error: "PDF contains no extractable text.",
+        };
+      }
+
+      return { success: true, text, error: null };
     } catch (err) {
       console.error("Error parsing PDF text contents:", err);
-      return `[PDF Text Extraction Failed: ${err.message}]`;
-    }
-  } 
-  
-  if (ext === ".pptx") {
-    if (!officeParser) {
-      officeParser = require("officeparser");
-    }
-    // Create temp directory in backend/temp if it doesn't exist
-    const tempDir = path.join(__dirname, "..", "temp");
-    if (!fs.existsSync(tempDir)) {
-      fs.mkdirSync(tempDir, { recursive: true });
-    }
 
-    const tempFilePath = path.join(tempDir, `temp-${Date.now()}-${Math.round(Math.random() * 1e9)}.pptx`);
-    
-    try {
-      // Write buffer to temporary file
-      await fs.promises.writeFile(tempFilePath, buffer);
-      
-      // Parse file contents
-      const text = await officeParser.parseOffice(tempFilePath);
-      
-      // Cleanup file
-      await fs.promises.unlink(tempFilePath);
-      return text || "";
-    } catch (err) {
-      console.error("Error parsing PPTX text contents:", err);
-      // Clean up file if it exists
-      if (fs.existsSync(tempFilePath)) {
-        try {
-          await fs.promises.unlink(tempFilePath);
-        } catch (unlinkErr) {}
+      return {
+        success: false,
+        text: "",
+        error: `PDF text extraction failed: ${err.message}`,
+      };
+    } finally {
+      if (parser) {
+        await parser.destroy().catch((err) => {
+          console.error("Could not clean up PDF parser:", err);
+        });
       }
-      return `[PPTX Text Extraction Failed: ${err.message}]`;
     }
   }
 
-  return `[Unsupported file format for text extraction: ${ext}]`;
+  if (ext === ".pptx") {
+    let tempFilePath = null;
+
+    try {
+      const officeParser = require("officeparser");
+      const tempDir = path.join(__dirname, "..", "temp");
+
+      await fs.promises.mkdir(tempDir, { recursive: true });
+
+      tempFilePath = path.join(
+        tempDir,
+        `temp-${Date.now()}-${Math.round(Math.random() * 1e9)}.pptx`
+      );
+
+      await fs.promises.writeFile(tempFilePath, buffer);
+
+      const extracted = await officeParser.parseOffice(tempFilePath);
+      const text =
+        typeof extracted === "string"
+          ? extracted
+          : typeof extracted?.toText === "function"
+            ? extracted.toText()
+            : "";
+
+      if (!text.trim()) {
+        return {
+          success: false,
+          text: "",
+          error: "PPTX contains no extractable text.",
+        };
+      }
+
+      return { success: true, text, error: null };
+    } catch (err) {
+      console.error("Error parsing PPTX text contents:", err);
+      return {
+        success: false,
+        text: "",
+        error: `PPTX text extraction failed: ${err.message}`,
+      };
+    } finally {
+      if (tempFilePath) {
+        try {
+          await fs.promises.unlink(tempFilePath);
+        } catch (err) {
+          if (err.code !== "ENOENT") {
+            console.error("Could not clean up temporary PPTX file:", err);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    success: false,
+    text: "",
+    error: `Unsupported file format for text extraction: ${ext || "unknown"}`,
+  };
 }
 
-module.exports = {
-  extractText
-};
+module.exports = { extractText };
