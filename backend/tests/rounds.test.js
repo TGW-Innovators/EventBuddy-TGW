@@ -1,4 +1,6 @@
-const { test, describe, before, after } = require("node:test");
+process.env.NODE_ENV = "test";
+
+const { test, describe, before, after, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const express = require("express");
@@ -202,7 +204,7 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
       }
       return { acknowledged: true };
     };
-    screeningQueue.enqueue = async () => {};
+    screeningQueue.enqueue = async () => { };
 
     const app = express();
     app.use(express.json());
@@ -230,6 +232,7 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
     Submission.updateMany = orig.SubmissionUpdateMany;
     screeningQueue.enqueue = orig.Enqueue;
     if (server) {
+      server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -554,7 +557,7 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
         participant: "u-reg",
         status: "shortlisted",
         shortlistStatus: "shortlisted",
-        save: async () => {},
+        save: async () => { },
       },
     ];
 
@@ -576,12 +579,496 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
   });
 });
 
+function makeEventOrderDuplicateError(eventId, order) {
+  const err = new Error(
+    `E11000 duplicate key error collection: EventBuddy.rounds index: event_1_order_1 dup key: { event: "${eventId}", order: ${order} }`
+  );
+  err.code = 11000;
+  err.keyPattern = { event: 1, order: 1 };
+  err.keyValue = { event: eventId, order };
+  return err;
+}
+
+describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () => {
+  // Note: These tests run against an in-memory Round store that enforces the
+  // { event: 1, order: 1 } unique constraint and simulates concurrent requests
+  // (no live MongoDB server is required).
+  let server;
+  let baseUrl;
+  let roundsStore = [];
+  let nextRoundId = 1;
+  let findOneHook = null;
+  let createHook = null;
+
+  const mockUsers = {
+    "u-admin": { _id: "u-admin", role: "admin", email: "admin@eb.test", isVerified: true },
+    "u-org": { _id: "u-org", role: "organizer", email: "org@eb.test", isVerified: true },
+    "u-other-org": { _id: "u-other-org", role: "organizer", email: "other@eb.test", isVerified: true },
+  };
+
+  const mockEvents = {
+    "evt-order-1": {
+      _id: "evt-order-1",
+      title: "Order Test Event 1",
+      organizer: "u-org",
+      visibility: "public",
+      status: "published",
+      judges: [],
+    },
+    "evt-order-2": {
+      _id: "evt-order-2",
+      title: "Order Test Event 2",
+      organizer: "u-org",
+      visibility: "public",
+      status: "published",
+      judges: [],
+    },
+  };
+
+  const orig = {
+    UserFindById: User.findById,
+    EventFindById: Event.findById,
+    RoundFind: Round.find,
+    RoundFindOne: Round.findOne,
+    RoundFindById: Round.findById,
+    RoundCreate: Round.create,
+  };
+
+  const signToken = (id) =>
+    jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: "1h" });
+
+  function makeSortableQuery(getRows, single = false) {
+    let sortSpec = null;
+    let selectFields = null;
+
+    const execute = async () => {
+      let rows = getRows().map((r) => ({ ...r }));
+      if (sortSpec && typeof sortSpec.order === "number") {
+        const dir = sortSpec.order;
+        rows.sort((a, b) => (a.order - b.order) * dir);
+      }
+      if (selectFields === "order") {
+        rows = rows.map((r) => ({ _id: r._id, order: r.order }));
+      }
+      return single ? (rows[0] || null) : rows;
+    };
+
+    const q = {
+      select: (fields) => {
+        selectFields = fields;
+        return q;
+      },
+      sort: (spec) => {
+        sortSpec = spec;
+        return q;
+      },
+      lean: () => q,
+      then: (resolve, reject) => execute().then(resolve, reject),
+      catch: (reject) => execute().catch(reject),
+    };
+    return q;
+  }
+
+  function makeRoundDocument(record) {
+    const eventId = record.event;
+    const doc = {
+      ...record,
+      populate: async (path) => {
+        if (path === "event") {
+          doc.event = mockEvents[eventId] || null;
+        }
+        return doc;
+      },
+      save: async () => {
+        const conflict = roundsStore.find(
+          (r) => r._id !== doc._id && r.event === eventId && r.order === doc.order
+        );
+        if (conflict) {
+          throw makeEventOrderDuplicateError(eventId, doc.order);
+        }
+        const idx = roundsStore.findIndex((r) => r._id === doc._id);
+        if (idx !== -1) {
+          roundsStore[idx] = {
+            ...roundsStore[idx],
+            name: doc.name,
+            description: doc.description,
+            roundType: doc.roundType,
+            order: doc.order,
+            startDate: doc.startDate,
+            endDate: doc.endDate,
+            status: doc.status,
+            submissionDeadline: doc.submissionDeadline,
+            maxParticipants: doc.maxParticipants,
+            isPublic: doc.isPublic,
+          };
+        }
+        return doc;
+      },
+      deleteOne: async () => {
+        roundsStore = roundsStore.filter((r) => r._id !== doc._id);
+        return { deletedCount: 1 };
+      },
+    };
+    return doc;
+  }
+
+  before(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars";
+
+    const safeGet = (obj, id) => {
+      const k = id?.toString();
+      return k && Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : null;
+    };
+
+    User.findById = (id) => makeQuery(safeGet(mockUsers, id));
+    Event.findById = (id) => makeQuery(safeGet(mockEvents, id));
+    Round.find = (filter = {}) =>
+      makeSortableQuery(() =>
+        roundsStore.filter((r) => !filter.event || r.event === filter.event.toString())
+      );
+    Round.findOne = (filter = {}) => {
+      const query = makeSortableQuery(
+        () => roundsStore.filter((r) => !filter.event || r.event === filter.event.toString()),
+        true
+      );
+      if (findOneHook) {
+        const origThen = query.then;
+        query.then = (resolve, reject) =>
+          Promise.resolve(findOneHook()).then(() => origThen(resolve, reject), reject);
+      }
+      return query;
+    };
+    Round.findById = (id) => {
+      const found = roundsStore.find((r) => r._id === id?.toString());
+      const doc = found ? makeRoundDocument(found) : null;
+      return {
+        populate: async (path) => (doc ? doc.populate(path) : null),
+        then: (resolve, reject) => Promise.resolve(doc).then(resolve, reject),
+      };
+    };
+    Round.create = async (data) => {
+      if (createHook) {
+        await createHook(data);
+      }
+      const conflict = roundsStore.find(
+        (r) => r.event === data.event.toString() && r.order === data.order
+      );
+      if (conflict) {
+        throw makeEventOrderDuplicateError(data.event.toString(), data.order);
+      }
+      const created = {
+        _id: `round-${nextRoundId++}`,
+        status: "upcoming",
+        ...data,
+        event: data.event.toString(),
+      };
+      roundsStore.push(created);
+      return { ...created };
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use("/api/rounds", require("../routes/rounds"));
+    app.use(errorHandler);
+
+    await new Promise((resolve) => {
+      server = http.createServer(app);
+      server.listen(0, "127.0.0.1", () => {
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  beforeEach(() => {
+    roundsStore = [];
+    nextRoundId = 1;
+    findOneHook = null;
+    createHook = null;
+  });
+
+  after(async () => {
+    User.findById = orig.UserFindById;
+    Event.findById = orig.EventFindById;
+    Round.find = orig.RoundFind;
+    Round.findOne = orig.RoundFindOne;
+    Round.findById = orig.RoundFindById;
+    Round.create = orig.RoundCreate;
+    if (server) {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  async function postRound(eventId, body, userId = "u-org") {
+    const res = await fetch(`${baseUrl}/api/rounds/event/${eventId}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${signToken(userId)}`,
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() };
+  }
+
+  async function putRound(roundId, body, userId = "u-org") {
+    const res = await fetch(`${baseUrl}/api/rounds/${roundId}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${signToken(userId)}`,
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() };
+  }
+
+  test("Round schema preserves unique compound index on { event: 1, order: 1 }", () => {
+    const indexes = Round.schema.indexes();
+    const hasCompoundUnique = indexes.some(
+      ([fields, options]) =>
+        fields.event === 1 && fields.order === 1 && options?.unique === true
+    );
+    assert.equal(hasCompoundUnique, true);
+  });
+
+  test("assigns order 1 for the first round in an empty event and increments consecutively", async () => {
+    const first = await postRound("evt-order-1", { name: "Qualifier" });
+    assert.equal(first.status, 201);
+    assert.equal(first.json.round.order, 1);
+
+    const second = await postRound("evt-order-1", { name: "Semifinal" });
+    assert.equal(second.status, 201);
+    assert.equal(second.json.round.order, 2);
+
+    const third = await postRound("evt-order-1", { name: "Finals" });
+    assert.equal(third.status, 201);
+    assert.equal(third.json.round.order, 3);
+
+    // Independent event still starts at order 1
+    const otherEvent = await postRound("evt-order-2", { name: "Event 2 Round 1" });
+    assert.equal(otherEvent.status, 201);
+    assert.equal(otherEvent.json.round.order, 1);
+  });
+
+  test("assigns max(order) + 1 after deleting a middle round", async () => {
+    const r1 = await postRound("evt-order-1", { name: "Round 1" });
+    const r2 = await postRound("evt-order-1", { name: "Round 2" });
+    const r3 = await postRound("evt-order-1", { name: "Round 3" });
+    assert.deepEqual(
+      [r1.json.round.order, r2.json.round.order, r3.json.round.order],
+      [1, 2, 3]
+    );
+
+    const delRes = await fetch(`${baseUrl}/api/rounds/${r2.json.round._id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${signToken("u-org")}` },
+    });
+    assert.equal(delRes.status, 200);
+
+    const r4 = await postRound("evt-order-1", { name: "Round 4" });
+    assert.equal(r4.status, 201);
+    assert.equal(r4.json.round.order, 4);
+  });
+
+  test("handles sparse existing orders [1, 3] by assigning 4", async () => {
+    roundsStore.push(
+      { _id: "seed-1", event: "evt-order-1", name: "Seed 1", order: 1 },
+      { _id: "seed-3", event: "evt-order-1", name: "Seed 3", order: 3 }
+    );
+
+    const created = await postRound("evt-order-1", { name: "Next Round" });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.round.order, 4);
+  });
+
+  test("preserves explicitly supplied order values including 0 and treats blank/null as omitted", async () => {
+    const zeroRound = await postRound("evt-order-1", { name: "Onboarding", order: 0 });
+    assert.equal(zeroRound.status, 201);
+    assert.equal(zeroRound.json.round.order, 0);
+
+    // With only order 0 present, auto-order assigns 1
+    const autoAfterZero = await postRound("evt-order-1", { name: "Round 1", order: "" });
+    assert.equal(autoAfterZero.status, 201);
+    assert.equal(autoAfterZero.json.round.order, 1);
+
+    const explicitString = await postRound("evt-order-1", { name: "Wildcard", order: "5" });
+    assert.equal(explicitString.status, 201);
+    assert.equal(explicitString.json.round.order, 5);
+
+    const autoAfterExplicit = await postRound("evt-order-1", { name: "Finals", order: null });
+    assert.equal(autoAfterExplicit.status, 201);
+    assert.equal(autoAfterExplicit.json.round.order, 6);
+  });
+
+  test("rejects invalid explicit order values with 400 Bad Request", async () => {
+    for (const badOrder of ["abc", true, false, {}, []]) {
+      const res = await postRound("evt-order-1", { name: "Invalid", order: badOrder });
+      assert.equal(res.status, 400);
+      assert.equal(res.json.success, false);
+    }
+
+    const r1 = await postRound("evt-order-1", { name: "Valid Round" });
+    for (const badPutOrder of ["", null, "abc", true]) {
+      const res = await putRound(r1.json.round._id, { order: badPutOrder });
+      assert.equal(res.status, 400);
+      assert.equal(res.json.success, false);
+    }
+  });
+
+  test("returns 409 Conflict for duplicate explicit order values on POST and PUT", async () => {
+    const r1 = await postRound("evt-order-1", { name: "Round 1", order: 1 });
+    const r2 = await postRound("evt-order-1", { name: "Round 2", order: 2 });
+    assert.equal(r1.status, 201);
+    assert.equal(r2.status, 201);
+
+    let createAttempts = 0;
+    createHook = async () => {
+      createAttempts += 1;
+    };
+
+    const dupPost = await postRound("evt-order-1", { name: "Duplicate", order: 2 });
+    assert.equal(dupPost.status, 409);
+    assert.equal(dupPost.json.success, false);
+    assert.match(dupPost.json.message, /order 2 already exists/i);
+    assert.equal(createAttempts, 1);
+
+    // Duplicate order 0 also returns 409
+    await postRound("evt-order-1", { name: "Zero Round", order: 0 });
+    const dupZero = await postRound("evt-order-1", { name: "Dup Zero", order: 0 });
+    assert.equal(dupZero.status, 409);
+
+    // Updating a round to a conflicting order returns 409
+    const dupPut = await putRound(r2.json.round._id, { order: 1 });
+    assert.equal(dupPut.status, 409);
+    assert.equal(dupPut.json.success, false);
+    assert.match(dupPut.json.message, /order 1 already exists/i);
+
+    // Updating a round while keeping its own order succeeds
+    const selfPut = await putRound(r2.json.round._id, { name: "Round 2 Renamed", order: 2 });
+    assert.equal(selfPut.status, 200);
+    assert.equal(selfPut.json.round.name, "Round 2 Renamed");
+    assert.equal(selfPut.json.round.order, 2);
+  });
+
+  test("simulated concurrency: concurrent automatic round creations retry on 11000 and receive unique sequential orders", async () => {
+    // Synchronize the initial findOne reads of 4 concurrent requests so all 4
+    // observe an empty event (order 1) before any Round.create completes.
+    let initialReads = 0;
+    let releaseBarrier;
+    const barrier = new Promise((resolve) => {
+      releaseBarrier = resolve;
+    });
+
+    findOneHook = async () => {
+      initialReads += 1;
+      if (initialReads <= 4) {
+        if (initialReads === 4) {
+          releaseBarrier();
+        } else {
+          await barrier;
+        }
+      }
+    };
+
+    const results = await Promise.all([
+      postRound("evt-order-1", { name: "Concurrent A" }),
+      postRound("evt-order-1", { name: "Concurrent B" }),
+      postRound("evt-order-1", { name: "Concurrent C" }),
+      postRound("evt-order-1", { name: "Concurrent D" }),
+    ]);
+
+    for (const r of results) {
+      assert.equal(r.status, 201);
+    }
+
+    const assignedOrders = results.map((r) => r.json.round.order).sort((a, b) => a - b);
+    assert.deepEqual(assignedOrders, [1, 2, 3, 4]);
+  });
+
+  test("duplicate-key retry recalculates max order before retrying and succeeds", async () => {
+    const observedFindOneOrders = [];
+    let attempt = 0;
+
+    createHook = async (data) => {
+      attempt += 1;
+      observedFindOneOrders.push(data.order);
+      if (attempt === 1) {
+        // Another request won order 1 before our insert
+        roundsStore.push({ _id: "racer-1", event: "evt-order-1", name: "Racer 1", order: 1 });
+      } else if (attempt === 2) {
+        // Another request won order 2 before our second insert
+        roundsStore.push({ _id: "racer-2", event: "evt-order-1", name: "Racer 2", order: 2 });
+      }
+    };
+
+    const res = await postRound("evt-order-1", { name: "Retried Round" });
+    assert.equal(res.status, 201);
+    assert.equal(res.json.round.order, 3);
+    assert.deepEqual(observedFindOneOrders, [1, 2, 3]);
+  });
+
+  test("returns 409 Conflict with meaningful message when bounded retries are exhausted", async () => {
+    let attempts = 0;
+    createHook = async (data) => {
+      attempts += 1;
+      throw makeEventOrderDuplicateError(data.event.toString(), data.order);
+    };
+
+    const res = await postRound("evt-order-1", { name: "Contended Round" });
+    assert.equal(res.status, 409);
+    assert.equal(res.json.success, false);
+    assert.equal(attempts, 5);
+    assert.match(res.json.message, /unique round order/i);
+  });
+
+  test("does not retry or convert unrelated database errors into 409 Conflict", async () => {
+    let nonDupAttempts = 0;
+    createHook = async () => {
+      nonDupAttempts += 1;
+      throw new Error("Database connection lost");
+    };
+
+    const dbErrRes = await postRound("evt-order-1", { name: "DB Error Round" });
+    assert.equal(dbErrRes.status, 500);
+    assert.equal(nonDupAttempts, 1);
+
+    let unrelatedDupAttempts = 0;
+    createHook = async () => {
+      unrelatedDupAttempts += 1;
+      const err = new Error("E11000 duplicate key error index: slug_1");
+      err.code = 11000;
+      err.keyPattern = { slug: 1 };
+      err.keyValue = { slug: "dup-slug" };
+      throw err;
+    };
+
+    const unrelatedDupRes = await postRound("evt-order-1", { name: "Unrelated 11000" });
+    assert.equal(unrelatedDupRes.status, 500);
+    assert.equal(unrelatedDupAttempts, 1);
+
+    let metadataLessDupAttempts = 0;
+    createHook = async () => {
+      metadataLessDupAttempts += 1;
+      const err = new Error("E11000 duplicate key error");
+      err.code = 11000;
+      throw err;
+    };
+
+    const metadataLessRes = await postRound("evt-order-1", { name: "Metadata-less 11000" });
+    assert.equal(metadataLessRes.status, 500);
+    assert.equal(metadataLessDupAttempts, 1);
+  });
+});
+
 describe("Round Date Ordering & Validation Tests", () => {
   let server;
   let baseUrl;
   let origRoundCreate;
   let origRoundCountDocuments;
   let origRoundFindById;
+  let origRoundFindOne;
   let origUserFindById;
   let origEventFindById;
 
@@ -601,6 +1088,7 @@ describe("Round Date Ordering & Validation Tests", () => {
     origRoundCreate = Round.create;
     origRoundCountDocuments = Round.countDocuments;
     origRoundFindById = Round.findById;
+    origRoundFindOne = Round.findOne;
 
     User.findById = (id) =>
       makeQuery(
@@ -615,6 +1103,15 @@ describe("Round Date Ordering & Validation Tests", () => {
           : null
       );
     Round.countDocuments = async () => 0;
+    Round.findOne = () => ({
+      sort() {
+        return this;
+      },
+      select() {
+        return this;
+      },
+      lean: async () => null,
+    });
     Round.create = async (doc) => ({ _id: "r-new", ...doc });
 
     const app = express();
@@ -636,6 +1133,7 @@ describe("Round Date Ordering & Validation Tests", () => {
     Round.create = origRoundCreate;
     Round.countDocuments = origRoundCountDocuments;
     Round.findById = origRoundFindById;
+    Round.findOne = origRoundFindOne;
     if (server) await new Promise((resolve) => server.close(resolve));
   });
 
@@ -728,6 +1226,7 @@ describe("Round Date Ordering & Validation Tests", () => {
         submissionDeadline: "",
       }),
     });
+
     assert.equal(res.status, 201);
     const data = await res.json();
     assert.equal(data.round.submissionDeadline, null);
@@ -746,7 +1245,7 @@ describe("Round Date Ordering & Validation Tests", () => {
       startDate: new Date("2026-06-01T10:00:00Z"),
       endDate: new Date("2026-06-05T10:00:00Z"),
       submissionDeadline: new Date("2026-06-04T10:00:00Z"),
-      save: async () => {},
+      save: async () => { },
     };
     Round.findById = () => makeQuery(storedRound);
 
