@@ -5,16 +5,23 @@ const Track = require("../models/Track");
 const { extractText } = require("./textExtractor");
 const aiService = require("./aiService");
 const { readLocalUpload } = require("./localStoragePaths");
+const openRouterClient = require("./openRouterClient");
 
 const DEFAULT_LEASE_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_SCAN_INTERVAL_MS = 30 * 1000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 30 * 1000;
+const DEFAULT_RETRY_MAX_DELAY_MS = 15 * 60 * 1000;
 
 const positiveInteger = (value, fallback) => {
   const parsed = Number.parseInt(value, 10);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 };
+
+function computeIdempotencyKey(submissionId, roundId = "default", rubricVersion = "v1") {
+  const raw = `${String(submissionId)}:${String(roundId || "default")}:${String(rubricVersion || "v1")}`;
+  return crypto.createHash("sha256").update(raw).digest("hex");
+}
 
 class ScreeningQueue {
   constructor(options = {}) {
@@ -37,6 +44,15 @@ class ScreeningQueue {
       options.retryBaseDelayMs ?? process.env.AI_SCREENING_RETRY_BASE_DELAY_MS,
       DEFAULT_RETRY_BASE_DELAY_MS
     );
+    this.retryMaxDelayMs = positiveInteger(
+      options.retryMaxDelayMs ?? process.env.AI_SCREENING_RETRY_MAX_DELAY_MS,
+      DEFAULT_RETRY_MAX_DELAY_MS
+    );
+    this.randomFn = options.randomFn || Math.random;
+    this.circuitBreaker =
+      options.circuitBreaker ||
+      openRouterClient.circuitBreaker ||
+      new openRouterClient.CircuitBreaker();
     this.heartbeatIntervalMs = positiveInteger(
       options.heartbeatIntervalMs,
       Math.max(1000, Math.floor(this.leaseDurationMs / 3))
@@ -99,15 +115,47 @@ class ScreeningQueue {
   }
 
   /**
-   * Adds a submission to the queue. Do not reset a record currently owned by
-   * a worker; stale "screening" records are recovered by the lease scanner.
+   * Computes exponential backoff with bounded jitter so retries don't stampede
+   * OpenRouter after an outage.
    */
-  async enqueue(submissionId) {
+  computeRetryDelayMs(attempts) {
+    const exp = Math.min(
+      this.retryMaxDelayMs,
+      this.retryBaseDelayMs * 2 ** Math.max(0, attempts - 1)
+    );
+    const jitterFactor = 0.5 + 0.5 * this.randomFn();
+    return Math.max(1, Math.round(exp * jitterFactor));
+  }
+
+  /**
+   * Adds a submission to the queue with optional idempotency key deduplication.
+   * Do not reset a record currently owned by a worker; stale "screening"
+   * records are recovered by the lease scanner.
+   */
+  async enqueue(submissionId, options = {}) {
     console.log(`[Screening Queue] Enqueuing submission ${submissionId}`);
 
+    const idempotencyKey =
+      options.idempotencyKey ||
+      computeIdempotencyKey(
+        submissionId,
+        options.roundId,
+        options.rubricVersion
+      );
+    const force = Boolean(options.force);
+
     try {
-      await Submission.findOneAndUpdate(
-        { _id: submissionId, status: { $ne: "screening" } },
+      const filter = { _id: submissionId, status: { $ne: "screening" } };
+      if (!force && options.idempotencyKey !== null) {
+        filter.$or = [
+          { screeningIdempotencyKey: { $ne: idempotencyKey } },
+          { screeningStatus: "failed" },
+          { screeningDeadLettered: true },
+        ];
+      }
+
+      const updated = await Submission.findOneAndUpdate(
+        filter,
         {
           $set: {
             status: "screening_pending",
@@ -119,15 +167,58 @@ class ScreeningQueue {
             screeningRetryAt: null,
             screeningLastError: null,
             screeningFailedAt: null,
+            screeningIdempotencyKey: idempotencyKey,
+            screeningDeadLettered: false,
+            screeningDeadLetteredAt: null,
+            screeningDlqMetadata: null,
           },
         },
         { new: true }
       );
 
+      if (!updated) {
+        return { enqueued: false, deduplicated: true, idempotencyKey };
+      }
+
       this.processNext();
+      return { enqueued: true, deduplicated: false, idempotencyKey, submission: updated };
     } catch (err) {
       console.error("[Screening Queue] Error enqueuing submission:", err);
+      return { enqueued: false, deduplicated: false, error: err.message };
     }
+  }
+
+  /**
+   * Replays a dead-lettered submission back into the screening queue.
+   */
+  async replayDeadLetter(submissionId) {
+    const updated = await Submission.findOneAndUpdate(
+      { _id: submissionId, screeningDeadLettered: true },
+      {
+        $set: {
+          status: "screening_pending",
+          shortlistStatus: "pending",
+          screeningStatus: "queued",
+          screeningAttempts: 0,
+          screeningClaimedAt: null,
+          screeningLeaseToken: null,
+          screeningRetryAt: null,
+          screeningLastError: null,
+          screeningFailedAt: null,
+          screeningDeadLettered: false,
+          screeningDeadLetteredAt: null,
+          screeningDlqMetadata: null,
+        },
+      },
+      { new: true }
+    );
+
+    if (!updated) {
+      return null;
+    }
+
+    this.processNext();
+    return updated;
   }
 
   /**
@@ -207,6 +298,13 @@ class ScreeningQueue {
             screeningStatus: "failed",
             screeningFailedAt: now,
             screeningRetryAt: null,
+            screeningDeadLettered: true,
+            screeningDeadLetteredAt: now,
+            screeningDlqMetadata: {
+              reason: "lease_expired_max_attempts",
+              attempts: this.maxAttempts,
+              deadLetteredAt: now.toISOString(),
+            },
             screeningLastError:
               `Screening worker lease expired after ${this.maxAttempts} attempts. An organizer can retry screening from the event dashboard.`,
             aiFeedback:
@@ -332,12 +430,45 @@ class ScreeningQueue {
         throw new Error("Screening lease was lost before AI evaluation started.");
       }
 
+      if (!this.circuitBreaker.canExecute()) {
+        const cooldownMs = Math.max(1000, this.circuitBreaker.remainingCooldownMs());
+        const retryAt = new Date(Date.now() + cooldownMs);
+        await Submission.findOneAndUpdate(
+          {
+            _id: submission._id,
+            status: "screening",
+            screeningStatus: "processing",
+            screeningLeaseToken: leaseToken,
+          },
+          {
+            $set: {
+              status: "screening_pending",
+              screeningStatus: "queued",
+              screeningRetryAt: retryAt,
+              screeningLastError:
+                "OpenRouter circuit breaker is open; screening deferred until cooldown completes.",
+            },
+            $inc: { screeningAttempts: -1 },
+            $unset: {
+              screeningClaimedAt: 1,
+              screeningLeaseToken: 1,
+            },
+          },
+          { new: true }
+        );
+        return;
+      }
+
       console.log("[Screening Queue] Calling OpenRouter for evaluation...");
       submission.extractedText = text;
-      const evaluation = await aiService.evaluateSubmission(
-        submission,
-        trackName
-      );
+      let evaluation;
+      try {
+        evaluation = await aiService.evaluateSubmission(submission, trackName);
+        this.circuitBreaker.recordSuccess();
+      } catch (aiErr) {
+        this.circuitBreaker.recordFailure(aiErr);
+        throw aiErr;
+      }
 
       if (heartbeat.hasLostLease()) {
         throw new Error("Screening lease was lost before results could be saved.");
@@ -397,17 +528,28 @@ class ScreeningQueue {
             0,
             1000
           );
-          const retryDelay =
-            this.retryBaseDelayMs * 2 ** Math.max(0, attempts - 1);
+          const retryDelay = this.computeRetryDelayMs(attempts);
           const retryAt = new Date(Date.now() + retryDelay);
+          const now = new Date();
 
           const failureUpdate = {
             $set: {
               status: terminalFailure ? "submitted" : "screening_pending",
               screeningStatus: terminalFailure ? "failed" : "queued",
               screeningLastError: errorMessage,
-              screeningFailedAt: terminalFailure ? new Date() : null,
+              screeningFailedAt: terminalFailure ? now : null,
               screeningRetryAt: terminalFailure ? null : retryAt,
+              screeningDeadLettered: terminalFailure,
+              screeningDeadLetteredAt: terminalFailure ? now : null,
+              screeningDlqMetadata: terminalFailure
+                ? {
+                    reason: "max_attempts_exhausted",
+                    attempts,
+                    lastError: errorMessage,
+                    idempotencyKey: submission.screeningIdempotencyKey || null,
+                    deadLetteredAt: now.toISOString(),
+                  }
+                : null,
               shortlistStatus: "pending",
               aiFeedback: terminalFailure
                 ? `AI Screening Failed after ${attempts} attempts: ${errorMessage}`
@@ -459,3 +601,4 @@ const queueInstance = new ScreeningQueue();
 
 module.exports = queueInstance;
 module.exports.ScreeningQueue = ScreeningQueue;
+module.exports.computeIdempotencyKey = computeIdempotencyKey;
