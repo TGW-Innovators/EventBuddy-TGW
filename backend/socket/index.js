@@ -7,8 +7,19 @@ const Event = require("../models/Event");
 const Community = require("../models/Community");
 const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
+const Message = require("../models/Message");
+const {
+  SocketSlidingWindowRateLimiter,
+  PresenceTracker,
+  fetchMissedMessages,
+} = require("../utils/socketRealtimeControls");
 
 let io = null;
+const presenceTracker = new PresenceTracker();
+const socketRateLimiter = new SocketSlidingWindowRateLimiter({
+  windowMs: 10_000,
+  maxEvents: 30,
+});
 
 const getSocketUser = (socket) => socket?.user || socket?.data?.user || null;
 
@@ -49,6 +60,7 @@ const configureRedisAdapter = async (socketServer, redisUrl) => {
     await Promise.all([pubClient.connect(), subClient.connect()]);
     socketServer.adapter(createRedisAdapter(pubClient, subClient));
     socketServer.redisClients = [pubClient, subClient];
+    presenceTracker.setRedisClient(pubClient);
     console.log("[Socket.io] Redis adapter connected; cross-instance sync enabled.");
     return true;
   } catch (error) {
@@ -1232,6 +1244,59 @@ const initSocket = (httpServer) => {
     socket.authorizedChannels = new Set();
     socket.authorizedChannelMeta = new Map();
     socket.subscribedEvents = new Set();
+    socket.presenceRooms = new Set();
+
+    const memberPresenceId = socket.user?._id
+      ? `user:${socket.user._id.toString()}:${socket.id}`
+      : `guest:${socket.id}`;
+
+    const trackPresenceJoin = async (roomName) => {
+      try {
+        socket.presenceRooms.add(roomName);
+        const activeCount = await presenceTracker.markPresent(
+          roomName,
+          memberPresenceId
+        );
+        io.to(roomName).emit("room_presence", {
+          room: roomName,
+          activeCount,
+        });
+      } catch (presenceErr) {
+        console.error("[Socket.io] Presence join error:", presenceErr.message);
+      }
+    };
+
+    const trackPresenceLeave = async (roomName) => {
+      try {
+        socket.presenceRooms.delete(roomName);
+        const activeCount = await presenceTracker.removePresent(
+          roomName,
+          memberPresenceId
+        );
+        io.to(roomName).emit("room_presence", {
+          room: roomName,
+          activeCount,
+        });
+      } catch (presenceErr) {
+        console.error("[Socket.io] Presence leave error:", presenceErr.message);
+      }
+    };
+
+    const checkRateLimit = (eventName, callback) => {
+      const actorKey = `${socket.user?._id?.toString() || socket.id}:${eventName}`;
+      const decision = socketRateLimiter.consume(actorKey);
+      if (!decision.allowed) {
+        const payload = {
+          code: "RATE_LIMITED",
+          error: "Rate limit exceeded for socket event.",
+          retryAfterMs: decision.retryAfterMs,
+        };
+        socket.emit("socket_error", payload);
+        if (typeof callback === "function") callback(payload);
+        return false;
+      }
+      return true;
+    };
 
     console.log(
       `[Socket.io] Client connected: ${socket.id} (Authenticated: ${!!socket.user}, Role: ${socket.user?.role || "guest"})`
@@ -1262,6 +1327,7 @@ const initSocket = (httpServer) => {
         // Always join general event room for live timers & public broadcasts
         socket.join(`event_${eventId}`);
         socket.subscribedEvents.add(eventId);
+        await trackPresenceJoin(`event_${eventId}`);
 
         // Audience-separated rooms: public, registered, shortlisted
         const audiences = access.audiences || ["all"];
@@ -1307,6 +1373,7 @@ const initSocket = (httpServer) => {
         socket.leave(`event_${eventId}_registered`);
         socket.leave(`event_${eventId}_shortlisted`);
         socket.subscribedEvents.delete(eventId);
+        trackPresenceLeave(`event_${eventId}`);
       }
     });
 
@@ -1359,6 +1426,7 @@ const initSocket = (httpServer) => {
         // Bind verified channel room to socket authorization state
         socket.authorizedChannels.add(roomName);
         socket.authorizedChannelMeta.set(roomName, { communityId, channelId });
+        await trackPresenceJoin(roomName);
 
         console.log(
           `[Socket.io] Socket ${socket.id} (${socket.user?.name}) joined ${roomName}`
@@ -1400,6 +1468,66 @@ const initSocket = (httpServer) => {
         socket.leave(roomName);
         socket.authorizedChannels.delete(roomName);
         socket.authorizedChannelMeta.delete(roomName);
+        trackPresenceLeave(roomName);
+      }
+    });
+
+    // Presence heartbeat keeps distributed Redis TTL fresh for active rooms
+    socket.on("presence_heartbeat", async (_data, callback) => {
+      try {
+        for (const roomName of socket.presenceRooms) {
+          await presenceTracker.markPresent(roomName, memberPresenceId);
+        }
+        if (typeof callback === "function") {
+          callback({ success: true, rooms: socket.presenceRooms.size });
+        }
+      } catch (err) {
+        if (typeof callback === "function") {
+          callback({ error: "Presence heartbeat failed" });
+        }
+      }
+    });
+
+    // Ack-based missed-message replay on reconnect for authorized community channels
+    socket.on("replay_missed_messages", async (data, callback) => {
+      if (!checkRateLimit("replay_missed_messages", callback)) return;
+      try {
+        const communityId = data?.communityId;
+        const channelId = data?.channelId || "general";
+        if (!communityId || !channelId) {
+          const errPayload = { error: "communityId and channelId are required." };
+          if (typeof callback === "function") callback(errPayload);
+          return;
+        }
+
+        const access = await verifyCommunityChannelAccess(
+          communityId,
+          channelId,
+          socket.user
+        );
+        if (!access.allowed) {
+          const errPayload = { error: access.reason || "Unauthorized to replay messages." };
+          if (typeof callback === "function") callback(errPayload);
+          return;
+        }
+
+        const replay = await fetchMissedMessages({
+          MessageModel: Message,
+          communityId,
+          channelId,
+          sinceTimestamp: data?.sinceTimestamp,
+          sinceId: data?.sinceId,
+          limit: data?.limit,
+        });
+
+        if (typeof callback === "function") {
+          callback({ success: true, ...replay });
+        }
+      } catch (err) {
+        console.error("[Socket.io] replay_missed_messages error:", err);
+        if (typeof callback === "function") {
+          callback({ error: "Failed to replay missed messages." });
+        }
       }
     });
 
@@ -1407,6 +1535,7 @@ const initSocket = (httpServer) => {
     socket.on("typing", async (data) => {
       if (!socket.user || socket.isGuest) return;
       if (!data || typeof data !== "object") return;
+      if (!checkRateLimit("typing")) return;
 
       const rawChannelId =
         typeof data.channelId === "string" ? data.channelId.trim() : "";
@@ -1592,8 +1721,13 @@ const initSocket = (httpServer) => {
       socket.to(targetRoom).emit("announcement_live", sanitized);
     });
 
-    socket.on("disconnect", () => {
-      // Clean up authorized channel subscriptions on disconnect
+    socket.on("disconnect", async () => {
+      // Clean up distributed presence and authorized channel subscriptions on disconnect
+      if (socket.presenceRooms) {
+        const rooms = Array.from(socket.presenceRooms);
+        await Promise.allSettled(rooms.map((roomName) => trackPresenceLeave(roomName)));
+        socket.presenceRooms.clear();
+      }
       if (socket.authorizedChannels) {
         socket.authorizedChannels.clear();
       }
@@ -1628,4 +1762,6 @@ module.exports = {
   revokeShortlistAccess,
   revokeShortlistAccessForRecord,
   reconcileEventSockets,
+  presenceTracker,
+  socketRateLimiter,
 };
