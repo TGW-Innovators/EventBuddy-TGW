@@ -1,6 +1,9 @@
+const crypto = require("crypto");
 const mongoose = require("mongoose");
 const Event = require("../models/Event");
 const Registration = require("../models/Registration");
+
+const DEFAULT_PROMOTION_OFFER_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * A solo registration consumes one seat. A fully accepted team consumes one
@@ -185,7 +188,7 @@ async function releaseSeatsInSession(eventId, seats, session) {
   return result;
 }
 
-async function promoteWaitlistedInSession(eventId, session) {
+async function promoteWaitlistedInSession(eventId, session, options = {}) {
   const event = await ensureRegisteredSeatCount(eventId, session);
 
   // Serialize waitlist insertion/removal with promotion, including cases where
@@ -211,6 +214,11 @@ async function promoteWaitlistedInSession(eventId, session) {
     event.maxParticipants
   );
   const promoted = [];
+  const requireConfirmation = Boolean(options.requireConfirmation);
+  const offerTtlMs =
+    Number.isInteger(options.offerTtlMs) && options.offerTtlMs > 0
+      ? options.offerTtlMs
+      : DEFAULT_PROMOTION_OFFER_TTL_MS;
 
   for (const candidate of promotionPlan.promoted) {
     const seats = getRegistrationSeatCount(candidate);
@@ -222,7 +230,23 @@ async function promoteWaitlistedInSession(eventId, session) {
       break;
     }
 
-    const now = new Date();
+    const now = options.now instanceof Date ? options.now : new Date();
+    const promotionOffer = requireConfirmation
+      ? {
+          token: crypto.randomBytes(24).toString("hex"),
+          promotedAt: now,
+          expiresAt: new Date(now.getTime() + offerTtlMs),
+          confirmedAt: null,
+          expiredAt: null,
+        }
+      : {
+          token: null,
+          promotedAt: now,
+          expiresAt: null,
+          confirmedAt: now,
+          expiredAt: null,
+        };
+
     const updatedRegistration = await Registration.findOneAndUpdate(
       {
         _id: candidate._id,
@@ -233,6 +257,7 @@ async function promoteWaitlistedInSession(eventId, session) {
           status: "registered",
           registeredAt: now,
           waitlistedAt: null,
+          promotionOffer,
         },
       },
       {
@@ -277,13 +302,123 @@ async function runInEventTransaction(work) {
   }
 }
 
-async function promoteWaitlistedRegistrations(eventId) {
+async function promoteWaitlistedRegistrations(eventId, options = {}) {
   return runInEventTransaction((session) =>
-    promoteWaitlistedInSession(eventId, session)
+    promoteWaitlistedInSession(eventId, session, options)
   );
 }
 
+/**
+ * Confirms a time-boxed waitlist promotion offer using its cryptographic token.
+ */
+async function confirmPromotedRegistration(registrationId, token, now = new Date()) {
+  if (!token || typeof token !== "string") {
+    return null;
+  }
+
+  return Registration.findOneAndUpdate(
+    {
+      _id: registrationId,
+      status: "registered",
+      "promotionOffer.token": token,
+      "promotionOffer.confirmedAt": null,
+      "promotionOffer.expiredAt": null,
+      "promotionOffer.expiresAt": { $gt: now },
+    },
+    {
+      $set: {
+        "promotionOffer.confirmedAt": now,
+      },
+    },
+    { new: true }
+  );
+}
+
+/**
+ * Reclaims expired unconfirmed promotion offers inside a transaction, releases
+ * their seats, and immediately promotes the next eligible FIFO waitlist entries.
+ */
+async function expireStalePromotionsInSession(
+  eventId,
+  session,
+  options = {}
+) {
+  const now = options.now instanceof Date ? options.now : new Date();
+  const expiredOffers = await Registration.find({
+    event: eventId,
+    status: "registered",
+    "promotionOffer.confirmedAt": null,
+    "promotionOffer.expiredAt": null,
+    "promotionOffer.expiresAt": { $lte: now },
+  }).session(session);
+
+  const expiredIds = [];
+  for (const offer of expiredOffers) {
+    const marked = await Registration.findOneAndUpdate(
+      {
+        _id: offer._id,
+        status: "registered",
+        "promotionOffer.confirmedAt": null,
+        "promotionOffer.expiredAt": null,
+      },
+      {
+        $set: {
+          status: "cancelled",
+          "promotionOffer.expiredAt": now,
+        },
+      },
+      { new: true, session }
+    );
+
+    if (marked) {
+      await releaseSeatsInSession(
+        eventId,
+        getRegistrationSeatCount(marked),
+        session
+      );
+      expiredIds.push(marked._id);
+    }
+  }
+
+  const promoted = await promoteWaitlistedInSession(eventId, session, options);
+  return { expiredIds, promoted };
+}
+
+async function reclaimExpiredWaitlistOffers(eventId, options = {}) {
+  return runInEventTransaction((session) =>
+    expireStalePromotionsInSession(eventId, session, options)
+  );
+}
+
+async function getWaitlistOfferSummary(eventId) {
+  const [waitlist, pendingOffers] = await Promise.all([
+    Registration.find({ event: eventId, status: "waitlisted" })
+      .sort({ waitlistedAt: 1, registeredAt: 1, _id: 1 })
+      .select("_id participant registrationType teamName teamMembers waitlistedAt")
+      .lean(),
+    Registration.find({
+      event: eventId,
+      status: "registered",
+      "promotionOffer.token": { $ne: null },
+      "promotionOffer.confirmedAt": null,
+      "promotionOffer.expiredAt": null,
+    })
+      .select("_id participant registrationType teamName promotionOffer")
+      .lean(),
+  ]);
+
+  return {
+    waitlist: waitlist.map((entry, index) => ({
+      ...entry,
+      position: index + 1,
+      seats: getRegistrationSeatCount(entry),
+    })),
+    pendingOffers,
+  };
+}
+
 module.exports = {
+  DEFAULT_PROMOTION_OFFER_TTL_MS,
   getRegistrationSeatCount,
   hasUnlimitedCapacity,
   canFitSeats,
@@ -296,4 +431,8 @@ module.exports = {
   promoteWaitlistedInSession,
   runInEventTransaction,
   promoteWaitlistedRegistrations,
+  confirmPromotedRegistration,
+  expireStalePromotionsInSession,
+  reclaimExpiredWaitlistOffers,
+  getWaitlistOfferSummary,
 };
