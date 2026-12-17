@@ -13,6 +13,10 @@ async function runDueScheduledEmails(now = new Date()) {
         scheduledAt: { $lte: now },
       },
       {
+        status: "failed",
+        nextRetryAt: { $lte: now },
+      },
+      {
         status: "sending",
         $or: [
           { processingLeaseUntil: { $lte: now } },

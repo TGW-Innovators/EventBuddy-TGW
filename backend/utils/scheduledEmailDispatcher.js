@@ -6,6 +6,34 @@ const { sendMailHelper } = require("./emailService");
 
 const DEFAULT_LEASE_MS = 5 * 60 * 1000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 60 * 1000;
+const DEFAULT_RETRY_BASE_DELAY_MS = 60 * 1000;
+const DEFAULT_RETRY_MAX_DELAY_MS = 30 * 60 * 1000;
+const DEFAULT_MAX_RETRY_ATTEMPTS = 5;
+
+function isPermanentBounceError(err) {
+  if (!err) return false;
+  const code = Number(err.responseCode ?? err.statusCode ?? err.status);
+  if ([550, 551, 552, 553, 554].includes(code)) return true;
+  const msg = String(err.message || "").toLowerCase();
+  return (
+    msg.includes("permanent bounce") ||
+    msg.includes("user unknown") ||
+    msg.includes("mailbox unavailable") ||
+    msg.includes("invalid recipient") ||
+    msg.includes("no such user")
+  );
+}
+
+function computeEmailRetryDelayMs(
+  attempt,
+  baseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
+  maxDelayMs = DEFAULT_RETRY_MAX_DELAY_MS,
+  randomFn = Math.random
+) {
+  const exp = Math.min(maxDelayMs, baseDelayMs * 2 ** Math.max(0, attempt - 1));
+  const jitter = 0.5 + 0.5 * randomFn();
+  return Math.max(1, Math.round(exp * jitter));
+}
 
 class ClaimLostError extends Error {
   constructor() {
@@ -94,6 +122,8 @@ function normalizeRecipients(recipients) {
       email,
       name: String(recipient.name || "").trim(),
       status: "pending",
+      attemptCount: 0,
+      permanentBounce: false,
       lastError: "",
       sentAt: null,
     });
@@ -106,7 +136,9 @@ function countRecipientStates(recipients) {
   return recipients.reduce(
     (counts, recipient) => {
       if (recipient.status === "sent") counts.sentCount += 1;
-      if (recipient.status === "failed") counts.failedCount += 1;
+      if (recipient.status === "failed" || recipient.status === "bounced") {
+        counts.failedCount += 1;
+      }
       return counts;
     },
     { sentCount: 0, failedCount: 0 }
@@ -119,6 +151,10 @@ function createScheduledEmailDispatcher(options = {}) {
   const sendMail = options.sendMail || sendMailHelper;
   const leaseMs = options.leaseMs || DEFAULT_LEASE_MS;
   const heartbeatIntervalMs = options.heartbeatIntervalMs || DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const retryBaseDelayMs = options.retryBaseDelayMs || DEFAULT_RETRY_BASE_DELAY_MS;
+  const retryMaxDelayMs = options.retryMaxDelayMs || DEFAULT_RETRY_MAX_DELAY_MS;
+  const defaultMaxRetryAttempts = options.maxRetryAttempts || DEFAULT_MAX_RETRY_ATTEMPTS;
+  const randomFn = options.randomFn || Math.random;
   const clock = options.clock || (() => new Date());
 
   async function dispatchScheduledEmail(id, dispatchOptions = {}) {
@@ -137,6 +173,7 @@ function createScheduledEmailDispatcher(options = {}) {
         ? [{ status: "scheduled" }, { status: "failed" }, staleSending]
         : [
             { status: "scheduled", scheduledAt: { $lte: now } },
+            { status: "failed", nextRetryAt: { $lte: now } },
             staleSending,
           ];
 
@@ -215,6 +252,8 @@ function createScheduledEmailDispatcher(options = {}) {
           {
             $set: {
               "deliveryRecipients.$[recipient].status": status,
+              "deliveryRecipients.$[recipient].attemptCount": details.attemptCount ?? recipient.attemptCount ?? 0,
+              "deliveryRecipients.$[recipient].permanentBounce": Boolean(details.permanentBounce),
               "deliveryRecipients.$[recipient].lastError": details.lastError || "",
               "deliveryRecipients.$[recipient].sentAt": details.sentAt || null,
               sentCount: counts.sentCount,
@@ -233,6 +272,8 @@ function createScheduledEmailDispatcher(options = {}) {
         throw new ClaimLostError();
       }
       recipient.status = status;
+      recipient.attemptCount = details.attemptCount ?? recipient.attemptCount ?? 0;
+      recipient.permanentBounce = Boolean(details.permanentBounce);
       recipient.lastError = details.lastError || "";
       recipient.sentAt = details.sentAt || null;
     };
@@ -251,6 +292,8 @@ function createScheduledEmailDispatcher(options = {}) {
         email: String(recipient.email || "").trim().toLowerCase(),
         name: recipient.name || "",
         status: recipient.status || "pending",
+        attemptCount: recipient.attemptCount || 0,
+        permanentBounce: Boolean(recipient.permanentBounce),
         lastError: recipient.lastError || "",
         sentAt: recipient.sentAt || null,
       }));
@@ -297,16 +340,24 @@ function createScheduledEmailDispatcher(options = {}) {
 
       for (let index = 0; index < recipients.length; index += 1) {
         const recipient = recipients[index];
-        if (recipient.status === "sent") continue;
+        if (recipient.status === "sent" || recipient.permanentBounce || recipient.status === "bounced") {
+          continue;
+        }
 
         await renewLease();
 
         // A failed recipient becomes eligible for retry; already delivered recipients are never resent.
         if (recipient.status === "failed") counts.failedCount = Math.max(0, counts.failedCount - 1);
+        const nextAttemptCount = (recipient.attemptCount || 0) + 1;
         await updateRecipient(
           recipient,
           "sending",
-          { lastError: "", sentAt: null },
+          {
+            attemptCount: nextAttemptCount,
+            permanentBounce: false,
+            lastError: "",
+            sentAt: null,
+          },
           counts
         );
 
@@ -325,13 +376,19 @@ function createScheduledEmailDispatcher(options = {}) {
 
         if (deliveryError) {
           counts.failedCount += 1;
+          const permanentBounce = isPermanentBounceError(deliveryError);
           const reason = String(
             deliveryError.message || "Unknown delivery failure"
           ).slice(0, 1000);
           await updateRecipient(
             recipient,
-            "failed",
-            { lastError: reason, sentAt: null },
+            permanentBounce ? "bounced" : "failed",
+            {
+              attemptCount: nextAttemptCount,
+              permanentBounce,
+              lastError: reason,
+              sentAt: null,
+            },
             counts
           );
           console.error(
@@ -343,7 +400,12 @@ function createScheduledEmailDispatcher(options = {}) {
           await updateRecipient(
             recipient,
             "sent",
-            { lastError: "", sentAt: clock() },
+            {
+              attemptCount: nextAttemptCount,
+              permanentBounce: false,
+              lastError: "",
+              sentAt: clock(),
+            },
             counts
           );
         }
@@ -352,7 +414,7 @@ function createScheduledEmailDispatcher(options = {}) {
       const finalCounts = countRecipientStates(recipients);
       const errors = recipients
         .map((recipient, index) =>
-          recipient.status === "failed"
+          recipient.status === "failed" || recipient.status === "bounced"
             ? "Recipient #" + (index + 1) + ": " + recipient.lastError
             : null
         )
@@ -360,12 +422,33 @@ function createScheduledEmailDispatcher(options = {}) {
         .slice(0, 10);
       const completedAt = clock();
       const finalStatus = finalCounts.failedCount > 0 ? "failed" : "sent";
+      const hasRetryableFailures = recipients.some(
+        (r) => r.status === "failed" && !r.permanentBounce
+      );
+      const maxAttempts = email.maxRetryAttempts || defaultMaxRetryAttempts;
+      const attemptsSoFar = email.dispatchAttempts || 1;
+      const nextRetryAt =
+        finalStatus === "failed" &&
+        hasRetryableFailures &&
+        attemptsSoFar < maxAttempts
+          ? new Date(
+              completedAt.getTime() +
+                computeEmailRetryDelayMs(
+                  attemptsSoFar,
+                  retryBaseDelayMs,
+                  retryMaxDelayMs,
+                  randomFn
+                )
+            )
+          : null;
+
       const result = await Model.updateOne(lockFilter, {
         $set: {
           status: finalStatus,
           sentAt: completedAt,
           sentCount: finalCounts.sentCount,
           failedCount: finalCounts.failedCount,
+          nextRetryAt,
           errorLog: errors.join("\n"),
           processingToken: null,
           processingStartedAt: null,
@@ -448,6 +531,11 @@ module.exports = {
   resolveRecipients,
   normalizeRecipients,
   countRecipientStates,
+  isPermanentBounceError,
+  computeEmailRetryDelayMs,
   DEFAULT_LEASE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  DEFAULT_RETRY_MAX_DELAY_MS,
+  DEFAULT_MAX_RETRY_ATTEMPTS,
 };

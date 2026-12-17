@@ -6,9 +6,11 @@ const deliveryRecipientSchema = new mongoose.Schema(
     name: { type: String, default: "" },
     status: {
       type: String,
-      enum: ["pending", "sending", "sent", "failed"],
+      enum: ["pending", "sending", "sent", "failed", "bounced"],
       default: "pending",
     },
+    attemptCount: { type: Number, default: 0 },
+    permanentBounce: { type: Boolean, default: false },
     lastError: { type: String, default: "" },
     sentAt: { type: Date, default: null },
   },
@@ -73,6 +75,14 @@ const scheduledEmailSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    maxRetryAttempts: {
+      type: Number,
+      default: 5,
+    },
+    nextRetryAt: {
+      type: Date,
+      default: null,
+    },
     deliveryRecipients: {
       type: [deliveryRecipientSchema],
       default: [],
@@ -101,6 +111,7 @@ const scheduledEmailSchema = new mongoose.Schema(
 
 // Efficient due-email scans and expired-lease recovery.
 scheduledEmailSchema.index({ status: 1, scheduledAt: 1 });
+scheduledEmailSchema.index({ status: 1, nextRetryAt: 1 });
 scheduledEmailSchema.index({ status: 1, processingLeaseUntil: 1 });
 
 module.exports = mongoose.model("ScheduledEmail", scheduledEmailSchema);
