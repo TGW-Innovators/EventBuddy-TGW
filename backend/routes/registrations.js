@@ -12,6 +12,9 @@ const {
   releaseSeatsInSession,
   promoteWaitlistedInSession,
   runInEventTransaction,
+  confirmPromotedRegistration,
+  reclaimExpiredWaitlistOffers,
+  getWaitlistOfferSummary,
 } = require("../utils/waitlistService");
 
 async function notifyRegistrationStatus(registration, eventTitle, promoted = false) {
@@ -868,6 +871,117 @@ router.get(
         isPending: !!registration && registration.status === "pending",
         isWaitlisted: !!registration && registration.status === "waitlisted",
         registration: registration || null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/registrations/:id/confirm-promotion
+// @desc    Confirm a time-boxed waitlist promotion offer using its token
+router.post(
+  "/:id/confirm-promotion",
+  protect,
+  async (req, res, next) => {
+    try {
+      const token = String(req.body?.token || req.query?.token || "").trim();
+      if (!token) {
+        return next(new AppError("Promotion confirmation token is required.", 400));
+      }
+
+      const existing = await Registration.findById(req.params.id);
+      if (!existing) {
+        return next(new AppError("Registration not found.", 404));
+      }
+
+      if (
+        req.user.role !== "admin" &&
+        existing.participant.toString() !== req.user._id.toString()
+      ) {
+        return next(new AppError("Not authorized to confirm this promotion offer.", 403));
+      }
+
+      const confirmed = await confirmPromotedRegistration(existing._id, token);
+      if (!confirmed) {
+        return next(new AppError("Promotion offer is invalid, already confirmed, or expired.", 409));
+      }
+
+      res.status(200).json({
+        success: true,
+        message: "Waitlist promotion confirmed.",
+        registration: confirmed,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/registrations/event/:eventId/waitlist-status
+// @desc    Inspect waitlist FIFO positions and pending time-boxed promotion offers
+router.get(
+  "/event/:eventId/waitlist-status",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+      if (
+        req.user.role !== "admin" &&
+        event.organizer.toString() !== req.user._id.toString()
+      ) {
+        return next(new AppError("Not authorized to view waitlist status for this event.", 403));
+      }
+
+      const summary = await getWaitlistOfferSummary(event._id);
+      res.status(200).json({
+        success: true,
+        ...summary,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/registrations/event/:eventId/reclaim-expired-waitlist
+// @desc    Expire unconfirmed waitlist offers past deadline and promote next FIFO candidates
+router.post(
+  "/event/:eventId/reclaim-expired-waitlist",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+      if (
+        req.user.role !== "admin" &&
+        event.organizer.toString() !== req.user._id.toString()
+      ) {
+        return next(new AppError("Not authorized to manage waitlist for this event.", 403));
+      }
+
+      const requireConfirmation = Boolean(req.body?.requireConfirmation);
+      const result = await reclaimExpiredWaitlistOffers(event._id, {
+        requireConfirmation,
+      });
+
+      if (result.promoted.length > 0) {
+        await notifyPromotedRegistrations(result.promoted, event.title);
+      }
+
+      res.status(200).json({
+        success: true,
+        expiredCount: result.expiredIds.length,
+        promotedCount: result.promoted.length,
+        expiredIds: result.expiredIds,
+        promoted: result.promoted,
       });
     } catch (err) {
       next(err);

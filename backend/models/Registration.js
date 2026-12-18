@@ -51,6 +51,13 @@ const registrationSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    promotionOffer: {
+      token: { type: String, default: null },
+      promotedAt: { type: Date, default: null },
+      expiresAt: { type: Date, default: null },
+      confirmedAt: { type: Date, default: null },
+      expiredAt: { type: Date, default: null },
+    },
   },
   {
     timestamps: true,
