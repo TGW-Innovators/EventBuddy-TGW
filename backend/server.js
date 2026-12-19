@@ -155,6 +155,15 @@ mongoose
   .connect(MONGO_URI)
   .then(async () => {
     await socketServer.redisReady;
+    try {
+      const { migrateSubmissionUniqueIndex } = require("./utils/submissionIndexes");
+      const { droppedLegacyIndex } = await migrateSubmissionUniqueIndex();
+      if (droppedLegacyIndex) {
+        console.log("[Startup] Replaced legacy one-submission-per-event index with the round-scoped index.");
+      }
+    } catch (indexErr) {
+      console.error("[Startup] Submission index migration failed:", indexErr?.message || indexErr);
+    }
     startRoundLifecycle(socketServer);
     console.log("Connected successfully to MongoDB Atlas.");
     server.listen(PORT, () => {

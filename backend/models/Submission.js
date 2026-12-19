@@ -205,7 +205,8 @@ const submissionSchema = new mongoose.Schema(
   }
 );
 
-// One submission per participant per event
-submissionSchema.index({ event: 1, participant: 1 }, { unique: true });
+// One submission per participant per round of an event. Submissions without a
+// round (round: null) are event-level: one per participant per event.
+submissionSchema.index({ event: 1, participant: 1, round: 1 }, { unique: true });
 
 module.exports = mongoose.model("Submission", submissionSchema);
