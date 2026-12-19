@@ -11,6 +11,9 @@ import EvaluationRubricEditor from "../components/features/EvaluationRubricEdito
 import RoundManager from "../components/features/RoundManager";
 import { formatEventDateInputs, resolveEventDateInputs } from "../utils/eventDateInputs";
 
+import SubmissionLoadMore from "../components/features/SubmissionLoadMore";
+import { mergeSubmissionPage, SUBMISSION_PAGE_SIZE } from "../utils/submissionPages.js";
+
 const EventEdit = () => {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -56,6 +59,8 @@ const EventEdit = () => {
   // Submissions State
   const [submissions, setSubmissions] = useState([]);
   const [submissionsLoading, setSubmissionsLoading] = useState(false);
+  const [pagination, setPagination] = useState({ currentPage: 0, totalPages: 0, totalCount: 0 });
+  const submissionRequest = useRef(0);
   const [submissionFilter, setSubmissionFilter] = useState("all");
 
   // Shortlisting & Screening State
@@ -105,17 +110,19 @@ const EventEdit = () => {
     }
   };
 
-  const fetchSubmissions = async () => {
+  const fetchSubmissions = async (page = 1) => {
+    const request = ++submissionRequest.current;
     try {
       setSubmissionsLoading(true);
-      const res = await api.get(`/submissions/event/${id}`);
-      if (res.data && res.data.success) {
-        setSubmissions(res.data.submissions);
-      }
+      const { data } = await api.get(`/submissions/event/${id}`, { params: { page, limit: SUBMISSION_PAGE_SIZE } });
+      if (request !== submissionRequest.current) return;
+      const rows = mergeSubmissionPage(page === 1 ? [] : submissions, data);
+      setSubmissions(rows);
+      setPagination({ currentPage: data.currentPage, totalPages: data.totalPages, totalCount: data.totalCount });
     } catch (err) {
-      toast.error("Failed to retrieve submissions.");
+      if (request === submissionRequest.current) toast.error("Failed to retrieve submissions. Please retry.");
     } finally {
-      setSubmissionsLoading(false);
+      if (request === submissionRequest.current) setSubmissionsLoading(false);
     }
   };
 
@@ -125,8 +132,11 @@ const EventEdit = () => {
 
   useEffect(() => {
     if (activeTab === "submissions") {
+      setSubmissions([]);
+      setPagination({ currentPage: 0, totalPages: 0, totalCount: 0 });
       fetchSubmissions();
     }
+    return () => { submissionRequest.current++; };
   }, [activeTab, id]);
 
   const handleChange = (e) => {
@@ -426,7 +436,7 @@ const EventEdit = () => {
                   : "text-slate-400 hover:text-white"
               }`}
             >
-              Submissions ({submissions.length})
+              Submissions ({pagination.totalCount})
             </button>
           </div>
         </div>
@@ -923,7 +933,7 @@ const EventEdit = () => {
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-3.5">
               <div className="flex items-center gap-2 text-sm text-slate-400">
                 <Filter className="h-4 w-4" />
-                <span>Filter Submissions:</span>
+                <span>Filter loaded submissions:</span>
               </div>
               <div className="flex flex-wrap gap-2">
                 {["all", "submitted", "under_review", "shortlisted", "rejected", "winner"].map((status) => (
@@ -942,8 +952,12 @@ const EventEdit = () => {
               </div>
             </div>
 
+            <SubmissionLoadMore page={pagination.currentPage} totalPages={pagination.totalPages}
+              totalCount={pagination.totalCount} count={submissions.length} loading={submissionsLoading}
+              onLoadMore={() => fetchSubmissions(pagination.currentPage + 1)} />
+            {!submissionsLoading && pagination.currentPage === 0 && <button type="button" onClick={() => fetchSubmissions()}>Retry submissions</button>}
             {/* Submissions Loader */}
-            {submissionsLoading ? (
+            {submissionsLoading && submissions.length === 0 ? (
               <div className="flex h-40 w-full items-center justify-center border border-dashed border-white/10 rounded-2xl">
                 <div className="h-8 w-8 animate-spin rounded-full border-4 border-secondary border-t-transparent" />
               </div>
@@ -954,7 +968,7 @@ const EventEdit = () => {
                 <p className="text-slate-500 text-sm mt-2 max-w-sm mx-auto">
                   {submissionFilter === "all"
                     ? "No teams have uploaded deliverables for this event workspace yet."
-                    : `No projects currently match the '${submissionFilter.replace("_", " ")}' status filter.`}
+                    : `No loaded projects currently match the '${submissionFilter.replace("_", " ")}' status filter.`}
                 </p>
               </div>
             ) : (

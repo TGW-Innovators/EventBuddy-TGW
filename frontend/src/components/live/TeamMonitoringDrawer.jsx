@@ -8,9 +8,16 @@ import { sendTeamMessage } from "../../utils/teamMessage.js";
 import api from "../../services/api";
 import { toast } from "react-hot-toast";
 
+import SubmissionLoadMore from "../features/SubmissionLoadMore";
+import { mergeSubmissionPage, SUBMISSION_PAGE_SIZE } from "../../utils/submissionPages.js";
+
 const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose }) => {
   const [teams, setTeams] = useState([]);
   const [submissions, setSubmissions] = useState([]);
+  const [pagination, setPagination] = useState({ currentPage: 0, totalPages: 0, totalCount: 0 });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const requestRef = useRef(0);
+  const complete = pagination.currentPage > 0 && pagination.currentPage >= pagination.totalPages;
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -27,28 +34,39 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
 
   useEffect(() => {
     if (isOpen && eventId) {
+      setTeams([]);
+      setSubmissions([]);
+      setPagination({ currentPage: 0, totalPages: 0, totalCount: 0 });
+      setSelectedTeam(null);
+      setPreviewSubmission(null);
       fetchTeamsAndSubmissions();
     }
+    return () => { requestRef.current++; };
   }, [isOpen, eventId]);
 
-  const fetchTeamsAndSubmissions = async () => {
-    setIsLoading(true);
+  const fetchTeamsAndSubmissions = async (page = 1) => {
+    const request = ++requestRef.current;
+    setLoadingMore(true);
+    if (page === 1) setIsLoading(true);
     try {
-      const [regRes, subRes] = await Promise.allSettled([
-        api.get(`/registrations/event/${eventId}`),
-        api.get(`/submissions/event/${eventId}`),
+      const [regRes, subRes] = await Promise.all([
+        page === 1 ? api.get(`/registrations/event/${eventId}`) : Promise.resolve(null),
+        api.get(`/submissions/event/${eventId}`, { params: { page, limit: SUBMISSION_PAGE_SIZE } }),
       ]);
-
-      if (regRes.status === "fulfilled" && regRes.value.data.success) {
-        setTeams(regRes.value.data.registrations || []);
-      }
-      if (subRes.status === "fulfilled" && subRes.value.data.success) {
-        setSubmissions(subRes.value.data.submissions || []);
-      }
+      if (request !== requestRef.current) return;
+      if (regRes && !regRes.data.success) throw new Error("Failed to load teams");
+      const data = subRes.data;
+      const rows = mergeSubmissionPage(page === 1 ? [] : submissions, data);
+      if (regRes) setTeams(regRes.data.registrations || []);
+      setSubmissions(rows);
+      setPagination({ currentPage: data.currentPage, totalPages: data.totalPages, totalCount: data.totalCount });
     } catch (err) {
-      toast.error("Failed to load team monitoring data.");
+      if (request === requestRef.current) toast.error("Failed to load team monitoring data. Please retry.");
     } finally {
-      setIsLoading(false);
+      if (request === requestRef.current) {
+        setIsLoading(false);
+        setLoadingMore(false);
+      }
     }
   };
 
@@ -86,7 +104,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
     if (!matchesSearch) return false;
     if (statusFilter === "submitted") return hasSubmission;
     if (statusFilter === "pending") return t.status === "pending";
-    if (statusFilter === "confirmed") return t.status === "registered" && !hasSubmission;
+    if (statusFilter === "confirmed") return complete && t.status === "registered" && !hasSubmission;
     return true;
   });
 
@@ -118,6 +136,11 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
               </button>
             </div>
 
+            <SubmissionLoadMore page={pagination.currentPage} totalPages={pagination.totalPages}
+              totalCount={pagination.totalCount} count={submissions.length} loading={loadingMore}
+              onLoadMore={() => fetchTeamsAndSubmissions(pagination.currentPage + 1)} />
+            {!complete && <p role="status" className="text-xs text-slate-400">Submission status is incomplete until all pages are loaded. Confirmed-without-submission filtering is available after loading all pages.</p>}
+            {!loadingMore && pagination.currentPage === 0 && <button type="button" onClick={() => fetchTeamsAndSubmissions()}>Retry loading teams and submissions</button>}
             {/* Search & Filter bar */}
             <div className="flex flex-col sm:flex-row items-center gap-2">
               <div className="relative flex-1 w-full">
@@ -135,6 +158,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
                 {["all", "submitted", "confirmed", "pending"].map((f) => (
                   <button
                     key={f}
+                    disabled={f === "confirmed" && !complete}
                     onClick={() => setStatusFilter(f)}
                     className={`px-3 py-2 rounded-xl text-[10px] font-bold uppercase transition-all flex-1 sm:flex-none ${
                       statusFilter === f
@@ -249,7 +273,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
           {/* Footer stats */}
           <div className="border-t border-white/10 pt-4 flex items-center justify-between text-xs text-slate-400 font-mono">
             <span>Total Teams: {teams.length}</span>
-            <span>Submissions: {submissions.length}</span>
+            <span>Submissions: {pagination.totalCount}</span>
           </div>
 
         </div>
