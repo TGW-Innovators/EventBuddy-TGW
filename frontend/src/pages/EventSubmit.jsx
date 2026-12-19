@@ -8,6 +8,12 @@ import {
 } from "lucide-react";
 import Navbar from "../components/layout/Navbar";
 import { validateSubmissionFile, submissionUploadPolicy } from "../utils/submissionUpload.js";
+import {
+  clearSubmissionDraft,
+  loadSubmissionDraft,
+  resolveRoundIdForDraft,
+  saveSubmissionDraft,
+} from "../utils/submissionDraft.js";
 
 const EventSubmit = () => {
   const params = useParams();
@@ -19,6 +25,8 @@ const EventSubmit = () => {
   const [tracks, setTracks] = useState([]);
   const [rounds, setRounds] = useState([]);
   const [isPageLoading, setIsPageLoading] = useState(true);
+  const [draftHydrated, setDraftHydrated] = useState(false);
+  const [roundsLoaded, setRoundsLoaded] = useState(false);
 
   // Form states
   const [projectTitle, setProjectTitle] = useState("");
@@ -37,32 +45,55 @@ const EventSubmit = () => {
 
   // Restore draft from localStorage
   useEffect(() => {
+    setDraftHydrated(false);
     if (!eventId) return;
-    const draftKey = `eventbuddy_draft_submission_${eventId}`;
-    const saved = localStorage.getItem(draftKey);
-    if (saved) {
-      try {
-        const d = JSON.parse(saved);
-        if (d.projectTitle) setProjectTitle(d.projectTitle);
-        if (d.projectDescription) setProjectDescription(d.projectDescription);
-        if (d.repoUrl) setRepoUrl(d.repoUrl);
-        if (d.demoUrl) setDemoUrl(d.demoUrl);
-        if (d.videoUrl) setVideoUrl(d.videoUrl);
-        if (d.trackId) setTrackId(d.trackId);
-        toast("Restored previously saved draft!", { icon: "📝" });
-      } catch (_) {}
+    const d = loadSubmissionDraft(localStorage, eventId);
+    if (d) {
+      if (d.projectTitle) setProjectTitle(d.projectTitle);
+      if (d.projectDescription) setProjectDescription(d.projectDescription);
+      if (d.repoUrl) setRepoUrl(d.repoUrl);
+      if (d.demoUrl) setDemoUrl(d.demoUrl);
+      if (d.videoUrl) setVideoUrl(d.videoUrl);
+      if (d.trackId) setTrackId(d.trackId);
+      if (d.roundId) setRoundId(d.roundId);
+      toast("Restored previously saved draft!", { icon: "📝" });
     }
+    setDraftHydrated(true);
   }, [eventId]);
+
+  // Validate a restored round against the loaded rounds before saving it back.
+  useEffect(() => {
+    if (!draftHydrated || !roundsLoaded) return;
+    setRoundId((current) => resolveRoundIdForDraft(current, rounds));
+  }, [draftHydrated, roundsLoaded, rounds]);
 
   // Auto-save draft on changes
   useEffect(() => {
-    if (!eventId) return;
-    const draftKey = `eventbuddy_draft_submission_${eventId}`;
-    const draft = { projectTitle, projectDescription, repoUrl, demoUrl, videoUrl, trackId };
-    localStorage.setItem(draftKey, JSON.stringify(draft));
-  }, [projectTitle, projectDescription, repoUrl, demoUrl, videoUrl, trackId, eventId]);
+    if (!eventId || !draftHydrated || !roundsLoaded) return;
+    saveSubmissionDraft(localStorage, eventId, {
+      projectTitle,
+      projectDescription,
+      repoUrl,
+      demoUrl,
+      videoUrl,
+      trackId,
+      roundId,
+    });
+  }, [
+    projectTitle,
+    projectDescription,
+    repoUrl,
+    demoUrl,
+    videoUrl,
+    trackId,
+    roundId,
+    eventId,
+    draftHydrated,
+    roundsLoaded,
+  ]);
 
   useEffect(() => {
+    setRoundsLoaded(false);
     const fetchEventDetails = async () => {
       if (!eventId || eventId === "undefined") {
         toast.error("Invalid or missing event ID.");
@@ -92,6 +123,7 @@ const EventSubmit = () => {
         navigate("/participant");
       } finally {
         setIsPageLoading(false);
+        setRoundsLoaded(true);
       }
     };
 
@@ -163,7 +195,7 @@ const EventSubmit = () => {
       setUploadProgress(100);
       if (res.data?.success) {
         // Clear draft
-        localStorage.removeItem(`eventbuddy_draft_submission_${eventId}`);
+        clearSubmissionDraft(localStorage, eventId);
 
         toast.custom(
           (t) => (
@@ -288,6 +320,22 @@ const EventSubmit = () => {
                     <option value="">General Track / Open Innovation</option>
                     {tracks.map((t) => (
                       <option key={t._id} value={t._id}>{t.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {rounds.length > 0 && (
+                <div>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Submission Round (Optional)</label>
+                  <select
+                    value={roundId}
+                    onChange={(e) => setRoundId(e.target.value)}
+                    className="w-full mt-1 bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white focus:outline-none"
+                  >
+                    <option value="">General Submission / No Specific Round</option>
+                    {rounds.map((round) => (
+                      <option key={round._id} value={round._id}>{round.name}</option>
                     ))}
                   </select>
                 </div>
