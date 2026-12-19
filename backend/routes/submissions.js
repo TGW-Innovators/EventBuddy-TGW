@@ -702,7 +702,10 @@ router.post(
             console.error("Socket revocation error on batch-screen reset:", revErr);
           }
         }
-        await screeningQueue.enqueue(sub._id);
+        await screeningQueue.enqueue(sub._id, {
+          roundId: sub.round ? sub.round.toString() : "default",
+          force: true,
+        });
         enqueuedCount += 1;
       }
 
@@ -1129,6 +1132,85 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
     });
   } catch (err) { next(err); }
 });
+
+// @route   GET /api/submissions/event/:eventId/dlq
+// @desc    List dead-lettered AI screening submissions for an event
+router.get(
+  "/event/:eventId/dlq",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+      if (
+        req.user.role !== "admin" &&
+        event.organizer.toString() !== req.user._id.toString()
+      ) {
+        return next(
+          new AppError("Not authorized to view screening DLQ for this event.", 403)
+        );
+      }
+
+      const deadLettered = await Submission.find({
+        event: event._id,
+        screeningDeadLettered: true,
+      }).select(
+        "_id projectTitle screeningStatus screeningAttempts screeningLastError screeningDeadLetteredAt screeningDlqMetadata screeningIdempotencyKey"
+      );
+
+      res.status(200).json({
+        success: true,
+        count: deadLettered.length,
+        submissions: deadLettered,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/submissions/:id/replay-dlq
+// @desc    Replay a dead-lettered submission back into the AI screening queue
+router.post(
+  "/:id/replay-dlq",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const submission = await Submission.findById(req.params.id).populate("event");
+      if (!submission) {
+        return next(new AppError("Submission not found.", 404));
+      }
+
+      if (
+        req.user.role !== "admin" &&
+        submission.event?.organizer?.toString() !== req.user._id.toString()
+      ) {
+        return next(
+          new AppError("Not authorized to replay screening for this submission.", 403)
+        );
+      }
+
+      const replayed = await screeningQueue.replayDeadLetter(submission._id);
+      if (!replayed) {
+        return next(
+          new AppError("Submission is not currently in the screening dead-letter queue.", 400)
+        );
+      }
+
+      res.status(200).json({
+        success: true,
+        message: "Dead-lettered submission re-queued for AI screening.",
+        submission: replayed,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 module.exports = router;
 module.exports.isSubmissionShortlisted = isSubmissionShortlisted;

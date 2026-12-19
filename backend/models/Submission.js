@@ -195,6 +195,24 @@ const submissionSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    screeningIdempotencyKey: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    screeningDeadLettered: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    screeningDeadLetteredAt: {
+      type: Date,
+      default: null,
+    },
+    screeningDlqMetadata: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     submittedAt: {
       type: Date,
       default: Date.now,
