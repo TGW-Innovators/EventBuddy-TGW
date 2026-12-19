@@ -78,7 +78,7 @@ const FormGenerator = () => {
         toast.success("AI generated form blueprint! Review and refine below.");
       }
     } catch (err) {
-      toast.error("AI form generation failed.");
+      toast.error(err.response?.data?.message || "AI form generation failed.");
     } finally {
       setGenerating(false);
     }

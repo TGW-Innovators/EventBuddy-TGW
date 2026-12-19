@@ -11,6 +11,7 @@ const { AI_MAX_TOKENS } = require("../utils/aiConfig");
 const emailService = require("../utils/emailService");
 const { formDefinition } = require("../utils/formDefinition");
 const { validateFormAnswers } = require("../utils/formResponseValidation");
+const { validateAiFormStructure, INVALID_AI_FORM_MESSAGE } = require("../utils/aiFormValidation");
 // Zod schema for generating a form
 const generateFormSchema = z.object({
   formType: z.enum(["registration", "mentor", "feedback", "custom"]),
@@ -41,7 +42,8 @@ router.post("/event/:eventId/generate", protect, authorize("organizer", "admin")
 
     const systemPrompt = `
 You are an expert event organizer. Generate a form structure based on the requirements.
-Return a raw JSON object (no markdown code blocks, no backticks, no comments) matching this exact format:
+Return a raw JSON object (no markdown code blocks, no backticks, no comments) matching this exact format.
+Include 1 to 50 fields with unique labels. Only dropdown, checkbox and radio fields have options (at least one each); other fields use an empty options array.
 {
   "title": "<form title>",
   "description": "<form description>",
@@ -83,13 +85,15 @@ Key Information Needed: ${prompt}
       return next(aiErr);
     }
 
-    const content = aiResponse.choices[0].message.content;
-    const cleanedJson = content.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
-    const result = JSON.parse(cleanedJson);
+    // Model output is untrusted: only a schema-valid, saveable form structure is returned.
+    const validation = validateAiFormStructure(aiResponse?.choices?.[0]?.message?.content);
+    if (!validation.success) {
+      return next(new AppError(INVALID_AI_FORM_MESSAGE, 502));
+    }
 
     res.status(200).json({
       success: true,
-      formStructure: result
+      formStructure: validation.data
     });
   } catch (err) {
     next(err);
