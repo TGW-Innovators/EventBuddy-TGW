@@ -244,40 +244,29 @@ socket.emit("stop_typing", {
 
 The server broadcasts only when the socket is still authorized. Unlike `typing`, an unauthorized or invalid stop-typing request is silently ignored; it does not always produce a `socket_error`.
 
-### timer_control
+### timer_subscribe and timer_control
 
-Requests a live timer control broadcast. The current frontend uses these payloads:
+After joining, subscribe to the displayed active round. Repeat on
+`timer_refresh` for the current event and when switching rounds.
 
 ```js
-// Pause
+socket.emit("timer_subscribe", { eventId, roundId });
 socket.emit("timer_control", {
-  eventId: "event_123",
-  action: "pause"
-});
-
-// Resume
-socket.emit("timer_control", {
-  eventId: "event_123",
-  action: "resume"
-});
-
-// Extend
-socket.emit("timer_control", {
-  eventId: "event_123",
-  action: "extend",
-  extraMinutes: 15
-});
-
-// Reset to the scheduled deadline
-socket.emit("timer_control", {
-  eventId: "event_123",
-  action: "reset"
+  eventId, roundId, revision: snapshot.revision, action: "extend", extraMinutes: 15
 });
 ```
 
-Only a socket user whose database role is `organizer` or `admin` can use this event. The organizer must own the specified event; a system administrator is allowed across events. A missing event ID, an unauthorized role, or a failed ownership check produces `socket_error`.
+Only the owning organizer or an administrator can change an active timed round.
+Use `pause`, `resume`, `extend` (1–1440 whole minutes) or `reset`. The
+[handler](../backend/socket/roundTimer.js) stores the pause instant and
+accumulated offset on the round. Resume adds elapsed pause time. Reset clears
+both overrides. Neither operation changes submission eligibility or round dates.
 
-On authorization, the server relays the submitted data unchanged as `timer_sync` to the other sockets in `event_<eventId>`. The sender does not receive its own broadcast. The current handler checks the role, event ID, and ownership; it does not validate the `action` or `extraMinutes` schema. The four actions above are the actions used by the current frontend.
+Each successful write increments the revision atomically. Older documents start
+at revision zero. A duplicate or losing command receives the current snapshot
+without reapplying the action. Invalid controls produce `socket_error`.
+Deploy the updated client and server together. Commands without a round and
+revision are rejected.
 
 ### announcement_push
 
@@ -356,21 +345,25 @@ Payload for both events:
 
 The `user` object is created from the authenticated server-side socket user. Do not use a client-supplied identity for attribution.
 
-### timer_sync
+### timer_refresh and timer_sync
 
-Emitted to other sockets in the event base room after an authorized `timer_control` request. The payload is the same object submitted to `timer_control`.
+The server sends `timer_refresh` with only `{ eventId }` on join or rejoin.
+A subscription checks room membership, event access and round visibility.
+Only admins, the event organizer and judges can read private timers.
 
-Example:
+A successful subscription returns `timer_sync`. Public round updates send
+the same snapshot to the controller and other event room members. For private
+rounds, other members receive only `timer_refresh` and must resubscribe.
 
 ```js
-{
-  eventId: "event_123",
-  action: "extend",
-  extraMinutes: 15
-}
+{ eventId, roundId, revision: 3, pausedAt: null, offsetMs: 900000,
+  deadline: "2026-12-17T18:00:00.000Z" }
 ```
 
-The server does not send this broadcast back to the socket that initiated the control.
+Discard older revisions and other rounds. Remaining milliseconds equal
+`Date.parse(deadline) + offsetMs - (pausedAt ?? Date.now())`, clamped at zero.
+Only submissionDeadline sets the countdown. Rounds without one have no timer. Timestamp
+numbers are Unix milliseconds. Running clocks assume synchronized device time.
 
 ### announcement_live
 

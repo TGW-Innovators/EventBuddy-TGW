@@ -1,3 +1,4 @@
+const { registerRoundTimer } = require("./roundTimer");
 const { Server } = require("socket.io");
 const { createAdapter: createRedisAdapter } = require("@socket.io/redis-adapter");
 const { createClient: createRedisClient } = require("@redis/client");
@@ -1260,7 +1261,8 @@ const initSocket = (httpServer) => {
         }
 
         // Always join general event room for live timers & public broadcasts
-        socket.join(`event_${eventId}`);
+        await socket.join(`event_${eventId}`);
+        socket.emit("timer_refresh", { eventId });
         socket.subscribedEvents.add(eventId);
 
         // Audience-separated rooms: public, registered, shortlisted
@@ -1500,31 +1502,7 @@ const initSocket = (httpServer) => {
       });
     });
 
-    // Live Timer Controls (Resource-level authorization: event organizer or administrator)
-    socket.on("timer_control", async (data) => {
-      if (!socket.user || !["organizer", "admin"].includes(socket.user.role)) {
-        return socket.emit("socket_error", {
-          message:
-            "Unauthorized: Only event organizers or administrators can control the event timer.",
-        });
-      }
-
-      if (!data?.eventId) {
-        return socket.emit("socket_error", {
-          message: "Event ID is required for timer control.",
-        });
-      }
-
-      const isOwner = await verifyEventOwnership(data.eventId, socket.user);
-      if (!isOwner) {
-        return socket.emit("socket_error", {
-          message:
-            "Forbidden: You are not authorized to control the timer for this event.",
-        });
-      }
-
-      socket.to(`event_${data.eventId}`).emit("timer_sync", data);
-    });
+    registerRoundTimer(socket, verifyEventAccess, verifyEventOwnership);
 
     // Push Announcements Live (Resource-level authorization, status checks, audience separation, author spoofing prevention)
     socket.on("announcement_push", async (data) => {

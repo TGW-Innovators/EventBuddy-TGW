@@ -911,27 +911,83 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
     });
   });
 
-  test("timer_control: PERMITS event owner organizer to broadcast timer_sync to room", (t, done) => {
-    const receiverToken = generateToken("user-participant", "participant");
-    const receiver = createClient({ token: receiverToken });
-
-    receiver.on("connect", () => {
-      receiver.emit("join_event", "event-public", () => {
-        receiver.on("timer_sync", (data) => {
-          assert.strictEqual(data.eventId, "event-public");
-          assert.strictEqual(data.action, "start");
-          receiver.disconnect();
-          done();
-        });
-
-        const orgToken = generateToken("user-organizer", "organizer");
-        const organizer = createClient({ token: orgToken });
-        organizer.on("connect", () => {
-          organizer.emit("timer_control", { eventId: "event-public", action: "start" });
-          setTimeout(() => organizer.disconnect(), 100);
-        });
-      });
+  test("timer snapshots survive late join, concurrent controls and reconnect", { timeout: 8000 }, async t => {
+    const Round = require("../models/Round");
+    const { once } = require("node:events");
+    const ids = { eventId: "event-public", roundId: "r1" };
+    let stored = {
+      _id: ids.roundId, event: ids.eventId, status: "active", isPublic: true,
+      submissionDeadline: new Date(Date.now() + 3600000),
+    };
+    t.mock.method(Round, "findOne", async filter => {
+      if (filter.event !== stored.event || filter._id !== stored._id ||
+          filter.status !== stored.status || (filter.isPublic && !stored.isPublic)) return null;
+      return stored;
     });
+    t.mock.method(Round, "findOneAndUpdate", async (filter, update) => {
+      const expected = filter.$or ? 0 : filter["timer.revision"];
+      if (expected !== (stored.timer?.revision ?? 0)) return null;
+      stored = { ...stored, timer: update.$set.timer };
+      return stored;
+    });
+
+    async function join(client) {
+      const response = await client.timeout(1500).emitWithAck("join_event", ids.eventId);
+      assert.equal(response.success, true);
+      const sync = once(client, "timer_sync");
+      client.emit("timer_subscribe", ids);
+      return (await sync)[0];
+    }
+    async function send(client, action, revision, extraMinutes) {
+      const sync = once(client, "timer_sync");
+      client.emit("timer_control", { ...ids, revision, action, extraMinutes });
+      return (await sync)[0];
+    }
+    const owner = createClient({ token: generateToken("user-organizer", "organizer") });
+    const second = createClient({ token: generateToken("user-organizer", "organizer") });
+    const guest = createClient();
+    t.after(() => [owner, second, guest].forEach(client => client.disconnect()));
+    assert.equal((await join(owner)).revision, 0);
+    const paused = await send(owner, "pause", 0);
+    assert.ok(paused.pausedAt);
+    assert.deepEqual(await join(guest), paused);
+    const live = once(guest, "timer_sync");
+    await Promise.all([send(owner, "extend", 1, 15), send(second, "extend", 1, 15)]);
+    const [extended] = await live;
+    assert.equal(extended.offsetMs, 900000);
+    assert.equal(stored.timer.revision, 2);
+    assert.deepEqual(await send(owner, "extend", 1, 15), extended);
+
+    guest.disconnect();
+    const resumed = await send(owner, "resume", 2);
+    assert.equal(resumed.pausedAt, null);
+    assert.ok(resumed.offsetMs >= 900000);
+    guest.connect();
+    assert.deepEqual(await join(guest), resumed);
+    const reset = await send(owner, "reset", 3);
+    assert.equal(reset.offsetMs, 0);
+    assert.equal(reset.revision, 4);
+
+    const error = once(owner, "socket_error");
+    owner.emit("timer_control", { ...ids, revision: 4, action: "extend", extraMinutes: -1 });
+    assert.match((await error)[0].message, /Invalid/);
+    assert.equal(stored.timer.revision, 4);
+
+    stored.isPublic = false;
+    const refresh = once(guest, "timer_refresh");
+    const leaked = t.mock.fn();
+    guest.on("timer_sync", leaked);
+    guest.emit("timer_subscribe", ids);
+    await send(owner, "pause", 4);
+    assert.deepEqual((await refresh)[0], { eventId: ids.eventId });
+    assert.equal(leaked.mock.callCount(), 0);
+    stored.isPublic = true;
+    stored.endDate = new Date(Date.now() + 3600000);
+    stored.submissionDeadline = null;
+    assert.equal((await join(owner)).deadline, null);
+    const untimed = once(owner, "socket_error");
+    owner.emit("timer_control", { ...ids, revision: 5, action: "pause" });
+    assert.match((await untimed)[0].message, /No active timed round/);
   });
   // =========================================================================
   // SECTION 6: Phase 1.2 Revocation & Audience Validation Integration Tests

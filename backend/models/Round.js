@@ -40,6 +40,11 @@ const roundSchema = new mongoose.Schema(
       enum: ["upcoming", "active", "completed", "cancelled"],
       default: "upcoming",
     },
+    timer: {
+      revision: { type: Number, default: 0, min: 0 },
+      pausedAt: { type: Number, default: null },
+      offsetMs: { type: Number, default: 0, min: 0 },
+    },
     schedulePaused: { type: Boolean, default: false },
     submissionDeadline: {
       type: Date,
