@@ -10,6 +10,7 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const Event = require("../models/Event");
 const Registration = require("../models/Registration");
+const TeamRequest = require("../models/TeamRequest");
 const emailService = require("../utils/emailService");
 const { errorHandler } = require("../utils/errorHandler");
 
@@ -38,6 +39,11 @@ describe("Registration lifecycle integration tests", () => {
   let baseUrl;
   let registrations = [];
   let nextRegistrationId = 1;
+  let teamRequests = [];
+  const transactionSession = {
+    withTransaction: async (callback) => callback(),
+    endSession: async () => {},
+  };
   const emailCalls = {
     registration: [],
     invitation: [],
@@ -91,6 +97,8 @@ describe("Registration lifecycle integration tests", () => {
   const originals = {
     userFindById: User.findById,
     userFindOne: User.findOne,
+    userFind: User.find,
+    teamRequestUpdateMany: TeamRequest.updateMany,
     eventFindById: Event.findById,
     eventUpdateOne: Event.updateOne,
     eventFindOneAndUpdate: Event.findOneAndUpdate,
@@ -166,10 +174,18 @@ describe("Registration lifecycle integration tests", () => {
       ) || null
     );
 
-    mongoose.startSession = async () => ({
-      withTransaction: async (callback) => callback({}),
-      endSession: async () => {},
-    });
+    User.find = (filter) => makeQuery(Object.values(users).filter((user) =>
+      filter.$or.some((clause) => clause._id?.$in.includes(user._id) || clause.email?.$in.includes(user.email))
+    ));
+    TeamRequest.updateMany = async (filter, update, options) => {
+      assert.equal(options.session, transactionSession);
+      for (const row of teamRequests) {
+        if (idOf(row.event) === idOf(filter.event) && filter.participant.$in.includes(row.participant)
+          && row.status === filter.status) Object.assign(row, update.$set);
+      }
+    };
+
+    mongoose.startSession = async () => transactionSession;
 
     Event.findById = (id) =>
       makeQuery(idOf(id) === event._id ? event : null);
@@ -246,6 +262,7 @@ describe("Registration lifecycle integration tests", () => {
 
   beforeEach(() => {
     registrations = [];
+    teamRequests = [];
     nextRegistrationId = 1;
     delete event.registeredParticipantCount;
     event.registrationRevision = 0;
@@ -257,6 +274,8 @@ describe("Registration lifecycle integration tests", () => {
   after(async () => {
     User.findById = originals.userFindById;
     User.findOne = originals.userFindOne;
+    User.find = originals.userFind;
+    TeamRequest.updateMany = originals.teamRequestUpdateMany;
     Event.findById = originals.eventFindById;
     Event.updateOne = originals.eventUpdateOne;
     Event.findOneAndUpdate = originals.eventFindOneAndUpdate;
@@ -437,6 +456,33 @@ describe("Registration lifecycle integration tests", () => {
     assert.equal(registration.teamMembers[1].status, "declined");
     assert.equal(registration.status, "cancelled");
     assert.equal(emailCalls.decline.length, 2);
+  });
+
+  test("withdraws leader and accepted teammate profiles atomically with cancellation, without reviving them on re-registration", async () => {
+    createRegistrationDocument({
+      event: event._id, participant: "user-lead", registrationType: "team", status: "registered",
+      teamMembers: [
+        { user: "user-lead", email: users["user-lead"].email, status: "accepted" },
+        { user: null, email: users["user-member"].email, status: "accepted" },
+      ],
+    });
+    teamRequests = [
+      { event: event._id, participant: "user-lead", status: "seeking" },
+      { event: event._id, participant: "user-member", status: "seeking" },
+      { event: "other-event", participant: "user-member", status: "seeking" },
+    ];
+
+    const url = `${baseUrl}/api/registrations/event/event-1`;
+    const cancelled = await fetch(url, { method: "DELETE", headers: headersFor("user-lead") });
+    assert.equal(cancelled.status, 200);
+    assert.deepEqual(teamRequests.map((row) => row.status), ["withdrawn", "withdrawn", "seeking"]);
+
+    const registered = await fetch(url, {
+      method: "POST", headers: headersFor("user-lead"), body: '{"registrationType":"solo"}',
+    });
+    assert.equal(registered.status, 201);
+    assert.equal(registrations[0].status, "registered");
+    assert.equal(teamRequests[0].status, "withdrawn");
   });
 
   test("cancels an existing registration and rejects cancellation when none exists", async () => {
