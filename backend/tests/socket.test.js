@@ -496,6 +496,22 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
   // =========================================================================
   // SECTION 2: Event Room Joining & Status Authorization
   // =========================================================================
+  test("rounds_updated reaches joined clients only for their event", (t, done) => {
+    const client = createClient({});
+    client.on("connect", () => {
+      client.emit("join_event", "event-public", (response) => {
+        assert.equal(response.success, true);
+        client.once("rounds_updated", (data) => {
+          assert.deepEqual(data, { eventId: "event-public" });
+          client.disconnect();
+          done();
+        });
+        io.to("event_event-private").emit("rounds_updated", { eventId: "event-private" });
+        io.to("event_event-public").emit("rounds_updated", { eventId: "event-public" });
+      });
+    });
+  });
+
   test("join_event: permits guest to join published public event room with audience 'all'", (t, done) => {
     const client = createClient({});
 

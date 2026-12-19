@@ -9,6 +9,7 @@ const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { AI_MAX_TOKENS } = require("../utils/aiConfig");
 const emailService = require("../utils/emailService");
+const { formDefinition } = require("../utils/formDefinition");
 const { validateFormAnswers } = require("../utils/formResponseValidation");
 // Zod schema for generating a form
 const generateFormSchema = z.object({
@@ -109,21 +110,9 @@ router.post("/event/:eventId", protect, authorize("organizer", "admin"), async (
       return next(new AppError("Not authorized to manage forms for this event.", 403));
     }
 
-    const { title, description, formType, targetAudience, fields, isPublished } = req.body;
-
-    if (!title || !fields || !Array.isArray(fields) || fields.length === 0) {
-      return next(new AppError("Form title and fields are required.", 400));
-    }
-
-    const form = await Form.create({
-      event: event._id,
-      title,
-      description,
-      formType,
-      targetAudience,
-      fields,
-      isPublished
-    });
+    const result = formDefinition.safeParse(req.body);
+    if (!result.success) return next(new AppError(result.error.issues[0].message, 400));
+    const form = await Form.create({ ...result.data, event: event._id });
 
     res.status(201).json({
       success: true,
@@ -159,6 +148,71 @@ router.get("/event/:eventId", protect, authorize("organizer", "admin"), async (r
   }
 });
 
+// Answers are keyed by label. Keep the original fields once submissions start.
+async function ownedForm(req) {
+  const form = await Form.findById(req.params.formId).populate("event", "organizer");
+  if (!form?.event) throw new AppError("Form not found.", 404);
+  if (req.user.role !== "admin" && String(form.event.organizer) !== String(req.user._id)) {
+    throw new AppError("Not authorized to manage forms for this event.", 403);
+  }
+  return form;
+}
+
+router.patch("/:formId", protect, authorize("organizer", "admin"), async (req, res) => {
+  const form = await ownedForm(req);
+  if (form.archivedAt) throw new AppError("Archived forms cannot be edited.", 409);
+  const result = formDefinition.partial().extend({
+    version: z.number().int().nonnegative().optional(),
+  }).safeParse(req.body);
+  if (!result.success) throw new AppError(result.error.issues[0].message, 400);
+  const { version, fields, isPublished } = result.data;
+  // Keep MongoDB update keys under server control even if the schema grows.
+  const changes = {};
+  for (const key of ["title", "description", "formType", "targetAudience"]) {
+    if (result.data[key] !== undefined) changes[key] = String(result.data[key]);
+  }
+  if (isPublished !== undefined) changes.isPublished = Boolean(isPublished);
+  if (fields) {
+    changes.fields = fields.map(field => ({
+      label: String(field.label),
+      type: String(field.type),
+      required: Boolean(field.required),
+      placeholder: String(field.placeholder),
+      options: field.options.map(option => String(option)),
+    }));
+  }
+  if (!Object.keys(changes).length) throw new AppError("No form changes supplied.", 400);
+
+  if (version !== undefined && version !== form.__v) {
+    throw new AppError("Form changed. Refresh before editing again.", 409);
+  }
+  const filter = { _id: form._id, archivedAt: null, __v: form.__v };
+  if (changes.fields) {
+    if (form.fieldsLocked || await FormResponse.exists({ form: form._id })) {
+      throw new AppError("Fields are locked after submissions start. Create a new form to change questions.", 409);
+    }
+    filter.fieldsLocked = { $ne: true };
+  } else if (changes.isPublished) {
+    const checked = formDefinition.shape.fields.safeParse(form.fields);
+    if (!checked.success) throw new AppError(checked.error.issues[0].message, 400);
+  }
+
+  const updated = await Form.findOneAndUpdate(filter, {
+    $set: changes, $inc: { __v: 1 },
+  }, { new: true, runValidators: true });
+  if (!updated) throw new AppError("Form changed. Refresh before editing again.", 409);
+  res.json({ success: true, form: updated });
+});
+
+// Soft deletion retains the form and its response/export links for organizers.
+router.delete("/:formId", protect, authorize("organizer", "admin"), async (req, res) => {
+  const form = await ownedForm(req);
+  await Form.updateOne({ _id: form._id, archivedAt: null }, {
+    $set: { archivedAt: new Date(), isPublished: false }, $inc: { __v: 1 },
+  });
+  res.json({ success: true });
+});
+
 // @route   GET /api/forms/:formId
 // @desc    Get public form structure by ID (Public, no auth needed)
 router.get("/:formId", async (req, res, next) => {
@@ -168,7 +222,7 @@ router.get("/:formId", async (req, res, next) => {
       return next(new AppError("Form not found.", 404));
     }
 
-    if (!form.isPublished) {
+    if (form.archivedAt || !form.isPublished) {
       return next(new AppError("This form is not currently accepting submissions.", 400));
     }
 
@@ -193,7 +247,7 @@ router.post("/:formId/respond", async (req, res, next) => {
       return next(new AppError("Form not found.", 404));
     }
 
-    if (!form.isPublished) {
+    if (form.archivedAt || !form.isPublished) {
       return next(new AppError("This form is closed.", 400));
     }
 
@@ -202,6 +256,15 @@ router.post("/:formId/respond", async (req, res, next) => {
 
     if (!validation.success) {
       return next(new AppError(validation.message, 400));
+    }
+
+    // Serialize the first submission with edits to the schema it validated.
+    if (!form.fieldsLocked) {
+      const lock = await Form.updateOne(
+        { _id: form._id, __v: form.__v, isPublished: true, archivedAt: null },
+        { $set: { fieldsLocked: true } }
+      );
+      if (!lock.matchedCount) return next(new AppError("Form changed. Reload before submitting.", 409));
     }
 
     const response = await FormResponse.create({

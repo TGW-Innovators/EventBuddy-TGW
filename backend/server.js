@@ -10,6 +10,7 @@ const { validatePort } = require("./utils/envConfig");
 
 const http = require("http");
 const passport = require("./utils/passport");
+const { startRoundLifecycle } = require("./utils/roundLifecycle");
 const { initSocket } = require("./socket");
 const { UPLOADS_DIRECTORY } = require("./utils/localStoragePaths");
 
@@ -154,6 +155,7 @@ mongoose
   .connect(MONGO_URI)
   .then(async () => {
     await socketServer.redisReady;
+    startRoundLifecycle(socketServer);
     console.log("Connected successfully to MongoDB Atlas.");
     server.listen(PORT, () => {
       console.log(`Server listening on port ${PORT} [Mode: ${process.env.NODE_ENV || 'development'}]`);

@@ -7,6 +7,9 @@ import {
   Settings, CheckCircle, ChevronDown, ChevronRight, Clipboard, HelpCircle
 } from "lucide-react";
 
+import FormActions from "./FormActions";
+import { editableFields, formUpdate } from "./formEditing";
+
 const FormGenerator = () => {
   const { id } = useParams();
 
@@ -14,6 +17,7 @@ const FormGenerator = () => {
   const [forms, setForms] = useState([]);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   
   // AI Form Generation inputs
@@ -54,7 +58,7 @@ const FormGenerator = () => {
 
   const handleGenerateForm = async (e) => {
     e.preventDefault();
-    if (!prompt.trim()) return;
+    if (editing || !prompt.trim()) return;
 
     try {
       setGenerating(true);
@@ -112,6 +116,43 @@ const FormGenerator = () => {
     setFields(updated);
   };
 
+  const resetBuilder = () => {
+    setEditing(null);
+    setFormTitle("");
+    setFormDesc("");
+    setFields([]);
+    setIsPublished(true);
+  };
+
+  const editForm = (form) => {
+    setEditing(form);
+    setFormTitle(form.title);
+    setFormDesc(form.description || "");
+    setFormType(form.formType);
+    setTargetAudience(form.targetAudience);
+    setFields(editableFields(form));
+    setIsPublished(form.isPublished);
+    document.getElementById("form-builder")?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  const changePublication = async (form, archive = false) => {
+    if (archive && !window.confirm(`Permanently archive "${form.title}"? Responses will remain available.`)) return;
+    setSaving(true);
+    try {
+      if (archive) {
+        await api.delete(`/forms/${form._id}`);
+      } else {
+        await api.patch(`/forms/${form._id}`, { isPublished: !form.isPublished, version: form.__v });
+      }
+      toast.success(archive ? "Form archived." : form.isPublished ? "Form closed." : "Form published.");
+      await fetchForms();
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Could not update this form.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSaveForm = async () => {
     if (!formTitle.trim()) {
       toast.error("Form title is required.");
@@ -124,25 +165,26 @@ const FormGenerator = () => {
 
     try {
       setSaving(true);
-      const res = await api.post(`/forms/event/${id}`, {
+      const values = {
         title: formTitle.trim(),
         description: formDesc.trim(),
         formType,
         targetAudience,
         fields,
         isPublished
-      });
+      };
+      const res = editing
+        ? await api.patch(`/forms/${editing._id}`, formUpdate(editing, values))
+        : await api.post(`/forms/event/${id}`, values);
 
-      if (res.data && res.data.success) {
-        toast.success("Form published and open for submissions!");
-        // Reset builder state
-        setFormTitle("");
-        setFormDesc("");
-        setFields([]);
+      if (res.data?.success) {
+        toast.success(isPublished ? "Form published." : "Form saved and closed.");
+        resetBuilder();
+        setActiveFormResponses(null);
         fetchForms();
       }
     } catch (err) {
-      toast.error("Failed to save and publish form.");
+      toast.error(err.response?.data?.message || "Failed to save form.");
     } finally {
       setSaving(false);
     }
@@ -306,7 +348,7 @@ const FormGenerator = () => {
 
                 <button
                   type="submit"
-                  disabled={generating}
+                  disabled={generating || !!editing}
                   className="w-full py-3 bg-gradient-to-r from-violet-600 to-emerald-500 hover:opacity-95 text-white font-bold rounded-xl text-xs uppercase tracking-wider disabled:opacity-50 flex items-center justify-center gap-1.5 shadow-md shadow-violet-600/10"
                 >
                   {generating ? (
@@ -331,9 +373,10 @@ const FormGenerator = () => {
               <div className="flex justify-between items-center border-b border-white/5 pb-3">
                 <div className="flex items-center gap-2">
                   <Settings className="h-5 w-5 text-violet-400" />
-                  <h3 className="font-bold text-sm">Interactive Live Form Builder</h3>
+                  <h3 id="form-builder" className="font-bold text-sm">{editing ? "Edit form" : "Interactive Live Form Builder"}</h3>
+                  {editing && <button type="button" onClick={resetBuilder} disabled={saving}>Cancel edit</button>}
                 </div>
-                {fields.length > 0 && (
+                {!editing?.fieldsLocked && (fields.length > 0 || editing) && (
                   <button
                     onClick={handleAddField}
                     className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[10px] font-bold uppercase flex items-center gap-1 transition-colors"
@@ -343,7 +386,7 @@ const FormGenerator = () => {
                 )}
               </div>
 
-              {fields.length === 0 ? (
+              {fields.length === 0 && !editing ? (
                 <div className="text-center py-20 border border-dashed border-white/10 rounded-2xl">
                   <HelpCircle className="h-10 w-10 text-slate-600 mx-auto mb-3" />
                   <p className="text-xs text-slate-400">Use the AI form inputs panel on the left to generate fields, or start from scratch.</p>
@@ -383,7 +426,8 @@ const FormGenerator = () => {
                   </div>
 
                   {/* Fields list */}
-                  <div className="space-y-4 max-h-[350px] overflow-y-auto pr-1">
+                  {editing?.fieldsLocked && <p className="text-xs text-slate-300">Questions are locked to preserve submitted answers. You can still edit the title and description.</p>}
+                  <fieldset disabled={editing?.fieldsLocked} className="space-y-4 max-h-[350px] overflow-y-auto pr-1">
                     {fields.map((field, fieldIdx) => (
                       <div key={fieldIdx} className="bg-slate-950/40 border border-white/5 rounded-xl p-4 space-y-3 relative group">
                         {/* Remove Field */}
@@ -498,7 +542,7 @@ const FormGenerator = () => {
                         </div>
                       </div>
                     ))}
-                  </div>
+                  </fieldset>
 
                   {/* Builder Save actions */}
                   <div className="flex justify-between items-center border-t border-white/5 pt-4">
@@ -509,7 +553,7 @@ const FormGenerator = () => {
                         onChange={(e) => setIsPublished(e.target.checked)}
                         className="rounded border-white/10 bg-slate-950 text-emerald-500 focus:ring-0 cursor-pointer"
                       />
-                      <span>Publish Instantly (Make Public)</span>
+                      <span>Accept submissions</span>
                     </label>
 
                     <button
@@ -518,7 +562,7 @@ const FormGenerator = () => {
                       className="px-6 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-xl text-xs uppercase tracking-wider disabled:opacity-50 flex items-center gap-1.5"
                     >
                       <Save className="h-4 w-4" />
-                      <span>{saving ? "Saving..." : "Save and Publish"}</span>
+                      <span>{saving ? "Saving..." : editing ? "Save changes" : isPublished ? "Save and publish" : "Save draft"}</span>
                     </button>
                   </div>
                 </div>
@@ -532,7 +576,7 @@ const FormGenerator = () => {
           <h3 className="font-bold text-slate-200 text-sm">Deployments Inventory ({forms.length})</h3>
 
           {forms.length === 0 ? (
-            <p className="text-xs text-slate-500 italic py-4 text-center">No AI-generated forms have been published yet.</p>
+            <p className="text-xs text-slate-500 italic py-4 text-center">No forms saved yet.</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
@@ -559,10 +603,14 @@ const FormGenerator = () => {
                             ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
                             : "bg-slate-500/10 text-slate-400 border border-slate-500/20"
                         }`}>
-                          {f.isPublished ? "Published" : "Draft"}
+                          {f.archivedAt ? "Archived" : f.isPublished ? "Published" : "Closed / draft"}
                         </span>
                       </td>
                       <td className="py-3.5 text-right space-x-2">
+                        <FormActions form={f} disabled={saving || generating || !!editing}
+                          onEdit={editForm} onPublish={changePublication}
+                          onArchive={(form) => changePublication(form, true)} />
+                        {f.isPublished && !f.archivedAt && <>
                         <button
                           onClick={() => handleCopyLink(f._id)}
                           className="p-1 bg-white/5 hover:bg-white/10 rounded border border-white/10"
@@ -579,6 +627,7 @@ const FormGenerator = () => {
                         >
                           <Globe className="h-3.5 w-3.5" />
                         </a>
+                        </>}
                         <button
                           onClick={() => handleFetchResponses(f)}
                           className={`px-2 py-1 rounded border text-[10px] font-bold uppercase transition-all ${

@@ -140,3 +140,42 @@ npm test
 > [!NOTE]
 > **Single-Process Deployment Assumption**
 > Real-time Socket.IO room subscriptions and revocation helpers (`revokeRegistrationAccess`, `revokeShortlistAccess`, `reconcileEventSockets`) as well as the AI screening queue (`utils/screeningQueue.js`) operate in-memory within the current Node.js process. Multi-instance horizontal scaling requires adding a shared Socket.IO adapter (such as Redis) and external queue coordination.
+
+### Scheduled round status
+
+Each backend runs a reconciliation pass after database and socket startup and
+every minute thereafter. A busy instance skips overlapping ticks. Boundaries
+use absolute instants and take effect on the first successful pass at or after
+the boundary.
+
+1. Cancelled and completed rounds are terminal until explicitly edited. Set
+   `schedulePaused: true` on creation or via organizer/admin
+   `PUT /api/rounds/:roundId` to hold a manual status. Set it to false to
+   resume. Older records default to automatic scheduling.
+2. A missing, draft, cancelled or completed parent event freezes its rounds.
+   Published and ongoing events wait for eventStart. Delaying an event does
+   not shift round dates. When it starts, elapsed rounds go straight to completed.
+3. At endDate, upcoming or active becomes completed. Otherwise, at startDate,
+   upcoming becomes active. A manually activated round stays active until
+   its end. Missing dates disable only their own transition. Overlapping
+   rounds advance independently regardless of order.
+
+Workers compare the stored status, dates, event reference and pause flag in
+the write. A losing worker sends no notification. Parent event eligibility
+is read once per snapshot and is not locked across collections. Socket
+notifications are best effort. Reloading fetches persisted state.
+## Managing event forms
+
+Event owners and admins can use the form builder to edit a saved form, close
+or reopen submissions, and archive a retired form. Closing is reversible.
+Archiving is permanent. Both keep the response table and CSV export available.
+
+- `PATCH /api/forms/:formId` accepts a subset of the form definition. Send the
+  last observed `__v` as `version` to detect stale edits. Set `isPublished` to
+  false to close the form. Omit `fields` when editing metadata only.
+- `DELETE /api/forms/:formId` archives the form without deleting any records.
+  Archived forms cannot be republished or edited.
+- Answers use question labels as keys. The first validated submission locks
+  the questions before its response is written. If that write fails, the lock
+  remains. Forms with existing responses also reject question changes. Create
+  a new form to collect answers to different questions.

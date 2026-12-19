@@ -141,17 +141,30 @@ const EventDetail = () => {
     if (!id || id === "undefined") return;
     const s = getSocket();
     setSocket(s);
+    let revision = 0;
+    const refreshRounds = async () => {
+      const request = ++revision;
+      try {
+        const res = await api.get(`/rounds/event/${id}`);
+        if (request === revision && res.data?.success) setRounds(res.data.rounds || []);
+      } catch {
+        if (request === revision) setRounds([]);
+      }
+    };
     const joinEventRoom = () => {
       s.emit("join_event", id);
+      refreshRounds();
     };
-    joinEventRoom();
+    const onRoundsUpdated = (data) => {
+      if (data?.eventId === id) refreshRounds();
+    };
     s.on("connect", joinEventRoom);
-
-    api.get(`/rounds/event/${id}`).then((res) => {
-      if (res.data?.success) setRounds(res.data.rounds || []);
-    }).catch(() => {});
+    s.on("rounds_updated", onRoundsUpdated);
+    joinEventRoom();
 
     return () => {
+      revision++;
+      s.off("rounds_updated", onRoundsUpdated);
       s.off("connect", joinEventRoom);
       s.emit("leave_event", id);
     };

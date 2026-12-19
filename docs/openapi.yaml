@@ -6146,6 +6146,142 @@
             "description": "MongoDB form ID."
           }
         ]
+      },
+      "patch": {
+        "summary": "Edit or close a form",
+        "tags": [
+          "Forms"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "formId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB form ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Changes saved"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Event owner or admin required"
+          },
+          "404": {
+            "description": "Unknown form"
+          },
+          "409": {
+            "description": "Archived, stale version or questions locked by a submission."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "isPublished": {
+                    "type": "boolean"
+                  },
+                  "formType": {
+                    "enum": [
+                      "registration",
+                      "mentor",
+                      "feedback",
+                      "custom"
+                    ]
+                  },
+                  "targetAudience": {
+                    "enum": [
+                      "participants",
+                      "mentors",
+                      "judges",
+                      "public"
+                    ]
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Last observed __v."
+                  },
+                  "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "label",
+                        "type"
+                      ]
+                    },
+                    "description": "Replacement questions, only before submissions begin."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Archive a form and retain all responses",
+        "tags": [
+          "Forms"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "formId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB form ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Changes saved"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Event owner or admin required"
+          },
+          "404": {
+            "description": "Unknown form"
+          }
+        }
       }
     },
     "/forms/{formId}/respond": {

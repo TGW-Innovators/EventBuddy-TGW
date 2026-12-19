@@ -258,7 +258,13 @@ test("public response endpoint returns 400 and does not persist invalid answers"
   assert.equal(createCalls, 0);
 });
 
-test("public response endpoint persists validated answers", async () => {
+test("public response endpoint persists validated answers", async (t) => {
+  t.mock.method(Form, "updateOne", async (filter, change) => {
+    assert.equal(filter.isPublished, true);
+    assert.equal(filter.archivedAt, null);
+    assert.equal(change.$set.fieldsLocked, true);
+    return { matchedCount: 1 };
+  });
   const handler = getResponseHandler();
   const form = {
     _id: "form-1",
@@ -278,4 +284,13 @@ test("public response endpoint persists validated answers", async () => {
   assert.equal(response.body.success, true);
   assert.equal(createCalls, 1);
   assert.equal(createdDocument.answers["Email address"], "nandani@example.com");
+});
+
+test("a simultaneous edit prevents saving answers against stale fields", async (t) => {
+  t.mock.method(Form, "updateOne", async () => ({ matchedCount: 0 }));
+  const { response, createCalls } = await invokeResponseHandler(
+    getResponseHandler(), validAnswers, { _id: "form-1", fields, isPublished: true, __v: 1 }
+  );
+  assert.equal(response.error.statusCode, 409);
+  assert.equal(createCalls, 0);
 });
