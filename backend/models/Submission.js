@@ -12,6 +12,10 @@ const submissionSchema = new mongoose.Schema(
       ref: "User",
       required: [true, "Participant reference is required"],
     },
+    registration: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Registration",
+    },
     track: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Track",
@@ -205,7 +209,13 @@ const submissionSchema = new mongoose.Schema(
   }
 );
 
-// One submission per participant per event
+// One submission per participant per event (kept for existing solo submissions).
 submissionSchema.index({ event: 1, participant: 1 }, { unique: true });
+// One submission per confirmed registration (team or solo) per event. The partial index
+// leaves legacy submissions without a registration reference out of the constraint.
+submissionSchema.index(
+  { event: 1, registration: 1 },
+  { unique: true, partialFilterExpression: { registration: { $exists: true } } }
+);
 
 module.exports = mongoose.model("Submission", submissionSchema);

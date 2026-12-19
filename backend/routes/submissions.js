@@ -114,6 +114,7 @@ router.post(
       const existingSubmission = await Submission.findOne({
         event: event._id,
         $or: [
+          ...(registration._id ? [{ registration: registration._id }] : []),
           { participant: req.user._id },
           { participant: registration.participant },
           { "teamMembers.email": req.user.email },
@@ -182,6 +183,7 @@ router.post(
         submission = await Submission.create({
           event: event._id,
           participant: req.user._id,
+          registration: registration._id,
           track: trackId || null,
           round: roundId || null,
           teamName: submissionTeamName,
@@ -201,6 +203,14 @@ router.post(
         await storageService.delete(fileUrl).catch((delErr) => {
           console.error("Failed to clean up orphaned submission upload:", delErr?.message || delErr);
         });
+        if (createErr?.code === 11000) {
+          return next(
+            new AppError(
+              "A submission already exists for this team or competitor. Please delete the existing submission to upload a new one.",
+              400
+            )
+          );
+        }
         throw createErr;
       }
 

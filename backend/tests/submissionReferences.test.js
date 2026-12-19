@@ -34,10 +34,11 @@ const createSubmission = submissionsRouter.stack.find(
 const eventId = "000000000000000000000001";
 const trackId = "000000000000000000000002";
 const roundId = "000000000000000000000003";
+const registrationId = "000000000000000000000004";
 
 function mockSubmissionServices(t, { trackEvent = eventId, roundEvent = eventId, round = {} } = {}) {
   t.mock.method(Event, "findById", async () => ({ _id: eventId, status: "published", title: "Practice Event" }));
-  t.mock.method(Registration, "findOne", async () => ({ participant: "participant", registrationType: "individual" }));
+  t.mock.method(Registration, "findOne", async () => ({ _id: registrationId, participant: "participant", registrationType: "individual" }));
   t.mock.method(Submission, "findOne", async () => null);
   t.mock.method(screeningQueue, "enqueue", () => {});
 
@@ -91,6 +92,7 @@ test("submission creation scopes both optional references to the current event",
   ]);
   assert.equal(save.mock.calls[0].arguments[0].track, trackId);
   assert.equal(save.mock.calls[0].arguments[0].round, roundId);
+  assert.equal(save.mock.calls[0].arguments[0].registration, registrationId);
 });
 
 test("submission creation accepts omitted and empty optional references", async (t) => {
@@ -138,6 +140,25 @@ for (const { label, references, available, model } of [
   });
 }
 
+test("submission creation cleans up its upload when the registration uniqueness race is lost", async (t) => {
+  const { upload } = mockSubmissionServices(t);
+  t.mock.method(Submission, "create", async () => {
+    const error = new Error("E11000 duplicate key error collection: test.submissions index: event_1_registration_1");
+    error.code = 11000;
+    throw error;
+  });
+  const remove = t.mock.method(storageService, "delete", async () => true);
+  const enqueue = t.mock.method(screeningQueue, "enqueue", () => {});
+
+  const result = await submitWith({});
+
+  assert.equal(result.error?.statusCode, 400);
+  assert.match(result.error.message, /already exists for this team or competitor/);
+  assert.equal(upload.mock.callCount(), 1);
+  assert.equal(remove.mock.callCount(), 1);
+  assert.equal(remove.mock.calls[0].arguments[0], "https://example.test/submission.pdf");
+  assert.equal(enqueue.mock.callCount(), 0);
+});
 const hourMs = 60 * 60 * 1000;
 
 for (const { label, round } of [
