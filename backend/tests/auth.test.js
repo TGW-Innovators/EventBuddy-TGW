@@ -202,3 +202,115 @@ describe("Authorization Middleware Unit Tests", () => {
     assert.match(errorReturned.message, /no token provided/i);
   });
 });
+
+describe("GET /api/auth/me participant event stats", () => {
+  const Registration = require("../models/Registration");
+  const authRouter = require("../routes/auth");
+  const meHandler = authRouter.stack.find(
+    ({ route }) => route?.path === "/me" && route.methods.get
+  ).route.stack.at(-1).handle;
+
+  function registrationFor(index) {
+    return {
+      event: {
+        _id: "event-" + index,
+        title: "Event " + index,
+        category: "hackathon",
+        status: "published",
+        eventStart: new Date("2026-12-01T09:00:00.000Z"),
+      },
+    };
+  }
+
+  async function fetchMe(t, { distinctEventIds, previewRegistrations }) {
+    const seen = {};
+    t.mock.method(Registration, "distinct", async (field, filter) => {
+      seen.distinctField = field;
+      seen.distinctFilter = filter;
+      return distinctEventIds;
+    });
+    t.mock.method(Registration, "find", (filter) => {
+      seen.findFilter = filter;
+      const chain = {
+        populate: () => chain,
+        sort: () => chain,
+        limit: async (count) => {
+          seen.previewLimit = count;
+          return previewRegistrations.slice(0, count);
+        },
+      };
+      return chain;
+    });
+
+    const result = {};
+    const res = {
+      status(code) {
+        result.status = code;
+        return this;
+      },
+      json(body) {
+        result.body = body;
+      },
+    };
+    const req = {
+      user: {
+        _id: "user-1",
+        name: "Participant",
+        email: "Participant@Example.com",
+        role: "participant",
+        skills: [],
+        domainInterests: [],
+      },
+    };
+    await meHandler(req, res, (err) => {
+      result.error = err;
+    });
+    assert.strictEqual(result.error, undefined);
+    return { result, seen };
+  }
+
+  test("eventsCount is the full distinct total, not capped at the 5-item preview", async (t) => {
+    const preview = [1, 2, 3, 4, 5].map(registrationFor);
+    const { result, seen } = await fetchMe(t, {
+      distinctEventIds: ["event-1", "event-2", "event-3", "event-4", "event-5", "event-6", "event-7"],
+      previewRegistrations: preview,
+    });
+
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(result.body.user.eventsCount, 7);
+    assert.strictEqual(result.body.user.enrolledEvents.length, 5);
+    assert.strictEqual(seen.previewLimit, 5);
+    assert.strictEqual(seen.distinctField, "event");
+  });
+
+  test("count and preview include accepted team memberships", async (t) => {
+    const { seen } = await fetchMe(t, {
+      distinctEventIds: ["event-team"],
+      previewRegistrations: [registrationFor("team")],
+    });
+
+    for (const filter of [seen.distinctFilter, seen.findFilter]) {
+      assert.strictEqual(filter.status, "registered");
+      assert.deepStrictEqual(filter.$or[0], { participant: "user-1" });
+      const elemMatch = filter.$or[1].teamMembers.$elemMatch;
+      assert.strictEqual(elemMatch.status, "accepted");
+      assert.deepStrictEqual(elemMatch.$or, [
+        { user: "user-1" },
+        { email: "participant@example.com" },
+      ]);
+    }
+  });
+
+  test("preview de-duplicates the same event reached via two registrations", async (t) => {
+    const { result } = await fetchMe(t, {
+      distinctEventIds: ["event-1", "event-2"],
+      previewRegistrations: [registrationFor(1), registrationFor(1), registrationFor(2)],
+    });
+
+    assert.strictEqual(result.body.user.eventsCount, 2);
+    assert.deepStrictEqual(
+      result.body.user.enrolledEvents.map((event) => event.id),
+      ["event-1", "event-2"]
+    );
+  });
+});

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Clock, Play, Pause, Plus, RotateCcw, AlertTriangle, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { toast } from "react-hot-toast";
+import { EMPTY_ROUND_REMAINING, getRoundDeadlineMs, getRoundRemaining, collectRoundWarnings } from "../../utils/roundCountdown";
 
 // Synthesize pleasant ambient chime without external audio files
 const playChime = (frequency = 880, duration = 0.5) => {
@@ -23,11 +24,18 @@ const playChime = (frequency = 880, duration = 0.5) => {
 
 const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   const [eventRemaining, setEventRemaining] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, isEnded: false });
-  const [roundRemaining, setRoundRemaining] = useState({ hours: 0, minutes: 0, seconds: 0, isEnded: false, totalSeconds: 0 });
+  const activeRoundId = activeRound?._id;
+  const roundDeadlineMs = getRoundDeadlineMs(activeRound);
+  // Start from the real time left so the first render does not flash 00:00:00
+  // for a second before the interval below ticks.
+  const [roundRemaining, setRoundRemaining] = useState(() =>
+    roundDeadlineMs === null ? EMPTY_ROUND_REMAINING : getRoundRemaining(roundDeadlineMs, Date.now())
+  );
   const [isPaused, setIsPaused] = useState(false);
   const [roundOverrideSeconds, setRoundOverrideSeconds] = useState(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const alertedMarks = useRef(new Set());
+  const alertedMarksByRound = useRef(new Map());
+  const previousTick = useRef(null);
 
   // Socket.io sync listener
   useEffect(() => {
@@ -77,44 +85,55 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
 
   // Round Level Countdown
   useEffect(() => {
-    if (!activeRound?.deadline) return;
+    if (roundDeadlineMs === null) {
+      previousTick.current = null;
+      setRoundRemaining(EMPTY_ROUND_REMAINING);
+      return;
+    }
 
-    const interval = setInterval(() => {
+    const readRemaining = () => getRoundRemaining(roundDeadlineMs, Date.now(), roundOverrideSeconds || 0);
+    const initial = readRemaining();
+    const scheduleKey = JSON.stringify([activeRoundId, roundDeadlineMs, roundOverrideSeconds]);
+    if (previousTick.current?.key !== scheduleKey) {
+      previousTick.current = { key: scheduleKey, seconds: initial.totalSeconds };
+    }
+
+    const tick = () => {
       if (isPaused) return;
+      const remaining = readRemaining();
+      const previous = previousTick.current.seconds;
+      previousTick.current.seconds = remaining.totalSeconds;
+      setRoundRemaining(remaining);
 
-      const now = new Date().getTime();
-      const deadlineTime = new Date(activeRound.deadline).getTime() + (roundOverrideSeconds || 0) * 1000;
-      const diff = Math.max(0, Math.floor((deadlineTime - now) / 1000));
-
-      if (diff <= 0) {
-        setRoundRemaining({ hours: 0, minutes: 0, seconds: 0, isEnded: true, totalSeconds: 0 });
-      } else {
-        const hours = Math.floor(diff / 3600);
-        const minutes = Math.floor((diff % 3600) / 60);
-        const seconds = diff % 60;
-        setRoundRemaining({ hours, minutes, seconds, isEnded: false, totalSeconds: diff });
-
-        // Warning alerts at 15m (900s), 5m (300s), 1m (60s)
-        if (soundEnabled) {
-          if (diff === 900 && !alertedMarks.current.has(900)) {
-            alertedMarks.current.add(900);
-            playChime(587, 0.4);
-            toast("⚠️ 15 minutes remaining in current round!", { icon: "⏰" });
-          } else if (diff === 300 && !alertedMarks.current.has(300)) {
-            alertedMarks.current.add(300);
-            playChime(659, 0.6);
-            toast("⚠️ 5 minutes remaining! Finalize your deliverables.", { icon: "🚨" });
-          } else if (diff === 60 && !alertedMarks.current.has(60)) {
-            alertedMarks.current.add(60);
-            playChime(880, 1.0);
-            toast("🚨 1 MINUTE REMAINING!", { icon: "🔥" });
-          }
+      const warnings = collectRoundWarnings(
+        alertedMarksByRound.current, activeRoundId, previous, remaining.totalSeconds
+      );
+      if (!soundEnabled) return;
+      for (const threshold of warnings) {
+        if (threshold === 900) {
+          playChime(587, 0.4);
+          toast("⚠️ 15 minutes remaining in current round!", { icon: "⏰" });
+        } else if (threshold === 300) {
+          playChime(659, 0.6);
+          toast("⚠️ 5 minutes remaining! Finalize your deliverables.", { icon: "🚨" });
+        } else if (threshold === 60) {
+          playChime(880, 1.0);
+          toast("🚨 1 MINUTE REMAINING!", { icon: "🔥" });
         }
       }
-    }, 1000);
+    };
 
-    return () => clearInterval(interval);
-  }, [activeRound?.deadline, isPaused, roundOverrideSeconds, soundEnabled]);
+    tick();
+    const interval = setInterval(tick, 1000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [activeRoundId, roundDeadlineMs, isPaused, roundOverrideSeconds, soundEnabled]);
 
   // Organizer controls
   const handleTogglePause = () => {
@@ -242,10 +261,20 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
               <Sparkles className="h-3 w-3" /> Active Round Countdown
             </span>
             <span className="text-[10px] font-bold text-white px-2 py-0.5 rounded bg-secondary/20">
-              {activeRound?.title || "Round in Progress"}
+              {activeRound?.name || activeRound?.title || "Round in Progress"}
             </span>
           </div>
 
+          {roundDeadlineMs === null ? (
+            <div className="flex flex-col items-center justify-center text-center py-6 space-y-1">
+              <span className="text-sm font-bold text-slate-300">
+                {activeRound ? "No submission deadline set" : "No active round"}
+              </span>
+              <span className="text-[11px] text-slate-500">
+                {activeRound ? "The countdown starts once this round has a submission deadline." : "No round has been scheduled yet."}
+              </span>
+            </div>
+          ) : (
           <div className="flex items-center justify-center gap-2 sm:gap-4 py-2">
             <div className="flex flex-col items-center">
               <div className="w-16 sm:w-20 h-16 sm:h-18 bg-slate-900 border border-secondary/30 rounded-2xl flex items-center justify-center text-2xl sm:text-3xl font-black text-white font-mono shadow-inner">
@@ -270,6 +299,7 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
               <span className="text-[9px] uppercase font-bold text-slate-500 mt-1">Secs</span>
             </div>
           </div>
+          )}
         </div>
 
       </div>

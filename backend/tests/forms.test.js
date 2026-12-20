@@ -60,6 +60,7 @@ describe("Form response pagination and CSV streaming", () => {
 
   const mockForm = {
     _id: "form-1",
+    __v: 3,
     title: "Response export test",
     event: { _id: "event-1", organizer: "u-owner" },
     fields: [
@@ -160,6 +161,7 @@ describe("Form response pagination and CSV streaming", () => {
     };
 
     const app = express();
+    app.use(express.json());
     app.use("/api/forms", require("../routes/forms"));
     app.use(errorHandler);
 
@@ -198,6 +200,120 @@ describe("Form response pagination and CSV streaming", () => {
     lastSkip = null;
     lastLimit = null;
   };
+
+  const change = (method, body, user = "u-owner") => fetch(`${baseUrl}/api/forms/form-1`, {
+    method,
+    headers: { ...getHeaders(user), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  test("only the owning organizer or an admin can edit or archive", async () => {
+    for (const method of ["PATCH", "DELETE"]) {
+      assert.equal((await change(method, {}, "u-other")).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/forms/form-1`, { method })).status, 401);
+    }
+  });
+
+  test("rejects invalid definitions and injected state before writing", async () => {
+    const field = { type: "text", label: "Name" };
+    for (const patch of [
+      { version: { $ne: 3 }, title: "Changed" },
+      { title: " " }, { isPublished: "false" }, { event: "different" }, { archivedAt: null },
+      { fields: [] }, { fields: [field, { ...field, label: " Name " }] },
+      { fields: [{ label: "constructor", type: "text" }] },
+      { fields: [{ label: "Pick", type: "radio", options: [] }] },
+      { fields: [{ label: "Pick", type: "unsupported" }] },
+    ]) {
+      assert.equal((await change("PATCH", patch)).status, 400);
+    }
+  });
+
+  test("rejects duplicate or blank labels when creating a form", async (t) => {
+    t.mock.method(Event, "findById", () => makeQuery({ _id: "event-1", organizer: "u-owner" }));
+    const create = t.mock.method(Form, "create", async (payload) => payload);
+    const base = { title: "Registration", isPublished: true };
+    const field = (label) => ({ label, type: "text" });
+    for (const fields of [
+      [field("New Field"), field("New Field")],
+      [field(" Name "), field("Name")],
+      [field(""), field("Email")],
+      [field("   ")],
+      [field("constructor")],
+    ]) {
+      const response = await fetch(`${baseUrl}/api/forms/event/event-1`, {
+        method: "POST",
+        headers: { ...getHeaders("u-owner"), "Content-Type": "application/json" },
+        body: JSON.stringify({ ...base, fields }),
+      });
+      assert.equal(response.status, 400, JSON.stringify(fields));
+    }
+    assert.equal(create.mock.callCount(), 0);
+
+    const response = await fetch(`${baseUrl}/api/forms/event/event-1`, {
+      method: "POST",
+      headers: { ...getHeaders("u-owner"), "Content-Type": "application/json" },
+      body: JSON.stringify({ ...base, fields: [field(" Name "), field("Email")] }),
+    });
+    assert.equal(response.status, 201);
+    assert.deepEqual((await response.json()).form.fields.map(({ label }) => label), ["Name", "Email"]);
+    assert.equal(create.mock.callCount(), 1);
+  });
+
+  test("rejects publication of legacy forms containing duplicate labels", async (t) => {
+    t.mock.method(Form, "findById", () => makeQuery({
+      ...mockForm,
+      isPublished: false,
+      fields: [{ label: "New Field", type: "text" }, { label: "New Field", type: "text" }],
+    }));
+    const update = t.mock.method(Form, "findOneAndUpdate", async () => ({ isPublished: true }));
+    const response = await change("PATCH", { isPublished: true, version: 3 });
+    assert.equal(response.status, 400);
+    assert.equal(update.mock.callCount(), 0);
+  });
+
+  test("allows publication changes but preserves fields with prior responses", async (t) => {
+    const fields = [{ type: "text", label: "Question" }];
+    t.mock.method(FormResponse, "exists", async () => ({ _id: "saved" }));
+    const update = t.mock.method(Form, "findOneAndUpdate", async (_, changes) => changes.$set);
+    assert.equal((await change("PATCH", { fields })).status, 409);
+    assert.equal(update.mock.callCount(), 0);
+    const res = await change("PATCH", { title: " Corrected ", isPublished: false }, "u-admin");
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).form, { title: "Corrected", isPublished: false });
+  });
+
+  test("field updates check version and first-submission lock atomically", async (t) => {
+    t.mock.method(FormResponse, "exists", async () => null);
+    t.mock.method(Form, "findOneAndUpdate", async (filter, changes) => {
+      assert.deepEqual(filter.fieldsLocked, { $ne: true });
+      assert.equal(filter.archivedAt, null);
+      return filter.__v === 3 ? changes.$set : null;
+    });
+    const fields = [{ type: "email", label: " Contact " }];
+    assert.equal((await change("PATCH", { fields, version: 2 })).status, 409);
+    const res = await change("PATCH", { fields, version: 3, isPublished: true });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).form.fields[0], {
+      label: "Contact", type: "email", required: false, placeholder: "", options: [],
+    });
+  });
+
+  test("archive closes public access without deleting response history", async (t) => {
+    seedOrderedResponses();
+    t.mock.method(Form, "updateOne", async (filter, changes) => {
+      assert.equal(filter._id, mockForm._id);
+      assert.ok(changes.$set.archivedAt instanceof Date);
+      assert.equal(changes.$set.isPublished, false);
+    });
+    assert.equal((await change("DELETE")).status, 200);
+    t.mock.method(Form, "findById", () => makeQuery({ ...mockForm, archivedAt: new Date(), isPublished: true }));
+    assert.equal((await change("PATCH", { isPublished: true })).status, 409);
+    const url = `${baseUrl}/api/forms/form-1`;
+    assert.equal((await fetch(url)).status, 400);
+    assert.equal((await fetch(url + "/respond", { method: "POST" })).status, 400);
+    const history = await fetch(url + "/responses", { headers: getHeaders("u-owner") });
+    assert.equal((await history.json()).totalCount, 5);
+  });
 
   test("returns the requested page in stable submittedAt and _id order with metadata", async () => {
     seedOrderedResponses();
@@ -641,6 +757,7 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
       populate: async () => ({
         _id: "507f1f77bcf86cd799439011",
         title: "Feedback Form",
+        fieldsLocked: true,
         isPublished: true,
         fields: [
           { label: "Full Name", type: "text", required: true },

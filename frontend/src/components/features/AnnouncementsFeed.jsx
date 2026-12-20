@@ -1,10 +1,17 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import api from '../../services/api';
 import toast from 'react-hot-toast';
+import {
+  mergeLiveAnnouncement,
+  mergeFetchedAnnouncements,
+  subscribeToEventAnnouncements,
+} from '../../utils/announcementFeed';
 
-const AnnouncementsFeed = ({ eventId, isOrganizer }) => {
+const AnnouncementsFeed = ({ eventId, isOrganizer, socket }) => {
   const [announcements, setAnnouncements] = useState([]);
   const [loading, setLoading] = useState(true);
+  // Live announcements received while a REST fetch is in flight (null when idle)
+  const liveArrivalsRef = useRef(null);
   
   // Form state
   const [title, setTitle] = useState('');
@@ -23,12 +30,15 @@ const AnnouncementsFeed = ({ eventId, isOrganizer }) => {
 
     try {
       setLoading(true);
+      liveArrivalsRef.current = [];
       const { data } = await api.get(`/announcements/event/${eventId}`);
-      setAnnouncements(data.announcements || (Array.isArray(data) ? data : []));
+      const fetched = data.announcements || (Array.isArray(data) ? data : []);
+      setAnnouncements(mergeFetchedAnnouncements(fetched, liveArrivalsRef.current));
     } catch (error) {
       console.error('Error fetching announcements:', error);
       toast.error('Failed to load announcements');
     } finally {
+      liveArrivalsRef.current = null;
       setLoading(false);
     }
   }, [eventId]);
@@ -36,6 +46,17 @@ const AnnouncementsFeed = ({ eventId, isOrganizer }) => {
   useEffect(() => {
     fetchAnnouncements();
   }, [fetchAnnouncements]);
+
+  // Add announcements published from other sessions in real time.
+  // The server only delivers announcements for audiences this user may see.
+  useEffect(() => {
+    return subscribeToEventAnnouncements(socket, eventId, (announcement) => {
+      if (liveArrivalsRef.current) {
+        liveArrivalsRef.current.push(announcement);
+      }
+      setAnnouncements((current) => mergeLiveAnnouncement(current, announcement));
+    });
+  }, [socket, eventId]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

@@ -85,7 +85,7 @@ const ResetPassword = () => {
 
         {/* Error message alert box */}
         {errorMsg && (
-          <div className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+          <div role="alert" className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
             <ShieldAlert className="h-5 w-5 shrink-0" />
             <span>{errorMsg}</span>
           </div>
@@ -103,11 +103,11 @@ const ResetPassword = () => {
           <form onSubmit={handleSubmit} className="space-y-5">
             {/* New Password input field */}
             <div className="space-y-1 relative">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <label htmlFor="resetpassword-field-1" className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                 New Password
               </label>
               <div className="relative">
-                <input
+                <input id="resetpassword-field-1"
                   type={showPassword ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -129,10 +129,10 @@ const ResetPassword = () => {
 
             {/* Confirm Password input field */}
             <div className="space-y-1">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <label htmlFor="resetpassword-field-2" className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                 Confirm Password
               </label>
-              <input
+              <input id="resetpassword-field-2"
                 type={showPassword ? "text" : "password"}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}

@@ -134,7 +134,14 @@ function createScheduledEmailDispatcher(options = {}) {
     };
     const eligibleStates =
       source === "manual"
-        ? [{ status: "scheduled" }, { status: "failed" }, staleSending]
+        ? [
+            { status: "scheduled" },
+            { status: "failed" },
+            // A no-recipient dispatch delivered nothing, so Send Now may
+            // retry it once the audience has eligible recipients.
+            { status: "no_recipients" },
+            staleSending,
+          ]
         : [
             { status: "scheduled", scheduledAt: { $lte: now } },
             staleSending,
@@ -261,11 +268,11 @@ function createScheduledEmailDispatcher(options = {}) {
         await renewLease();
 
         if (recipients.length === 0) {
-          const completedAt = clock();
           const result = await Model.updateOne(lockFilter, {
             $set: {
-              status: "sent",
-              sentAt: completedAt,
+              // Zero resolved recipients is not a successful delivery.
+              status: "no_recipients",
+              sentAt: null,
               sentCount: 0,
               failedCount: 0,
               errorLog: "No recipients found for the selected audience.",
@@ -278,6 +285,7 @@ function createScheduledEmailDispatcher(options = {}) {
           return {
             claimed: true,
             completed: true,
+            noRecipients: true,
             scheduledEmail: await readLatest(),
           };
         }

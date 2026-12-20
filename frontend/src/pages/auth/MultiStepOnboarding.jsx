@@ -76,6 +76,8 @@ const MultiStepOnboarding = () => {
   const [currentStep, setCurrentStep] = useState(initialStep);
   const [userId, setUserId] = useState(userIdParam);
   const [loading, setLoading] = useState(false);
+  const [accessibleError, setAccessibleError] = useState("");
+  const reportError = (message) => { setAccessibleError(message); return toast.error(message); };
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
@@ -286,16 +288,17 @@ const MultiStepOnboarding = () => {
 
   // STEP 1 SUBMIT
   const handleStep1Submit = async (e) => {
+    setAccessibleError("");
     e.preventDefault();
-    if (!formData.name.trim()) return toast.error("Full name is required.");
-    if (!formData.email.trim() || !/\S+@\S+\.\S+/.test(formData.email)) return toast.error("Valid email address is required.");
+    if (!formData.name.trim()) return reportError("Full name is required.");
+    if (!formData.email.trim() || !/\S+@\S+\.\S+/.test(formData.email)) return reportError("Valid email address is required.");
 
     const fullPhone = formData.phone.trim() ? `${formData.countryCode}${formData.phone.replace(/^0+/, "")}` : "";
 
     if (!isOAuthUser) {
-      if (!formData.phone.trim() || formData.phone.length < 7) return toast.error("Valid mobile number is required.");
-      if (passwordStrength.score < 75) return toast.error("Password must be at least 8 chars with uppercase, number & symbol.");
-      if (formData.password !== formData.confirmPassword) return toast.error("Passwords do not match.");
+      if (!formData.phone.trim() || formData.phone.length < 7) return reportError("Valid mobile number is required.");
+      if (passwordStrength.score < 75) return reportError("Password must be at least 8 chars with uppercase, number & symbol.");
+      if (formData.password !== formData.confirmPassword) return reportError("Passwords do not match.");
     }
 
     setLoading(true);
@@ -342,7 +345,7 @@ const MultiStepOnboarding = () => {
         }
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Registration failed. Try again.");
+      reportError(err.response?.data?.message || "Registration failed. Try again.");
     } finally {
       setLoading(false);
     }
@@ -350,8 +353,9 @@ const MultiStepOnboarding = () => {
 
   // STEP 2 SUBMIT (Dual OTP Verification)
   const handleStep2Submit = async (e) => {
+    setAccessibleError("");
     e.preventDefault();
-    if (emailOtp.length !== 6) return toast.error("Please enter the complete 6-digit Email OTP.");
+    if (emailOtp.length !== 6) return reportError("Please enter the complete 6-digit Email OTP.");
 
     setLoading(true);
     try {
@@ -369,7 +373,7 @@ const MultiStepOnboarding = () => {
         setCurrentStep(3);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Invalid or expired OTP.");
+      reportError(err.response?.data?.message || "Invalid or expired OTP.");
     } finally {
       setLoading(false);
     }
@@ -387,7 +391,7 @@ const MultiStepOnboarding = () => {
         setCanResend(false);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to resend verification codes.");
+      reportError(err.response?.data?.message || "Failed to resend verification codes.");
     } finally {
       setLoading(false);
     }
@@ -395,11 +399,12 @@ const MultiStepOnboarding = () => {
 
   // STEP 3 SUBMIT (Academic / Organization Details)
   const handleStep3Submit = async (e) => {
+    setAccessibleError("");
     e.preventDefault();
     if (formData.role === "organizer") {
-      if (!orgData.organizationName.trim()) return toast.error("Organization name is required.");
+      if (!orgData.organizationName.trim()) return reportError("Organization name is required.");
     } else {
-      if (!academicData.college.trim()) return toast.error("College / University name is required.");
+      if (!academicData.college.trim()) return reportError("College / University name is required.");
     }
 
     setLoading(true);
@@ -417,7 +422,7 @@ const MultiStepOnboarding = () => {
         setCurrentStep(4);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to save details.");
+      reportError(err.response?.data?.message || "Failed to save details.");
     } finally {
       setLoading(false);
     }
@@ -425,6 +430,7 @@ const MultiStepOnboarding = () => {
 
   // STEP 4 SUBMIT (Professional Skills & Domains)
   const handleStep4Submit = async (e) => {
+    setAccessibleError("");
     e.preventDefault();
     setLoading(true);
     try {
@@ -440,7 +446,7 @@ const MultiStepOnboarding = () => {
         setCurrentStep(5);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to save skills.");
+      reportError(err.response?.data?.message || "Failed to save skills.");
     } finally {
       setLoading(false);
     }
@@ -452,7 +458,7 @@ const MultiStepOnboarding = () => {
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
-      return toast.error("Profile photo size must be under 5MB.");
+      return reportError("Profile photo size must be under 5MB.");
     }
 
     const reader = new FileReader();
@@ -482,7 +488,7 @@ const MultiStepOnboarding = () => {
         setShowWelcomeModal(true);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to complete account registration.");
+      reportError(err.response?.data?.message || "Failed to complete account registration.");
     } finally {
       setLoading(false);
     }
@@ -583,6 +589,7 @@ const MultiStepOnboarding = () => {
         {/* ---------------------------------------------------- */}
         {currentStep === 1 && (
           <form onSubmit={handleStep1Submit} className="space-y-5">
+            <div role="alert" className="text-sm text-red-400">{accessibleError}</div>
             <div>
               <h2 className="text-xl font-bold text-white flex items-center gap-2">
                 <span>Create Your Account</span>
@@ -624,8 +631,8 @@ const MultiStepOnboarding = () => {
 
             {/* Full Name */}
             <div className="space-y-1">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Full Name *</label>
-              <input
+              <label htmlFor="onboard-field-1" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Full Name *</label>
+              <input id="onboard-field-1"
                 type="text"
                 required
                 value={formData.name}
@@ -638,14 +645,14 @@ const MultiStepOnboarding = () => {
             {/* Email Address */}
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Email Address *</label>
+                <label htmlFor="onboard-field-2" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Email Address *</label>
                 {isOAuthUser && (
                   <span className="text-[10px] text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
                     ✓ Verified via Google
                   </span>
                 )}
               </div>
-              <input
+              <input id="onboard-field-2"
                 type="email"
                 required
                 disabled={isOAuthUser}
@@ -660,9 +667,9 @@ const MultiStepOnboarding = () => {
 
             {/* Mobile Number with Country Code */}
             <div className="space-y-1">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Mobile Number *</label>
+              <label htmlFor="onboard-phone" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Mobile Number *</label>
               <div className="flex gap-2">
-                <select
+                <select aria-label="Country calling code"
                   value={formData.countryCode}
                   onChange={(e) => setFormData({ ...formData, countryCode: e.target.value })}
                   className="bg-slate-900 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-slate-300 focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -673,7 +680,7 @@ const MultiStepOnboarding = () => {
                     </option>
                   ))}
                 </select>
-                <input
+                <input id="onboard-phone"
                   type="tel"
                   required
                   value={formData.phone}
@@ -689,7 +696,7 @@ const MultiStepOnboarding = () => {
               <>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Password *</label>
+                    <label htmlFor="onboard-field-3" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Password *</label>
                     {formData.password && (
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         Strength: <strong className="text-white">{passwordStrength.label}</strong>
@@ -697,7 +704,7 @@ const MultiStepOnboarding = () => {
                     )}
                   </div>
                   <div className="relative">
-                    <input
+                    <input id="onboard-field-3"
                       type={showPassword ? "text" : "password"}
                       required
                       value={formData.password}
@@ -724,9 +731,9 @@ const MultiStepOnboarding = () => {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Confirm Password *</label>
+                  <label htmlFor="onboard-field-4" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Confirm Password *</label>
                   <div className="relative">
-                    <input
+                    <input id="onboard-field-4"
                       type={showConfirmPassword ? "text" : "password"}
                       required
                       value={formData.confirmPassword}
@@ -781,6 +788,7 @@ const MultiStepOnboarding = () => {
         {/* ---------------------------------------------------- */}
         {currentStep === 2 && (
           <form onSubmit={handleStep2Submit} className="space-y-6">
+            <div role="alert" className="text-sm text-red-400">{accessibleError}</div>
             <div className="text-center">
               <div className="w-12 h-12 rounded-2xl bg-primary/10 border border-primary/20 text-primary flex items-center justify-center mx-auto mb-3">
                 <ShieldCheck className="h-6 w-6" />
@@ -794,11 +802,11 @@ const MultiStepOnboarding = () => {
             <div className="space-y-4 max-w-md mx-auto">
               {/* Email OTP Field */}
               <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                <label htmlFor="onboard-field-5" className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
                   <span>Email Verification Code *</span>
                   <span className="text-primary text-[10px]">Check Inbox / Spam</span>
                 </label>
-                <input
+                <input id="onboard-field-5"
                   type="text"
                   maxLength={6}
                   required
@@ -811,13 +819,13 @@ const MultiStepOnboarding = () => {
 
               {/* Mobile OTP Field */}
               <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                <label htmlFor="onboard-field-6" className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
                   <span>Mobile SMS Code</span>
                   <span className={`${smsEnabled ? "text-emerald-400" : "text-amber-400"} text-[10px]`}>
                     {smsEnabled ? "SMS Sent" : "Optional (SMS Service Disabled)"}
                   </span>
                 </label>
-                <input
+                <input id="onboard-field-6"
                   type="text"
                   maxLength={6}
                   value={mobileOtp}
@@ -882,6 +890,7 @@ const MultiStepOnboarding = () => {
         {/* ---------------------------------------------------- */}
         {currentStep === 3 && (
           <form onSubmit={handleStep3Submit} className="space-y-4">
+            <div role="alert" className="text-sm text-red-400">{accessibleError}</div>
             <div>
               <h2 className="text-xl font-bold text-white">
                 {formData.role === "organizer" ? "Organization Profile" : "Academic Background"}
@@ -897,8 +906,8 @@ const MultiStepOnboarding = () => {
               // ORGANIZER FORM
               <div className="space-y-4 pt-2">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Organization Name *</label>
-                  <input
+                  <label htmlFor="onboard-field-7" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Organization Name *</label>
+                  <input id="onboard-field-7"
                     type="text"
                     required
                     value={orgData.organizationName}
@@ -910,8 +919,8 @@ const MultiStepOnboarding = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Organization Type</label>
-                    <select
+                    <label htmlFor="onboard-field-8" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Organization Type</label>
+                    <select id="onboard-field-8"
                       value={orgData.organizationType}
                       onChange={(e) => setOrgData({ ...orgData, organizationType: e.target.value })}
                       className="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-slate-300 focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -923,8 +932,8 @@ const MultiStepOnboarding = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Your Designation / Role</label>
-                    <input
+                    <label htmlFor="onboard-field-9" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Your Designation / Role</label>
+                    <input id="onboard-field-9"
                       type="text"
                       value={orgData.designation}
                       onChange={(e) => setOrgData({ ...orgData, designation: e.target.value })}
@@ -935,8 +944,8 @@ const MultiStepOnboarding = () => {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Website URL (Optional)</label>
-                  <input
+                  <label htmlFor="onboard-field-10" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Website URL (Optional)</label>
+                  <input id="onboard-field-10"
                     type="url"
                     value={orgData.organizationWebsite}
                     onChange={(e) => setOrgData({ ...orgData, organizationWebsite: e.target.value })}
@@ -947,8 +956,8 @@ const MultiStepOnboarding = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">City</label>
-                    <input
+                    <label htmlFor="onboard-field-11" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">City</label>
+                    <input id="onboard-field-11"
                       type="text"
                       value={orgData.city}
                       onChange={(e) => setOrgData({ ...orgData, city: e.target.value })}
@@ -957,8 +966,8 @@ const MultiStepOnboarding = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">State</label>
-                    <input
+                    <label htmlFor="onboard-field-12" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">State</label>
+                    <input id="onboard-field-12"
                       type="text"
                       value={orgData.state}
                       onChange={(e) => setOrgData({ ...orgData, state: e.target.value })}
@@ -967,8 +976,8 @@ const MultiStepOnboarding = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">GST / Tax ID (Optional)</label>
-                    <input
+                    <label htmlFor="onboard-field-13" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">GST / Tax ID (Optional)</label>
+                    <input id="onboard-field-13"
                       type="text"
                       value={orgData.gstNumber}
                       onChange={(e) => setOrgData({ ...orgData, gstNumber: e.target.value })}
@@ -983,8 +992,8 @@ const MultiStepOnboarding = () => {
               <div className="space-y-4 pt-2">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Degree / Course *</label>
-                    <select
+                    <label htmlFor="onboard-field-14" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Degree / Course *</label>
+                    <select id="onboard-field-14"
                       value={academicData.degree}
                       onChange={(e) => setAcademicData({ ...academicData, degree: e.target.value })}
                       className="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-slate-300 focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -994,8 +1003,8 @@ const MultiStepOnboarding = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Specialization / Branch *</label>
-                    <select
+                    <label htmlFor="onboard-field-15" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Specialization / Branch *</label>
+                    <select id="onboard-field-15"
                       value={academicData.branch}
                       onChange={(e) => setAcademicData({ ...academicData, branch: e.target.value })}
                       className="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-slate-300 focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -1007,8 +1016,8 @@ const MultiStepOnboarding = () => {
 
                 {/* College Searchable Dropdown + Manual Entry */}
                 <div className="space-y-1 relative">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">College / University Name *</label>
-                  <input
+                  <label htmlFor="onboard-field-16" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">College / University Name *</label>
+                  <input id="onboard-field-16"
                     type="text"
                     required
                     value={academicData.college}
@@ -1049,8 +1058,8 @@ const MultiStepOnboarding = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Year of Study</label>
-                    <select
+                    <label htmlFor="onboard-field-17" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Year of Study</label>
+                    <select id="onboard-field-17"
                       value={academicData.yearOfStudy}
                       onChange={(e) => setAcademicData({ ...academicData, yearOfStudy: e.target.value })}
                       className="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-slate-300 focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -1062,8 +1071,8 @@ const MultiStepOnboarding = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Graduation Year</label>
-                    <input
+                    <label htmlFor="onboard-field-18" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Graduation Year</label>
+                    <input id="onboard-field-18"
                       type="number"
                       min={2020}
                       max={2032}
@@ -1076,8 +1085,8 @@ const MultiStepOnboarding = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">City</label>
-                    <input
+                    <label htmlFor="onboard-field-19" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">City</label>
+                    <input id="onboard-field-19"
                       type="text"
                       value={academicData.city}
                       onChange={(e) => setAcademicData({ ...academicData, city: e.target.value })}
@@ -1086,8 +1095,8 @@ const MultiStepOnboarding = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">State</label>
-                    <input
+                    <label htmlFor="onboard-field-20" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">State</label>
+                    <input id="onboard-field-20"
                       type="text"
                       value={academicData.state}
                       onChange={(e) => setAcademicData({ ...academicData, state: e.target.value })}
@@ -1096,8 +1105,8 @@ const MultiStepOnboarding = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Country</label>
-                    <input
+                    <label htmlFor="onboard-field-21" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Country</label>
+                    <input id="onboard-field-21"
                       type="text"
                       value={academicData.country}
                       onChange={(e) => setAcademicData({ ...academicData, country: e.target.value })}
@@ -1134,6 +1143,7 @@ const MultiStepOnboarding = () => {
         {/* ---------------------------------------------------- */}
         {currentStep === 4 && (
           <form onSubmit={handleStep4Submit} className="space-y-5">
+            <div role="alert" className="text-sm text-red-400">{accessibleError}</div>
             <div>
               <h2 className="text-xl font-bold text-white">
                 {formData.role === "organizer" ? "Host Description & Expectations" : "Skills & Professional Footprint"}
@@ -1149,8 +1159,8 @@ const MultiStepOnboarding = () => {
               // ORGANIZER STEP 4
               <div className="space-y-4 pt-2">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Organization Bio / Description</label>
-                  <textarea
+                  <label htmlFor="onboard-field-22" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Organization Bio / Description</label>
+                  <textarea id="onboard-field-22"
                     rows={3}
                     value={profileData.organizationDescription}
                     onChange={(e) => setProfileData({ ...profileData, organizationDescription: e.target.value })}
@@ -1161,8 +1171,8 @@ const MultiStepOnboarding = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Previous Events Hosted</label>
-                    <input
+                    <label htmlFor="onboard-field-23" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Previous Events Hosted</label>
+                    <input id="onboard-field-23"
                       type="number"
                       min={0}
                       value={profileData.previousEventsCount}
@@ -1171,8 +1181,8 @@ const MultiStepOnboarding = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Expected Monthly Events</label>
-                    <select
+                    <label htmlFor="onboard-field-24" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Expected Monthly Events</label>
+                    <select id="onboard-field-24"
                       value={profileData.expectedMonthlyEvents}
                       onChange={(e) => setProfileData({ ...profileData, expectedMonthlyEvents: e.target.value })}
                       className="w-full bg-slate-900 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-slate-300 focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -1190,11 +1200,11 @@ const MultiStepOnboarding = () => {
                 {/* Social Profiles */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <label htmlFor="onboard-field-25" className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                       <Linkedin className="h-3.5 w-3.5 text-blue-400" />
                       <span>LinkedIn URL</span>
                     </label>
-                    <input
+                    <input id="onboard-field-25"
                       type="url"
                       value={profileData.linkedinUrl}
                       onChange={(e) => setProfileData({ ...profileData, linkedinUrl: e.target.value })}
@@ -1204,11 +1214,11 @@ const MultiStepOnboarding = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <label htmlFor="onboard-field-26" className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                       <Github className="h-3.5 w-3.5 text-purple-400" />
                       <span>GitHub URL</span>
                     </label>
-                    <input
+                    <input id="onboard-field-26"
                       type="url"
                       value={profileData.githubUrl}
                       onChange={(e) => setProfileData({ ...profileData, githubUrl: e.target.value })}
@@ -1218,11 +1228,11 @@ const MultiStepOnboarding = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <label htmlFor="onboard-field-27" className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                       <Globe className="h-3.5 w-3.5 text-emerald-400" />
                       <span>Portfolio / Website</span>
                     </label>
-                    <input
+                    <input id="onboard-field-27"
                       type="url"
                       value={profileData.portfolioUrl}
                       onChange={(e) => setProfileData({ ...profileData, portfolioUrl: e.target.value })}
@@ -1234,16 +1244,16 @@ const MultiStepOnboarding = () => {
 
                 {/* Technical Skills Tags Multi-Select */}
                 <div className="space-y-2">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-                    <span>Technical Skills (Select all that apply)</span>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                    <span id="onboard-skills">Technical Skills (Select all that apply)</span>
                     <span className="text-primary text-[10px]">{profileData.skills.length} selected</span>
-                  </label>
-                  <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-1 bg-slate-900/40 rounded-xl border border-white/5">
+                  </div>
+                  <div role="group" aria-labelledby="onboard-skills" className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-1 bg-slate-900/40 rounded-xl border border-white/5">
                     {SKILL_OPTIONS.map((skill) => {
                       const isSelected = profileData.skills.includes(skill);
                       return (
                         <button
-                          key={skill}
+                          key={skill} aria-pressed={isSelected}
                           type="button"
                           onClick={() => toggleSkill(skill)}
                           className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
@@ -1261,16 +1271,16 @@ const MultiStepOnboarding = () => {
 
                 {/* Domain Interests */}
                 <div className="space-y-2">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-                    <span>Domain Interests</span>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                    <span id="onboard-domains">Domain Interests</span>
                     <span className="text-secondary text-[10px]">{profileData.domainInterests.length} selected</span>
-                  </label>
-                  <div className="flex flex-wrap gap-2">
+                  </div>
+                  <div role="group" aria-labelledby="onboard-domains" className="flex flex-wrap gap-2">
                     {DOMAIN_OPTIONS.map((domain) => {
                       const isSelected = profileData.domainInterests.includes(domain);
                       return (
                         <button
-                          key={domain}
+                          key={domain} aria-pressed={isSelected}
                           type="button"
                           onClick={() => toggleDomain(domain)}
                           className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
@@ -1298,7 +1308,7 @@ const MultiStepOnboarding = () => {
                   <label className="relative inline-flex items-center cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={profileData.lookingForTeam}
+                      aria-label="Looking for a team" checked={profileData.lookingForTeam}
                       onChange={(e) => setProfileData({ ...profileData, lookingForTeam: e.target.checked })}
                       className="sr-only peer"
                     />
@@ -1308,10 +1318,10 @@ const MultiStepOnboarding = () => {
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Short Bio (160 max)</label>
+                    <label htmlFor="onboard-bio" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Short Bio (160 max)</label>
                     <span className="text-[10px] text-slate-500">{profileData.bio.length} / 160</span>
                   </div>
-                  <input
+                  <input id="onboard-bio"
                     type="text"
                     maxLength={160}
                     value={profileData.bio}
@@ -1370,7 +1380,7 @@ const MultiStepOnboarding = () => {
                 <label className="absolute inset-0 bg-black/60 rounded-2xl opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center cursor-pointer transition-opacity text-white text-[10px] font-bold gap-1">
                   <Camera className="h-4 w-4" />
                   <span>Upload</span>
-                  <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
+                  <input type="file" accept="image/*" onChange={handleAvatarChange} className="sr-only" />
                 </label>
               </div>
 
@@ -1379,7 +1389,7 @@ const MultiStepOnboarding = () => {
                 <div className="text-xs text-slate-400">PNG, JPG or WebP up to 5MB. Circular cropping automatically applied.</div>
                 <label className="inline-block px-4 py-1.5 rounded-lg border border-primary/40 bg-primary/10 text-primary font-bold text-xs cursor-pointer hover:bg-primary/20 transition-colors mt-1">
                   Choose Photo
-                  <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
+                  <input type="file" accept="image/*" onChange={handleAvatarChange} className="sr-only" />
                 </label>
               </div>
             </div>
