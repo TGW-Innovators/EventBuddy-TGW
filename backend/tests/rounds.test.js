@@ -1229,6 +1229,7 @@ describe("Round Date Ordering & Validation Tests", () => {
 
     assert.equal(res.status, 201);
     const data = await res.json();
+    assert.equal(data.round.schedulePaused, false);
     assert.equal(data.round.submissionDeadline, null);
   });
 
@@ -1248,6 +1249,11 @@ describe("Round Date Ordering & Validation Tests", () => {
       save: async () => { },
     };
     Round.findById = () => makeQuery(storedRound);
+
+    const invalidPause = await fetch(`${baseUrl}/api/rounds/r-edit`, {
+      method: "PUT", headers, body: JSON.stringify({ schedulePaused: "false" }),
+    });
+    assert.equal(invalidPause.status, 400);
 
     const badStartRes = await fetch(`${baseUrl}/api/rounds/r-edit`, {
       method: "PUT",
@@ -1275,11 +1281,13 @@ describe("Round Date Ordering & Validation Tests", () => {
       headers,
       body: JSON.stringify({
         endDate: "2026-06-10T10:00:00Z",
+        schedulePaused: true,
         submissionDeadline: "",
       }),
     });
     assert.equal(validRes.status, 200);
     const data = await validRes.json();
+    assert.equal(data.round.schedulePaused, true);
     assert.equal(data.round.submissionDeadline, null);
 
     // Reject impossible calendar dates on PUT
@@ -1305,5 +1313,124 @@ describe("Round Date Ordering & Validation Tests", () => {
       });
       assert.equal(badCalendarPost.status, 400);
     }
+  });
+});
+
+
+describe("Round Creation Status Tests", () => {
+  let server;
+  let baseUrl;
+  let createCalls;
+  const orig = {
+    UserFindById: User.findById,
+    EventFindById: Event.findById,
+    RoundFindOne: Round.findOne,
+    RoundCreate: Round.create,
+  };
+  const eventId = "507f1f77bcf86cd799439011";
+
+  const orgToken = () =>
+    jwt.sign(
+      { id: "u-org" },
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars",
+      { expiresIn: "1h" }
+    );
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars";
+
+    User.findById = (id) =>
+      makeQuery(
+        id === "u-org"
+          ? { _id: "u-org", role: "organizer", email: "org@eb.test", isVerified: true }
+          : null
+      );
+    Event.findById = (id) =>
+      makeQuery(id === eventId ? { _id: eventId, organizer: "u-org" } : null);
+    Round.findOne = () => ({
+      sort() {
+        return this;
+      },
+      select() {
+        return this;
+      },
+      lean: async () => null,
+    });
+    // Build a real Round document so the schema default and enum apply.
+    Round.create = async (doc) => {
+      createCalls.push(doc);
+      const round = new Round(doc);
+      await round.validate();
+      return round;
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use("/api/rounds", require("../routes/rounds"));
+    app.use(errorHandler);
+
+    await new Promise((resolve) => {
+      server = app.listen(0, () => {
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  beforeEach(() => {
+    createCalls = [];
+  });
+
+  after(async () => {
+    User.findById = orig.UserFindById;
+    Event.findById = orig.EventFindById;
+    Round.findOne = orig.RoundFindOne;
+    Round.create = orig.RoundCreate;
+    if (server) await new Promise((resolve) => server.close(resolve));
+  });
+
+  async function postRound(body) {
+    const res = await fetch(`${baseUrl}/api/rounds/event/${eventId}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${orgToken()}`,
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() };
+  }
+
+  test("POST /api/rounds/event/:eventId defaults status to upcoming when omitted", async () => {
+    const res = await postRound({ name: "Qualifier" });
+
+    assert.equal(res.status, 201);
+    assert.equal(res.json.round.status, "upcoming");
+    assert.equal(Object.hasOwn(createCalls[0], "status"), false);
+  });
+
+  test("POST /api/rounds/event/:eventId persists a valid selected status", async () => {
+    const res = await postRound({ name: "Live Round", status: "active" });
+
+    assert.equal(res.status, 201);
+    assert.equal(res.json.round.status, "active");
+    assert.equal(createCalls[0].status, "active");
+
+    for (const status of ["upcoming", "completed", "cancelled"]) {
+      const other = await postRound({ name: `Round ${status}`, status });
+      assert.equal(other.status, 201);
+      assert.equal(other.json.round.status, status);
+    }
+  });
+
+  test("POST /api/rounds/event/:eventId rejects invalid status values with 400 before creating", async () => {
+    for (const status of ["live", "ACTIVE", "", null, 1, ["active"], { $ne: "upcoming" }]) {
+      const res = await postRound({ name: "Bad Status", status });
+      assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(status)}`);
+      assert.equal(res.json.success, false);
+      assert.match(res.json.message, /Invalid round status/);
+    }
+    assert.equal(createCalls.length, 0);
   });
 });

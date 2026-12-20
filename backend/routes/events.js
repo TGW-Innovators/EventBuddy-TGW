@@ -12,11 +12,50 @@ const emailService = require("../utils/emailService");
 const { promoteWaitlistedRegistrations } = require("../utils/waitlistService");
 
 const NEARBY_RESULTS_LIMIT = 100;
+const DEFAULT_DISCOVERY_PAGE_SIZE = 10;
+const MAX_DISCOVERY_PAGE_SIZE = 50;
 const PUBLIC_DISCOVERY_STATUSES = new Set(["published", "ongoing", "completed"]);
 const PUBLIC_DISCOVERY_CATEGORIES = new Set(Event.schema.path("category").enumValues);
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Parses an optional pagination query value as a positive integer.
+ * Returns { value } on success or { error } with a client-facing message.
+ */
+function parsePaginationParam(raw, name, { defaultValue, max } = {}) {
+  if (raw === undefined || raw === "") return { value: defaultValue };
+
+  const text = typeof raw === "string" ? raw.trim() : null;
+  const value = text !== null && /^\d+$/.test(text) ? Number(text) : NaN;
+
+  if (!Number.isSafeInteger(value) || value < 1) {
+    return { error: `${name} must be a positive integer.` };
+  }
+  if (max !== undefined && value > max) {
+    return { error: `${name} must not exceed ${max}.` };
+  }
+  return { value };
+}
+
+/**
+ * Counts tracks for many events with one grouped query instead of one
+ * countDocuments call per event. Returns a Map of event id string -> count.
+ */
+async function getTrackCountsByEvent(eventIds) {
+  const counts = new Map();
+  if (eventIds.length === 0) return counts;
+
+  const rows = await Track.aggregate([
+    { $match: { event: { $in: eventIds } } },
+    { $group: { _id: "$event", count: { $sum: 1 } } },
+  ]);
+  for (const row of rows) {
+    counts.set(String(row._id), row.count);
+  }
+  return counts;
 }
 
 async function notifyPromotedWaitlistRegistrations(registrations, eventTitle) {
@@ -83,7 +122,13 @@ const eventValidationSchema = z.object({
   eventStart: z.string().min(1, "Event start date is required"),
   eventEnd: z.string().min(1, "Event end date is required"),
   submissionDeadline: z.string().nullable().optional(),
-  maxParticipants: z.number().nullable().optional(),
+  // null / 0 mean unlimited capacity; negative values are never valid.
+  maxParticipants: z
+    .number()
+    .int("Maximum participants must be a whole number")
+    .min(0, "Maximum participants cannot be negative")
+    .nullable()
+    .optional(),
   status: z.enum(["draft", "published", "ongoing", "completed", "cancelled"]).optional().default("draft"),
   visibility: z.enum(["public", "private"]).optional().default("public"),
   allowSolo: z.boolean().optional().default(true),
@@ -170,8 +215,18 @@ router.post("/", protect, authorize("organizer", "admin"), async (req, res, next
 router.get("/", async (req, res, next) => {
   try {
     const { category, search, status } = req.query;
-    const page = parseInt(req.query.page, 10) || 1;
-    const limit = parseInt(req.query.limit, 10) || 10;
+
+    const pageParam = parsePaginationParam(req.query.page, "Page", { defaultValue: 1 });
+    if (pageParam.error) return next(new AppError(pageParam.error, 400));
+
+    const limitParam = parsePaginationParam(req.query.limit, "Limit", {
+      defaultValue: DEFAULT_DISCOVERY_PAGE_SIZE,
+      max: MAX_DISCOVERY_PAGE_SIZE,
+    });
+    if (limitParam.error) return next(new AppError(limitParam.error, 400));
+
+    const page = pageParam.value;
+    const limit = limitParam.value;
     const skip = (page - 1) * limit;
 
     if (status !== undefined && typeof status !== "string") {
@@ -215,15 +270,11 @@ router.get("/", async (req, res, next) => {
       .skip(skip)
       .limit(limit);
 
-    const eventsWithTrackCount = await Promise.all(
-      events.map(async (event) => {
-        const trackCount = await Track.countDocuments({ event: event._id });
-        return {
-          ...event.toObject(),
-          trackCount
-        };
-      })
-    );
+    const trackCounts = await getTrackCountsByEvent(events.map((event) => event._id));
+    const eventsWithTrackCount = events.map((event) => ({
+      ...event.toObject(),
+      trackCount: trackCounts.get(String(event._id)) || 0,
+    }));
 
     res.status(200).json({
       success: true,
@@ -387,6 +438,34 @@ router.get("/organizer", protect, authorize("organizer", "admin"), async (req, r
   }
 });
 
+// Registration states that mean a participant is still taking part in an event
+// (same set the registration routes treat as blocking a new registration).
+const ACTIVE_REGISTRATION_STATUSES = ["pending", "registered", "waitlisted"];
+
+/**
+ * Filter for registrations that mean the user has already joined an event: an active
+ * registration they lead, or an active registration listing them as an accepted team
+ * member (matched by user id or email). Cancelled registrations and pending or declined
+ * team invitations do not count.
+ */
+function joinedEventRegistrationFilter(user) {
+  const email = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
+  return {
+    status: { $in: ACTIVE_REGISTRATION_STATUSES },
+    $or: [
+      { participant: user._id },
+      {
+        teamMembers: {
+          $elemMatch: {
+            status: "accepted",
+            $or: [{ user: user._id }, ...(email ? [{ email }] : [])],
+          },
+        },
+      },
+    ],
+  };
+}
+
 // @route   GET /api/events/recommended
 // @desc    AI-powered event recommendations for a participant based on their skills
 router.get("/recommended", protect, authorize("participant"), async (req, res, next) => {
@@ -395,9 +474,9 @@ router.get("/recommended", protect, authorize("participant"), async (req, res, n
     const user = await User.findById(req.user._id);
     const skills = user?.skills || [];
     
-    // Find published events the user is NOT already registered for
+    // Find published events the user has not already joined (as leader or accepted team member)
     const Registration = require("../models/Registration");
-    const registeredEventIds = (await Registration.find({ participant: req.user._id }).select("event")).map(r => r.event.toString());
+    const registeredEventIds = await Registration.distinct("event", joinedEventRegistrationFilter(req.user));
     
     const events = await Event.find({
       status: { $in: ["published", "ongoing"] },
@@ -899,3 +978,7 @@ router.delete("/:id/judges/:email", protect, authorize("organizer", "admin"), as
 });
 
 module.exports = router;
+module.exports.ACTIVE_REGISTRATION_STATUSES = ACTIVE_REGISTRATION_STATUSES;
+module.exports.joinedEventRegistrationFilter = joinedEventRegistrationFilter;
+module.exports.DEFAULT_DISCOVERY_PAGE_SIZE = DEFAULT_DISCOVERY_PAGE_SIZE;
+module.exports.MAX_DISCOVERY_PAGE_SIZE = MAX_DISCOVERY_PAGE_SIZE;

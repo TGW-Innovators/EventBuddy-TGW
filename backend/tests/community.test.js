@@ -365,6 +365,7 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
   const originalPollFind = Poll.find;
   const originalPollFindById = Poll.findById;
   const originalPollCreate = Poll.create;
+  const originalCastVote = Poll.castVote;
 
   before(async () => {
     User.findById = (id) => makeQuery(mockUsers[id?.toString()] || null);
@@ -520,6 +521,15 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       const p = mockPolls.find((pol) => pol._id === id);
       return makeQuery(p || null);
     };
+    Poll.castVote = async (poll, userId, optionId) => {
+      const stored = mockPolls.find(p => p._id === poll._id);
+      if (!stored || stored.isClosed || !stored.options.some(o => o.id === optionId)) return null;
+      stored.options = stored.options.map(o => ({
+        ...o,
+        votes: [...o.votes.filter(v => v !== userId), ...(o.id === optionId ? [userId] : [])],
+      }));
+      return { ...stored, options: stored.options.map(o => ({ ...o, votes: [...o.votes] })) };
+    };
     Poll.create = async (payload) => {
       const doc = {
         _id: `poll-${mockPolls.length + 1}`,
@@ -581,6 +591,7 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     Poll.find = originalPollFind;
     Poll.findById = originalPollFindById;
     Poll.create = originalPollCreate;
+    Poll.castVote = originalCastVote;
 
     if (server) {
       await new Promise((resolve) => server.close(resolve));

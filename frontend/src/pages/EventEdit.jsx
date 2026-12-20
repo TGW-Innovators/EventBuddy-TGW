@@ -11,6 +11,9 @@ import EvaluationRubricEditor from "../components/features/EvaluationRubricEdito
 import RoundManager from "../components/features/RoundManager";
 import { formatEventDateInputs, resolveEventDateInputs } from "../utils/eventDateInputs";
 
+import SubmissionLoadMore from "../components/features/SubmissionLoadMore";
+import { mergeSubmissionPage, SUBMISSION_PAGE_SIZE } from "../utils/submissionPages.js";
+
 const EventEdit = () => {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -56,6 +59,8 @@ const EventEdit = () => {
   // Submissions State
   const [submissions, setSubmissions] = useState([]);
   const [submissionsLoading, setSubmissionsLoading] = useState(false);
+  const [pagination, setPagination] = useState({ currentPage: 0, totalPages: 0, totalCount: 0 });
+  const submissionRequest = useRef(0);
   const [submissionFilter, setSubmissionFilter] = useState("all");
 
   // Shortlisting & Screening State
@@ -105,17 +110,19 @@ const EventEdit = () => {
     }
   };
 
-  const fetchSubmissions = async () => {
+  const fetchSubmissions = async (page = 1) => {
+    const request = ++submissionRequest.current;
     try {
       setSubmissionsLoading(true);
-      const res = await api.get(`/submissions/event/${id}`);
-      if (res.data && res.data.success) {
-        setSubmissions(res.data.submissions);
-      }
+      const { data } = await api.get(`/submissions/event/${id}`, { params: { page, limit: SUBMISSION_PAGE_SIZE } });
+      if (request !== submissionRequest.current) return;
+      const rows = mergeSubmissionPage(page === 1 ? [] : submissions, data);
+      setSubmissions(rows);
+      setPagination({ currentPage: data.currentPage, totalPages: data.totalPages, totalCount: data.totalCount });
     } catch (err) {
-      toast.error("Failed to retrieve submissions.");
+      if (request === submissionRequest.current) toast.error("Failed to retrieve submissions. Please retry.");
     } finally {
-      setSubmissionsLoading(false);
+      if (request === submissionRequest.current) setSubmissionsLoading(false);
     }
   };
 
@@ -125,8 +132,11 @@ const EventEdit = () => {
 
   useEffect(() => {
     if (activeTab === "submissions") {
+      setSubmissions([]);
+      setPagination({ currentPage: 0, totalPages: 0, totalCount: 0 });
       fetchSubmissions();
     }
+    return () => { submissionRequest.current++; };
   }, [activeTab, id]);
 
   const handleChange = (e) => {
@@ -426,7 +436,7 @@ const EventEdit = () => {
                   : "text-slate-400 hover:text-white"
               }`}
             >
-              Submissions ({submissions.length})
+              Submissions ({pagination.totalCount})
             </button>
           </div>
         </div>
@@ -452,17 +462,17 @@ const EventEdit = () => {
             {/* Left Column Form */}
             <div className="lg:col-span-2 space-y-6">
               {errorMsg && (
-                <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+                <div role="alert" id="edit-error" className="p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
                   {errorMsg}
                 </div>
               )}
 
-              <form onSubmit={handleUpdateEvent} className="glass-card p-6 sm:p-8 space-y-6">
+              <form onSubmit={handleUpdateEvent} aria-describedby={errorMsg ? "edit-error" : undefined} className="glass-card p-6 sm:p-8 space-y-6">
                 <h3 className="text-lg font-bold text-primary pb-2 border-b border-white/5">1. Details</h3>
                 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Title</label>
-                  <input
+                  <label htmlFor="edit-field-1" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Title</label>
+                  <input id="edit-field-1"
                     type="text"
                     name="title"
                     value={formData.title}
@@ -474,8 +484,8 @@ const EventEdit = () => {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Description</label>
-                  <textarea
+                  <label htmlFor="edit-field-2" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Description</label>
+                  <textarea id="edit-field-2"
                     name="description"
                     value={formData.description}
                     onChange={handleChange}
@@ -488,8 +498,8 @@ const EventEdit = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Category</label>
-                    <select
+                    <label htmlFor="edit-field-3" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Category</label>
+                    <select id="edit-field-3"
                       name="category"
                       value={formData.category}
                       onChange={handleChange}
@@ -506,8 +516,8 @@ const EventEdit = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Format</label>
-                    <select
+                    <label htmlFor="edit-field-4" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Format</label>
+                    <select id="edit-field-4"
                       name="eventType"
                       value={formData.eventType}
                       onChange={handleChange}
@@ -523,10 +533,10 @@ const EventEdit = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Venue</label>
+                    <label htmlFor="edit-field-5" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Venue</label>
                     <div className="relative">
                       <MapPin className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
-                      <input
+                      <input id="edit-field-5"
                         type="text"
                         name="location"
                         value={formData.location}
@@ -538,10 +548,10 @@ const EventEdit = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Virtual Link</label>
+                    <label htmlFor="edit-field-6" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Virtual Link</label>
                     <div className="relative">
                       <LinkIcon className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
-                      <input
+                      <input id="edit-field-6"
                         type="url"
                         name="virtualLink"
                         value={formData.virtualLink}
@@ -557,8 +567,8 @@ const EventEdit = () => {
                 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event Start</label>
-                    <input
+                    <label htmlFor="edit-field-7" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event Start</label>
+                    <input id="edit-field-7"
                       type="datetime-local"
                       name="eventStart"
                       value={formData.eventStart}
@@ -570,8 +580,8 @@ const EventEdit = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event End</label>
-                    <input
+                    <label htmlFor="edit-field-8" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event End</label>
+                    <input id="edit-field-8"
                       type="datetime-local"
                       name="eventEnd"
                       value={formData.eventEnd}
@@ -585,8 +595,8 @@ const EventEdit = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Open</label>
-                    <input
+                    <label htmlFor="edit-field-9" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Open</label>
+                    <input id="edit-field-9"
                       type="datetime-local"
                       name="registrationStart"
                       value={formData.registrationStart}
@@ -597,8 +607,8 @@ const EventEdit = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Close</label>
-                    <input
+                    <label htmlFor="edit-field-10" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Close</label>
+                    <input id="edit-field-10"
                       type="datetime-local"
                       name="registrationEnd"
                       value={formData.registrationEnd}
@@ -611,8 +621,8 @@ const EventEdit = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Submission Deadline</label>
-                    <input
+                    <label htmlFor="edit-field-11" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Submission Deadline</label>
+                    <input id="edit-field-11"
                       type="datetime-local"
                       name="submissionDeadline"
                       value={formData.submissionDeadline}
@@ -623,10 +633,10 @@ const EventEdit = () => {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Max Slots</label>
+                    <label htmlFor="edit-field-12" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Max Slots</label>
                     <div className="relative">
                       <Users className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
-                      <input
+                      <input id="edit-field-12"
                         type="number"
                         name="maxParticipants"
                         value={formData.maxParticipants}
@@ -645,8 +655,8 @@ const EventEdit = () => {
                 </h3>
                 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Visibility</label>
-                  <select
+                  <label htmlFor="edit-field-13" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Visibility</label>
+                  <select id="edit-field-13"
                     name="visibility"
                     value={formData.visibility}
                     onChange={handleChange}
@@ -705,8 +715,8 @@ const EventEdit = () => {
                 {formData.allowTeam && (
                   <div className="bg-slate-950/60 border border-secondary/20 p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 gap-4 animate-in fade-in slide-in-from-top-2 duration-200">
                     <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Min Team Members</label>
-                      <input
+                      <label htmlFor="edit-field-14" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Min Team Members</label>
+                      <input id="edit-field-14"
                         type="number"
                         name="minTeamSize"
                         value={formData.minTeamSize}
@@ -717,8 +727,8 @@ const EventEdit = () => {
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Max Team Members</label>
-                      <input
+                      <label htmlFor="edit-field-15" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Max Team Members</label>
+                      <input id="edit-field-15"
                         type="number"
                         name="maxTeamSize"
                         value={formData.maxTeamSize}
@@ -763,13 +773,13 @@ const EventEdit = () => {
                           <div className="space-y-2.5 w-full">
                             <input
                               type="text"
-                              value={editTrackName}
+                              aria-label="Edit track name" value={editTrackName}
                               onChange={(e) => setEditTrackName(e.target.value)}
                               className="w-full text-xs rounded-lg bg-slate-800 border border-white/10 px-2.5 py-1.5 text-white focus:outline-none focus:border-primary"
                               placeholder="Track name"
                             />
                             <textarea
-                              value={editTrackDescription}
+                              aria-label="Edit track description" value={editTrackDescription}
                               onChange={(e) => setEditTrackDescription(e.target.value)}
                               className="w-full text-xs rounded-lg bg-slate-800 border border-white/10 px-2.5 py-1.5 text-white focus:outline-none focus:border-primary"
                               placeholder="Description"
@@ -830,14 +840,14 @@ const EventEdit = () => {
                   
                   <input
                     type="text"
-                    value={trackName}
+                    aria-label="Track name" value={trackName}
                     onChange={(e) => setTrackName(e.target.value)}
                     placeholder="Track name (e.g. AI track)"
                     className="w-full text-xs rounded-xl bg-slate-900/50 border border-white/10 px-3 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-primary transition-all duration-200"
                   />
 
                   <textarea
-                    value={trackDescription}
+                    aria-label="Track description" value={trackDescription}
                     onChange={(e) => setTrackDescription(e.target.value)}
                     placeholder="Track description details..."
                     rows={2}
@@ -873,7 +883,7 @@ const EventEdit = () => {
                 <div className="flex flex-col sm:flex-row gap-3">
                   <input
                     type="text"
-                    value={shortlistPrompt}
+                    aria-label="Shortlist prompt" value={shortlistPrompt}
                     onChange={(e) => setShortlistPrompt(e.target.value)}
                     placeholder="e.g. Find projects with score > 80 and prioritize technical complexity"
                     className="flex-1 bg-slate-950 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all"
@@ -923,7 +933,7 @@ const EventEdit = () => {
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-slate-900/50 border border-white/10 rounded-2xl px-5 py-3.5">
               <div className="flex items-center gap-2 text-sm text-slate-400">
                 <Filter className="h-4 w-4" />
-                <span>Filter Submissions:</span>
+                <span>Filter loaded submissions:</span>
               </div>
               <div className="flex flex-wrap gap-2">
                 {["all", "submitted", "under_review", "shortlisted", "rejected", "winner"].map((status) => (
@@ -942,8 +952,12 @@ const EventEdit = () => {
               </div>
             </div>
 
+            <SubmissionLoadMore page={pagination.currentPage} totalPages={pagination.totalPages}
+              totalCount={pagination.totalCount} count={submissions.length} loading={submissionsLoading}
+              onLoadMore={() => fetchSubmissions(pagination.currentPage + 1)} />
+            {!submissionsLoading && pagination.currentPage === 0 && <button type="button" onClick={() => fetchSubmissions()}>Retry submissions</button>}
             {/* Submissions Loader */}
-            {submissionsLoading ? (
+            {submissionsLoading && submissions.length === 0 ? (
               <div className="flex h-40 w-full items-center justify-center border border-dashed border-white/10 rounded-2xl">
                 <div className="h-8 w-8 animate-spin rounded-full border-4 border-secondary border-t-transparent" />
               </div>
@@ -954,7 +968,7 @@ const EventEdit = () => {
                 <p className="text-slate-500 text-sm mt-2 max-w-sm mx-auto">
                   {submissionFilter === "all"
                     ? "No teams have uploaded deliverables for this event workspace yet."
-                    : `No projects currently match the '${submissionFilter.replace("_", " ")}' status filter.`}
+                    : `No loaded projects currently match the '${submissionFilter.replace("_", " ")}' status filter.`}
                 </p>
               </div>
             ) : (
@@ -1103,10 +1117,11 @@ const EventEdit = () => {
 
                         {/* Grading Selector dropdown */}
                         <div className="space-y-1 w-full sm:w-48 md:w-full">
-                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 md:text-right font-mono">
+                          <label htmlFor={`evaluation-state-${sub._id}`} className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 md:text-right font-mono">
                             Assign Evaluation State
                           </label>
                           <select
+                            id={`evaluation-state-${sub._id}`}
                             value={sub.status}
                             onChange={(e) => handleGradeSubmission(sub._id, e.target.value)}
                             className="w-full bg-slate-950 border border-white/10 hover:border-white/20 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all cursor-pointer"

@@ -1,29 +1,24 @@
-require("dotenv").config();
+if (require.main === module) require("dotenv").config();
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
-const mongoSanitize = require("express-mongo-sanitize");
+const { configureMongoSanitization } = require("./middlewares/mongoSanitization");
 const { errorHandler } = require("./utils/errorHandler");
 const { validatePort } = require("./utils/envConfig");
 
 const http = require("http");
 const passport = require("./utils/passport");
+const { startRoundLifecycle } = require("./utils/roundLifecycle");
 const { initSocket } = require("./socket");
 const { UPLOADS_DIRECTORY } = require("./utils/localStoragePaths");
+const { migrateSubmissionUniqueIndexes } = require("./utils/submissionIndexes");
 
 const app = express();
-const server = http.createServer(app);
 
 // Trust reverse proxies (Vite, Nginx, Render, Railway, Vercel)
 app.set("trust proxy", 1);
-
-// Initialize Socket.io. When configured, Redis must be ready before accepting traffic.
-const socketServer = initSocket(server);
-socketServer.redisReady.catch((err) => {
-  console.error("[FATAL] Socket.IO Redis adapter initialization failed:", err);
-});
 
 // Initialize Passport
 app.use(passport.initialize());
@@ -35,7 +30,7 @@ app.use(helmet());
 app.use(express.json({ limit: "10mb" }));
 
 // Validate critical configuration on startup in production
-if (process.env.NODE_ENV === "production") {
+if (require.main === module && process.env.NODE_ENV === "production") {
   const missing = [];
   if (!process.env.JWT_SECRET) missing.push("JWT_SECRET");
   if (!process.env.MONGO_URI && !process.env.MONGODB_URI) missing.push("MONGO_URI or MONGODB_URI");
@@ -44,6 +39,7 @@ if (process.env.NODE_ENV === "production") {
     process.exit(1);
   }
 }
+
 
 // Enable CORS for client domain requests
 const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
@@ -54,8 +50,8 @@ app.use(
   })
 );
 
-// Prevent NoSQL Query Injection attacks
-app.use(mongoSanitize());
+// Prevent NoSQL query injection without overwriting Express 5's query getter.
+configureMongoSanitization(app);
 
 // Global API Rate Limiter (Production DoS protection with local development bypass)
 const globalLimiter = rateLimit({
@@ -89,10 +85,9 @@ app.use("/api/registrations", require("./routes/registrations"));
 app.use("/api/submissions", require("./routes/submissions"));
 app.use("/api/forms", require("./routes/forms"));
 app.use("/api/email-scheduler", require("./routes/emailScheduler"));
-require("./utils/emailCron"); // Start cron on boot
-require("./utils/eventAssetCleanupCron"); // Retry external assets left by event deletion
 app.use("/api/matching", require("./routes/matching"));
 app.use("/api/admin", require("./routes/admin"));
+app.use("/api/scheduling", require("./routes/scheduling"));
 app.use("/api/rounds", require("./routes/rounds"));
 app.use("/api/announcements", require("./routes/announcements"));
 app.use("/api/community", require("./routes/community"));
@@ -130,7 +125,7 @@ app.get("/api/stats", async (req, res) => {
 });
 
 // Capture non-existent routes
-app.use("*", (req, res, next) => {
+app.use((req, res, next) => {
   const { AppError } = require("./utils/errorHandler");
   next(new AppError(`Cannot find endpoint ${req.originalUrl} on this server.`, 404));
 });
@@ -138,28 +133,56 @@ app.use("*", (req, res, next) => {
 // Global Error Handler Middleware
 app.use(errorHandler);
 
-// Validate PORT configuration before establishing DB connection or listening
-let PORT;
-try {
-  PORT = validatePort(process.env.PORT);
-} catch (err) {
-  console.error(`[FATAL] ${err.message}`);
-  process.exit(1);
+function startServer() {
+  // Validate PORT configuration before establishing DB connection or listening
+  let PORT;
+  try {
+    PORT = validatePort(process.env.PORT);
+  } catch (err) {
+    console.error(`[FATAL] ${err.message}`);
+    process.exit(1);
+  }
+
+  const server = http.createServer(app);
+  // Initialize Socket.io. When configured, Redis must be ready before accepting traffic.
+  const socketServer = initSocket(server);
+  socketServer.redisReady.catch((err) => {
+    console.error("[FATAL] Socket.IO Redis adapter initialization failed:", err);
+  });
+
+  require("./utils/emailCron"); // Start cron on boot
+  require("./utils/eventAssetCleanupCron"); // Retry external assets left by event deletion
+
+  // Establish database connection and start Express port listener
+  const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/EventBuddy";
+
+  mongoose
+    .connect(MONGO_URI)
+    .then(async () => {
+      await socketServer.redisReady;
+      // The round-scoped unique indexes are the final guard against duplicate submissions,
+      // so a failed migration must stop startup before any request is accepted.
+      let droppedLegacyIndexes;
+      try {
+        ({ droppedLegacyIndexes } = await migrateSubmissionUniqueIndexes());
+      } catch (indexErr) {
+        throw new Error(`[FATAL] Submission index migration failed; refusing to start: ${indexErr?.message || indexErr}`, { cause: indexErr });
+      }
+      if (droppedLegacyIndexes.length) {
+        console.log(`[Startup] Replaced legacy one-submission-per-event indexes (${droppedLegacyIndexes.join(", ")}) with round-scoped indexes.`);
+      }
+      startRoundLifecycle(socketServer);
+      console.log("Connected successfully to MongoDB Atlas.");
+      server.listen(PORT, () => {
+        console.log(`Server listening on port ${PORT} [Mode: ${process.env.NODE_ENV || 'development'}]`);
+      });
+    })
+    .catch((err) => {
+      console.error("Application startup failure:", err);
+      process.exit(1);
+    });
 }
 
-// Establish database connection and start Express port listener
-const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/EventBuddy";
+if (require.main === module) startServer();
 
-mongoose
-  .connect(MONGO_URI)
-  .then(async () => {
-    await socketServer.redisReady;
-    console.log("Connected successfully to MongoDB Atlas.");
-    server.listen(PORT, () => {
-      console.log(`Server listening on port ${PORT} [Mode: ${process.env.NODE_ENV || 'development'}]`);
-    });
-  })
-  .catch((err) => {
-    console.error("Application startup failure:", err);
-    process.exit(1);
-  });
+module.exports = app;

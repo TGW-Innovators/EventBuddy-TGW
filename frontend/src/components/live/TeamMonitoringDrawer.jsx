@@ -1,14 +1,24 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Users, Search, Filter, Mail, CheckCircle2, Clock, X,
   ExternalLink, MessageSquare, Send, ShieldAlert, Eye, FileText
 } from "lucide-react";
+import { findRegistrationSubmission } from "../../utils/teamSubmissions.js";
+import { sendTeamMessage } from "../../utils/teamMessage.js";
 import api from "../../services/api";
 import { toast } from "react-hot-toast";
 
+import SubmissionLoadMore from "../features/SubmissionLoadMore";
+import { loadMonitoringPage } from "../../utils/submissionPages.js";
+
 const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose }) => {
   const [teams, setTeams] = useState([]);
+  const [registrationFailed, setRegistrationFailed] = useState(false);
   const [submissions, setSubmissions] = useState([]);
+  const [pagination, setPagination] = useState({ currentPage: 0, totalPages: 0, totalCount: 0 });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const requestRef = useRef(0);
+  const complete = pagination.currentPage > 0 && pagination.currentPage >= pagination.totalPages;
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -18,59 +28,71 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
   const [directMessage, setDirectMessage] = useState("");
   const [isSendingMsg, setIsSendingMsg] = useState(false);
 
+  const pendingSend = useRef(false);
+
   // Submission Preview Modal
   const [previewSubmission, setPreviewSubmission] = useState(null);
 
   useEffect(() => {
     if (isOpen && eventId) {
+      setTeams([]);
+      setRegistrationFailed(false);
+      setStatusFilter("all");
+      setSubmissions([]);
+      setPagination({ currentPage: 0, totalPages: 0, totalCount: 0 });
+      setSelectedTeam(null);
+      setPreviewSubmission(null);
       fetchTeamsAndSubmissions();
     }
+    return () => { requestRef.current++; };
   }, [isOpen, eventId]);
 
-  const fetchTeamsAndSubmissions = async () => {
-    setIsLoading(true);
+  const fetchTeamsAndSubmissions = async (page = 1) => {
+    const request = ++requestRef.current;
+    setLoadingMore(true);
+    if (page === 1) setIsLoading(true);
     try {
-      const [regRes, subRes] = await Promise.allSettled([
-        api.get(`/registrations/event/${eventId}`),
-        api.get(`/submissions/event/${eventId}`),
-      ]);
-
-      if (regRes.status === "fulfilled" && regRes.value.data.success) {
-        setTeams(regRes.value.data.registrations || []);
+      const result = await loadMonitoringPage(api, eventId, page, submissions);
+      if (request !== requestRef.current) return;
+      if (page === 1) setRegistrationFailed(result.registrationFailed);
+      if (result.teams) setTeams(result.teams);
+      if (result.rows) {
+        setSubmissions(result.rows);
+        setPagination(result.pagination);
       }
-      if (subRes.status === "fulfilled" && subRes.value.data.success) {
-        setSubmissions(subRes.value.data.submissions || []);
-      }
+      if (result.registrationFailed) toast.error("Failed to load registrations. Submissions remain available.");
+      if (result.submissionFailed) toast.error("Failed to load submissions. Please retry.");
     } catch (err) {
-      toast.error("Failed to load team monitoring data.");
+      if (request === requestRef.current) toast.error("Failed to load team monitoring data. Please retry.");
     } finally {
-      setIsLoading(false);
+      if (request === requestRef.current) {
+        setIsLoading(false);
+        setLoadingMore(false);
+      }
     }
   };
 
   const handleSendTeamMessage = async (e) => {
     e.preventDefault();
-    if (!directMessage.trim() || !selectedTeam) return;
+    if (!directMessage.trim() || !selectedTeam || pendingSend.current) return;
 
+    pendingSend.current = true;
     setIsSendingMsg(true);
     try {
-      // Broadcast direct notification to event room targeted to team members
-      if (socket) {
-        socket.emit("announcement_push", {
-          eventId,
-          title: `Direct Note for ${selectedTeam.teamName || selectedTeam.participant?.name}`,
-          body: directMessage.trim(),
-          priority: "urgent",
-          targetTeamId: selectedTeam._id,
-        });
-      }
-
-      toast.success(`Message sent to ${selectedTeam.teamName || "Team"}!`);
+      await sendTeamMessage(socket, {
+        eventId,
+        title: `Direct Note for ${selectedTeam.teamName || selectedTeam.participant?.name}`,
+        body: directMessage.trim(),
+        priority: "urgent",
+        targetTeamId: selectedTeam._id,
+      });
+      toast.success("Message accepted by server.");
       setDirectMessage("");
       setSelectedTeam(null);
     } catch (err) {
-      toast.error("Failed to send message.");
+      toast.error(err.message || "Failed to send message.");
     } finally {
+      pendingSend.current = false;
       setIsSendingMsg(false);
     }
   };
@@ -79,12 +101,12 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
   const filteredTeams = teams.filter((t) => {
     const name = (t.teamName || t.participant?.name || "").toLowerCase();
     const matchesSearch = name.includes(searchQuery.toLowerCase());
-    const hasSubmission = submissions.some(s => s.submittedBy?._id === t.participant?._id || s.teamName === t.teamName);
+    const hasSubmission = Boolean(findRegistrationSubmission(t, submissions));
 
     if (!matchesSearch) return false;
     if (statusFilter === "submitted") return hasSubmission;
     if (statusFilter === "pending") return t.status === "pending";
-    if (statusFilter === "confirmed") return t.status === "registered" && !hasSubmission;
+    if (statusFilter === "confirmed") return complete && t.status === "registered" && !hasSubmission;
     return true;
   });
 
@@ -116,6 +138,11 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
               </button>
             </div>
 
+            <SubmissionLoadMore page={pagination.currentPage} totalPages={pagination.totalPages}
+              totalCount={pagination.totalCount} count={submissions.length} loading={loadingMore}
+              onLoadMore={() => fetchTeamsAndSubmissions(pagination.currentPage + 1)} />
+            {!complete && <p role="status" className="text-xs text-slate-400">Submission status is incomplete until all pages are loaded. Confirmed-without-submission filtering is available after loading all pages.</p>}
+            {!loadingMore && pagination.currentPage === 0 && <button type="button" onClick={() => fetchTeamsAndSubmissions()}>Retry loading teams and submissions</button>}
             {/* Search & Filter bar */}
             <div className="flex flex-col sm:flex-row items-center gap-2">
               <div className="relative flex-1 w-full">
@@ -133,6 +160,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
                 {["all", "submitted", "confirmed", "pending"].map((f) => (
                   <button
                     key={f}
+                    disabled={f === "confirmed" && !complete}
                     onClick={() => setStatusFilter(f)}
                     className={`px-3 py-2 rounded-xl text-[10px] font-bold uppercase transition-all flex-1 sm:flex-none ${
                       statusFilter === f
@@ -153,6 +181,16 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
               <div className="flex justify-center py-16">
                 <div className="h-8 w-8 animate-spin rounded-full border-4 border-secondary border-t-transparent" />
               </div>
+            ) : registrationFailed ? (
+              <div className="space-y-3">
+                <p role="status">Registrations unavailable. Showing loaded submissions instead.</p>
+                <button type="button" disabled={loadingMore} onClick={() => fetchTeamsAndSubmissions(1)}>Retry registrations and submissions</button>
+                {submissions.map(sub => (
+                  <button key={sub._id} type="button" className="block w-full text-left p-3 border border-white/10 rounded-xl" onClick={() => setPreviewSubmission(sub)}>
+                    {sub.projectName || sub.title || sub.teamName || "Submission"} — Preview deliverable
+                  </button>
+                ))}
+              </div>
             ) : filteredTeams.length === 0 ? (
               <div className="text-center py-16 border border-dashed border-white/10 rounded-2xl">
                 <Users className="h-10 w-10 text-slate-600 mx-auto mb-2" />
@@ -161,7 +199,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
             ) : (
               filteredTeams.map((team) => {
                 const isSolo = team.registrationType === "solo";
-                const sub = submissions.find(s => s.submittedBy?._id === team.participant?._id || s.teamName === team.teamName);
+                const sub = findRegistrationSubmission(team, submissions);
 
                 return (
                   <div
@@ -208,6 +246,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
                           </button>
                         )}
                         <button
+                          disabled={isSendingMsg}
                           onClick={() => setSelectedTeam(team)}
                           className="p-2 bg-secondary/15 hover:bg-secondary/25 text-secondary border border-secondary/30 rounded-xl text-xs font-bold"
                           title="Direct Message"
@@ -246,7 +285,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
           {/* Footer stats */}
           <div className="border-t border-white/10 pt-4 flex items-center justify-between text-xs text-slate-400 font-mono">
             <span>Total Teams: {teams.length}</span>
-            <span>Submissions: {submissions.length}</span>
+            <span>Submissions: {pagination.totalCount}</span>
           </div>
 
         </div>
@@ -260,7 +299,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
               <h4 className="text-sm font-bold text-white">
                 Message {selectedTeam.teamName || selectedTeam.participant?.name}
               </h4>
-              <button onClick={() => setSelectedTeam(null)} className="text-slate-400 hover:text-white">
+              <button disabled={isSendingMsg} onClick={() => setSelectedTeam(null)} className="text-slate-400 hover:text-white">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -268,6 +307,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
             <form onSubmit={handleSendTeamMessage} className="space-y-3">
               <textarea
                 rows={4}
+                disabled={isSendingMsg}
                 required
                 value={directMessage}
                 onChange={(e) => setDirectMessage(e.target.value)}
@@ -303,7 +343,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div>
                 <h4 className="text-base font-bold text-white">{previewSubmission.projectTitle}</h4>
-                <p className="text-xs text-slate-400 font-mono">By {previewSubmission.submittedBy?.name}</p>
+                <p className="text-xs text-slate-400 font-mono">By {previewSubmission.participant?.name || "Unknown participant"}</p>
               </div>
               <button onClick={() => setPreviewSubmission(null)} className="text-slate-400 hover:text-white">
                 <X className="h-5 w-5" />

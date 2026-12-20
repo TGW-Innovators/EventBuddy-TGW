@@ -60,7 +60,7 @@ jobs:
 
       - name: Start MongoDB replica set for integration tests
         run: |
-          docker run -d --name mongo-rs -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          docker run -d --name mongo-rs -p 127.0.0.1:27017:27017 mongo:7 --replSet rs0 --bind_ip_all
           for _ in $(seq 1 30); do
             if docker exec mongo-rs mongosh --quiet --eval "db.adminCommand('ping').ok" >/dev/null 2>&1; then
               break
@@ -68,6 +68,15 @@ jobs:
             sleep 1
           done
           docker exec mongo-rs mongosh --quiet --eval "rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27017' }] })"
+
+          for _ in $(seq 1 60); do
+            if docker exec mongo-rs mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)' >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs mongo-rs
+          exit 1
 
       - name: Run backend unit test suite
         run: npm test
@@ -77,6 +86,7 @@ jobs:
           PORT: 5001
           REDIS_URL: redis://localhost:6379
           TEST_MONGO_URI: mongodb://127.0.0.1:27017/?replicaSet=rs0
+          SCHEDULING_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?replicaSet=rs0
 
   frontend-build-and-test:
     name: Frontend Build & Tests (Node ${{ matrix.node-version }})

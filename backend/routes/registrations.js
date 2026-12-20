@@ -6,6 +6,7 @@ const User = require("../models/User");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const emailService = require("../utils/emailService");
+const { withdrawIneligibleSeekers } = require("../utils/matchingEligibility");
 const {
   getRegistrationSeatCount,
   reserveSeatsInSession,
@@ -721,6 +722,10 @@ router.delete(
         const promoted = wasRegistered
           ? await promoteWaitlistedInSession(registration.event, session)
           : [];
+
+        if (wasRegistered) {
+          await withdrawIneligibleSeekers(registration, session);
+        }
 
         return { registration, promoted };
       });

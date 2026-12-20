@@ -64,6 +64,14 @@ const eventSchema = new mongoose.Schema(
     maxParticipants: {
       type: Number,
       default: null,
+      // null / 0 mean unlimited capacity; reject anything negative or
+      // fractional so planning and seat reservation agree on semantics.
+      min: [0, "Maximum participants cannot be negative"],
+      validate: {
+        validator: (value) =>
+          value === null || value === undefined || Number.isInteger(value),
+        message: "Maximum participants must be a whole number",
+      },
     },
     // Denormalized seat counter, lazily initialized from confirmed registrations.
     registeredParticipantCount: {
