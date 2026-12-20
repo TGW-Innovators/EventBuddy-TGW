@@ -1,30 +1,19 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useId, useRef } from "react";
+import { manageModalFocus } from "./modalFocus.js";
 import { X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
 const Modal = ({ isOpen, onClose, title, children }) => {
-  // Prevent body scrolling when modal is open
-  useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "";
-    }
-    return () => {
-      document.body.style.overflow = "";
-    };
-  }, [isOpen]);
+  const headingId = useId();
+  const dialogRef = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
-  // Handle escape key
   useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape" && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+    if (!isOpen || !dialogRef.current) return;
+    const dialog = dialogRef.current;
+    return manageModalFocus(dialog, () => closeRef.current());
+  }, [isOpen]);
 
   return (
     <AnimatePresence>
@@ -41,6 +30,11 @@ const Modal = ({ isOpen, onClose, title, children }) => {
 
           {/* Modal Container */}
           <motion.div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={headingId}
+            tabIndex={-1}
             initial={{ opacity: 0, scale: 0.95, y: 15 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 15 }}
@@ -49,10 +43,12 @@ const Modal = ({ isOpen, onClose, title, children }) => {
           >
             {/* Header */}
             <div className="flex items-center justify-between p-5 border-b border-white/5 bg-white/[0.01]">
-              <h3 className="text-base font-extrabold text-white tracking-tight">{title}</h3>
+              <h3 id={headingId} className="text-base font-extrabold text-white tracking-tight">{title}</h3>
               <button
+                type="button"
+                aria-label="Close dialog"
                 onClick={onClose}
-                className="text-slate-400 hover:text-white p-1.5 hover:bg-white/5 rounded-lg transition-all"
+                className="focus-visible:ring-2 focus-visible:ring-primary text-slate-400 hover:text-white p-1.5 hover:bg-white/5 rounded-lg transition-all"
               >
                 <X className="h-4 w-4" />
               </button>

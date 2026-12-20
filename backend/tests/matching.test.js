@@ -18,6 +18,7 @@ function makeQuery(result) {
     select: () => query,
     populate: () => query,
     sort: () => query,
+    lean: () => Promise.resolve(result),
     then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
     catch: (reject) => Promise.resolve(result).catch(reject),
   };
@@ -66,12 +67,13 @@ describe("Team matching integration tests", () => {
     title: "Matching Hackathon",
   };
 
-  let registeredParticipants = new Set(["user-one", "user-two"]);
+  let registrations;
 
   const originals = {
     userFindById: User.findById,
     eventFindById: Event.findById,
     registrationFindOne: Registration.findOne,
+    registrationFind: Registration.find,
     teamRequestFindOne: TeamRequest.findOne,
     teamRequestFind: TeamRequest.find,
     teamRequestFindById: TeamRequest.findById,
@@ -102,31 +104,18 @@ describe("Team matching integration tests", () => {
     return document;
   };
 
-  const matchRegistration = (filter) => {
-    const eventMatches = idOf(filter.event) === event._id;
-    if (!eventMatches || filter.status !== "registered") return false;
-
-    if (filter.participant) {
-      return registeredParticipants.has(idOf(filter.participant));
-    }
-
-    if (filter.$or) {
-      return filter.$or.some((clause) => {
-        if (clause.participant) {
-          return registeredParticipants.has(idOf(clause.participant));
-        }
-        if (clause["teamMembers.email"]) {
-          return Array.from(registeredParticipants).some(
-            (userId) =>
-              users[userId]?.email.toLowerCase() ===
-              clause["teamMembers.email"].toLowerCase()
-          );
-        }
-        return false;
-      });
-    }
-    return false;
-  };
+  const registrationMatches = (reg, filter) =>
+    idOf(filter.event) === event._id && reg.status === filter.status &&
+    filter.$or.some((clause) => {
+      if (clause.participant) return clause.participant.$in.includes(reg.participant);
+      const memberFilter = clause.teamMembers.$elemMatch;
+      return reg.teamMembers.some((member) =>
+        member.status === memberFilter.status &&
+        (memberFilter.user === null
+          ? member.user == null && memberFilter.email.$in.includes(member.email)
+          : memberFilter.user.$in.includes(member.user))
+      );
+    });
 
   before(async () => {
     process.env.JWT_SECRET =
@@ -136,7 +125,9 @@ describe("Team matching integration tests", () => {
     Event.findById = (id) =>
       makeQuery(idOf(id) === event._id ? event : null);
     Registration.findOne = (filter) =>
-      makeQuery(matchRegistration(filter) ? { _id: "registration-1" } : null);
+      makeQuery(registrations.find((reg) => registrationMatches(reg, filter)) || null);
+    Registration.find = (filter) =>
+      makeQuery(registrations.filter((reg) => registrationMatches(reg, filter)));
 
     TeamRequest.findOne = (filter) => {
       const found = teamRequests.find((request) => {
@@ -228,13 +219,16 @@ describe("Team matching integration tests", () => {
     teamRequests = [];
     nextRequestId = 1;
     aiCalls = 0;
-    registeredParticipants = new Set(["user-one", "user-two"]);
+    registrations = ["user-one", "user-two"].map((participant) => ({
+      participant, status: "registered", teamMembers: [],
+    }));
   });
 
   after(async () => {
     User.findById = originals.userFindById;
     Event.findById = originals.eventFindById;
     Registration.findOne = originals.registrationFindOne;
+    Registration.find = originals.registrationFind;
     TeamRequest.findOne = originals.teamRequestFindOne;
     TeamRequest.find = originals.teamRequestFind;
     TeamRequest.findById = originals.teamRequestFindById;
@@ -322,8 +316,6 @@ describe("Team matching integration tests", () => {
   });
 
   test("requires an active registration before creating a team-seeking profile", async () => {
-    registeredParticipants.delete("user-outsider");
-
     const response = await fetch(`${baseUrl}/api/matching/event/event-1`, {
       method: "POST",
       headers: headersFor("user-outsider"),
@@ -401,6 +393,58 @@ describe("Team matching integration tests", () => {
     assert.equal(body.overallAdvice, "Discuss availability and project expectations first.");
   });
 
+  test("excludes cancelled seekers from the list and AI matching before provider calls", async () => {
+    for (const id of ["user-one", "user-two"]) {
+      createTeamRequest({ event: event._id, participant: users[id], status: "seeking" });
+    }
+    registrations[1].status = "cancelled";
+
+    const seekers = await fetch(`${baseUrl}/api/matching/event/event-1/seekers`, {
+      headers: headersFor("user-one"),
+    });
+    assert.equal(seekers.status, 200);
+    assert.deepEqual((await seekers.json()).seekers.map((row) => row.participant._id), ["user-one"]);
+
+    const suggestions = await fetch(`${baseUrl}/api/matching/event/event-1/ai-suggest`, {
+      method: "POST", headers: headersFor("user-one"), body: "{}",
+    });
+    assert.equal(suggestions.status, 200);
+    assert.deepEqual((await suggestions.json()).suggestions, []);
+    assert.equal(aiCalls, 0);
+
+    const cancelledCaller = await fetch(`${baseUrl}/api/matching/event/event-1/ai-suggest`, {
+      method: "POST", headers: headersFor("user-two"), body: "{}",
+    });
+    assert.equal(cancelledCaller.status, 403);
+    assert.equal(aiCalls, 0);
+  });
+
+  test("accepts linked and legacy team membership only after the specific invitation is accepted", async () => {
+    registrations.pop();
+    const member = { user: null, email: users["user-two"].email, status: "pending" };
+    registrations[0].teamMembers = [
+      member,
+      { user: "user-one", email: users["user-one"].email, status: "accepted" },
+    ];
+
+    const create = () => fetch(`${baseUrl}/api/matching/event/event-1`, {
+      method: "POST", headers: headersFor("user-two"), body: "{}",
+    });
+    assert.equal((await create()).status, 403);
+    member.status = "accepted";
+    assert.equal((await create()).status, 200);
+    teamRequests[0].participant = users["user-two"];
+    const list = () => fetch(`${baseUrl}/api/matching/event/event-1/seekers`, {
+      headers: headersFor("user-one"),
+    }).then((response) => response.json());
+    assert.equal((await list()).count, 1);
+    member.user = "user-two";
+    member.email = "old@example.test";
+    assert.equal((await list()).count, 1);
+    registrations[0].status = "cancelled";
+    assert.equal((await list()).count, 0);
+  });
+
   test("withdraws a team request owned by the participant", async () => {
     const request = createTeamRequest({
       _id: "team-request-1",
@@ -470,5 +514,81 @@ describe("Team matching integration tests", () => {
     assert.equal(response.status, 200);
     assert.deepEqual(body.suggestions, []);
     assert.equal(aiCalls, 0);
+  });
+
+  async function requestAiSuggestionsWith(aiContent) {
+    createTeamRequest({
+      _id: "team-request-1",
+      event: event._id,
+      participant: "user-one",
+      skills: ["React"],
+      lookingFor: ["Node.js"],
+      status: "seeking",
+    });
+    const candidate = createTeamRequest({
+      _id: "team-request-2",
+      event: event._id,
+      participant: "user-two",
+      skills: ["Node.js"],
+      lookingFor: ["React"],
+      status: "seeking",
+    });
+    candidate.participant = users["user-two"];
+
+    const stubbedCreate = openRouterClient.chat.completions.create;
+    openRouterClient.chat.completions.create = async () => {
+      aiCalls += 1;
+      return { choices: [{ message: { content: aiContent } }] };
+    };
+
+    try {
+      const response = await fetch(
+        `${baseUrl}/api/matching/event/event-1/ai-suggest`,
+        {
+          method: "POST",
+          headers: headersFor("user-one"),
+          body: JSON.stringify({}),
+        }
+      );
+      return { response, body: await response.json() };
+    } finally {
+      openRouterClient.chat.completions.create = stubbedCreate;
+    }
+  }
+
+  test("filters unknown, duplicate and invalid AI matches before responding", async () => {
+    const { response, body } = await requestAiSuggestionsWith(
+      JSON.stringify({
+        rankedMatches: [
+          { id: "unknown-request", compatibilityScore: 99, reason: "Not a supplied candidate." },
+          { id: "team-request-2", compatibilityScore: 250, reason: "Out of range score." },
+          { id: "team-request-2", compatibilityScore: 88, reason: "Strong backend overlap.", participant: { name: "Spoofed" } },
+          { id: "team-request-2", compatibilityScore: 70, reason: "Duplicate entry." },
+        ],
+        overallAdvice: "Agree on a stack early.",
+      })
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(aiCalls, 1);
+    assert.equal(body.suggestions.length, 1);
+    assert.equal(body.suggestions[0].id, "team-request-2");
+    assert.equal(body.suggestions[0].compatibilityScore, 88);
+    assert.equal(body.suggestions[0].reason, "Strong backend overlap.");
+    assert.equal(body.suggestions[0].participant._id, "user-two");
+    assert.equal(body.suggestions[0].participant.name, "Participant Two");
+    assert.ok(body.suggestions.every((s) => s.participant !== null));
+    assert.equal(body.overallAdvice, "Agree on a stack early.");
+  });
+
+  test("returns 502 when the AI response is malformed", async () => {
+    for (const content of ["not json", JSON.stringify({ rankedMatches: "team-request-2" })]) {
+      teamRequests = [];
+      const { response, body } = await requestAiSuggestionsWith(content);
+
+      assert.equal(response.status, 502);
+      assert.equal(body.success, false);
+      assert.match(body.message, /invalid matching response/i);
+    }
   });
 });

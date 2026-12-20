@@ -154,6 +154,14 @@ router.post(
         if (result.status === "cancelled") {
           return next(new AppError("Cannot send a cancelled email.", 400));
         }
+        if (result.status === "no_recipients") {
+          return next(
+            new AppError(
+              "No recipients were found for the selected audience, so nothing was sent.",
+              400
+            )
+          );
+        }
         if (result.status === "sending") {
           return next(new AppError("This email is already being processed.", 409));
         }
@@ -164,10 +172,11 @@ router.post(
       }
 
       const processedEmail = result.scheduledEmail;
-      const message =
-        "Email processing " + (result.completed ? "finished. " : "is continuing. ") +
-        (processedEmail ? processedEmail.sentCount : 0) + " delivered, " +
-        (processedEmail ? processedEmail.failedCount : 0) + " failed.";
+      const message = result.noRecipients
+        ? "No recipients were found for the selected audience, so nothing was sent."
+        : "Email processing " + (result.completed ? "finished. " : "is continuing. ") +
+          (processedEmail ? processedEmail.sentCount : 0) + " delivered, " +
+          (processedEmail ? processedEmail.failedCount : 0) + " failed.";
 
       res.status(result.completed ? 200 : 202).json({
         success: true,

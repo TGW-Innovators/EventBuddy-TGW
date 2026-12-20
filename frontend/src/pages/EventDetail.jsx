@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useContext } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import api from "../services/api";
+import { loadEventDetails } from "../services/eventService";
 import { AuthContext } from "../context/AuthContext";
 import { toast } from "react-hot-toast";
 import {
@@ -25,6 +26,7 @@ const EventDetail = () => {
   // States
   const [event, setEvent] = useState(null);
   const [tracks, setTracks] = useState([]);
+  const [tracksStatus, setTracksStatus] = useState("loading");
   const [rounds, setRounds] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRegistered, setIsRegistered] = useState(false);
@@ -44,34 +46,6 @@ const EventDetail = () => {
   const [memberName, setMemberName] = useState("");
   const [memberEmail, setMemberEmail] = useState("");
   const [registering, setRegistering] = useState(false);
-
-  // Fetch Event details and tracks
-  const fetchEventDetails = async () => {
-    if (!id || id === "undefined") {
-      setIsLoading(false);
-      navigate("/");
-      return;
-    }
-
-    try {
-      setIsLoading(true);
-      const res = await api.get(`/events/${id}`);
-      if (res.data && res.data.success) {
-        setEvent(res.data.event);
-      }
-
-      // Fetch tracks
-      const tracksRes = await api.get(`/tracks/event/${id}`);
-      if (tracksRes.data && tracksRes.data.success) {
-        setTracks(tracksRes.data.tracks);
-      }
-    } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to fetch event details.");
-      navigate("/");
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   // Check registration status if user is logged in
   const checkRegistration = async () => {
@@ -95,8 +69,31 @@ const EventDetail = () => {
   };
 
   useEffect(() => {
-    fetchEventDetails();
-  }, [id]);
+    const controller = new AbortController();
+    setEvent(null);
+    setIsLoading(true);
+    setTracks([]);
+    setTracksStatus("loading");
+
+    loadEventDetails(id, {
+      signal: controller.signal,
+      onEvent: (loadedEvent) => {
+        setEvent(loadedEvent);
+        setIsLoading(false);
+      },
+      onEventError: (error) => {
+        toast.error(error.response?.data?.message || error.message || "Failed to fetch event details.");
+        navigate("/");
+      },
+      onTracks: (loadedTracks) => {
+        setTracks(loadedTracks);
+        setTracksStatus("ready");
+      },
+      onTracksError: () => setTracksStatus("error"),
+    });
+
+    return () => controller.abort();
+  }, [id, navigate]);
 
   useEffect(() => {
     checkRegistration();
@@ -141,17 +138,30 @@ const EventDetail = () => {
     if (!id || id === "undefined") return;
     const s = getSocket();
     setSocket(s);
+    let revision = 0;
+    const refreshRounds = async () => {
+      const request = ++revision;
+      try {
+        const res = await api.get(`/rounds/event/${id}`);
+        if (request === revision && res.data?.success) setRounds(res.data.rounds || []);
+      } catch {
+        if (request === revision) setRounds([]);
+      }
+    };
     const joinEventRoom = () => {
       s.emit("join_event", id);
+      refreshRounds();
     };
-    joinEventRoom();
+    const onRoundsUpdated = (data) => {
+      if (data?.eventId === id) refreshRounds();
+    };
     s.on("connect", joinEventRoom);
-
-    api.get(`/rounds/event/${id}`).then((res) => {
-      if (res.data?.success) setRounds(res.data.rounds || []);
-    }).catch(() => {});
+    s.on("rounds_updated", onRoundsUpdated);
+    joinEventRoom();
 
     return () => {
+      revision++;
+      s.off("rounds_updated", onRoundsUpdated);
       s.off("connect", joinEventRoom);
       s.emit("leave_event", id);
     };
@@ -282,7 +292,7 @@ const EventDetail = () => {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || !event) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-background">
         <div className="h-10 w-10 animate-spin rounded-full border-4 border-primary border-t-transparent" />
@@ -509,7 +519,11 @@ const EventDetail = () => {
             <span>Challenge Tracks</span>
           </h3>
 
-          {tracks.length === 0 ? (
+          {tracksStatus === "loading" ? (
+            <p role="status" className="text-xs text-slate-400 py-4">Loading challenge tracks...</p>
+          ) : tracksStatus === "error" ? (
+            <p role="status" className="text-xs text-amber-300 py-4">Unable to load challenge tracks right now. The rest of the event details remain available.</p>
+          ) : tracks.length === 0 ? (
             <p className="text-xs text-slate-500 italic py-4">No challenge tracks have been added to this workspace cohort yet.</p>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -630,7 +644,7 @@ const EventDetail = () => {
             <Info className="h-5 w-5" />
             <span>Announcements</span>
           </h3>
-          <AnnouncementsFeed eventId={id} isOrganizer={isOrganizer} />
+          <AnnouncementsFeed eventId={id} isOrganizer={isOrganizer} socket={socket} />
         </div>
 
         {/* Native Event Community & Live Chat System */}

@@ -251,3 +251,41 @@ describe("Public event discovery status filter", () => {
     assert.strictEqual(countDocuments.mock.callCount(), 1);
   });
 });
+
+describe("Event maxParticipants capacity validation", () => {
+  function eventWithCapacity(maxParticipants) {
+    return new Event({
+      organizer: "507f1f77bcf86cd799439011",
+      title: "Capacity Check Event",
+      description: "Event used to validate participant capacity rules.",
+      eventStart: new Date("2026-12-01T09:00:00.000Z"),
+      eventEnd: new Date("2026-12-03T18:00:00.000Z"),
+      maxParticipants,
+    });
+  }
+
+  test("rejects negative maxParticipants at the model boundary", async () => {
+    const error = await eventWithCapacity(-1).validate().then(
+      () => null,
+      (err) => err
+    );
+    assert.ok(error);
+    assert.ok(error.errors.maxParticipants);
+    assert.match(error.errors.maxParticipants.message, /cannot be negative/);
+  });
+
+  test("rejects fractional maxParticipants", async () => {
+    const error = await eventWithCapacity(2.5).validate().then(
+      () => null,
+      (err) => err
+    );
+    assert.ok(error);
+    assert.ok(error.errors.maxParticipants);
+  });
+
+  test("accepts null, zero and positive maxParticipants", async () => {
+    for (const capacity of [null, 0, 1, 500]) {
+      await eventWithCapacity(capacity).validate();
+    }
+  });
+});

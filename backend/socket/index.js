@@ -1656,16 +1656,21 @@ const initSocket = (httpServer) => {
     });
 
     // Push Announcements Live (Resource-level authorization, status checks, audience separation, author spoofing prevention)
-    socket.on("announcement_push", async (data) => {
+    socket.on("announcement_push", async (data, acknowledge) => {
+      const reject = (error) => {
+        if (typeof acknowledge === "function") acknowledge({ success: false, message: error.message });
+        else socket.emit("socket_error", error);
+      };
+      try {
       if (!socket.user || !["organizer", "admin"].includes(socket.user.role)) {
-        return socket.emit("socket_error", {
+        return reject( {
           message:
             "Unauthorized: Only event organizers or administrators can broadcast live announcements.",
         });
       }
 
       if (!data?.eventId) {
-        return socket.emit("socket_error", {
+        return reject( {
           message: "Event ID is required for announcement broadcast.",
         });
       }
@@ -1675,7 +1680,7 @@ const initSocket = (httpServer) => {
         data.visibleTo !== undefined &&
         !["all", "registered", "shortlisted"].includes(data.visibleTo)
       ) {
-        return socket.emit("socket_error", {
+        return reject( {
           message:
             "Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'.",
         });
@@ -1683,7 +1688,7 @@ const initSocket = (httpServer) => {
 
       const isOwner = await verifyEventOwnership(data.eventId, socket.user);
       if (!isOwner) {
-        return socket.emit("socket_error", {
+        return reject( {
           message:
             "Forbidden: You are not authorized to broadcast announcements for this event.",
         });
@@ -1691,11 +1696,11 @@ const initSocket = (httpServer) => {
 
       const event = await Event.findById(data.eventId).select("status");
       if (!event) {
-        return socket.emit("socket_error", { message: "Event not found." });
+        return reject( { message: "Event not found." });
       }
 
       if (event.status === "cancelled") {
-        return socket.emit("socket_error", {
+        return reject( {
           message: "Cannot broadcast announcements for a cancelled event.",
         });
       }
@@ -1710,6 +1715,44 @@ const initSocket = (httpServer) => {
         },
       };
 
+      // A supplied target is never allowed to fall back to a public audience.
+      if (Object.prototype.hasOwnProperty.call(data, "targetTeamId")) {
+        if (typeof data.targetTeamId !== "string" || !data.targetTeamId.trim() ||
+            data.targetTeamId.length > 64) {
+          return reject({ message: "Invalid target registration." });
+        }
+        const registration = await Registration.findOne({
+          _id: data.targetTeamId,
+          event: data.eventId,
+          status: "registered",
+        }).select("participant teamMembers");
+        if (!registration) {
+          return reject({ message: "Target registration not found for this event." });
+        }
+
+        const ids = new Set();
+        if (registration.participant) ids.add(registration.participant.toString());
+        const emails = [];
+        for (const member of registration.teamMembers || []) {
+          if (member.status !== "accepted") continue;
+          if (member.user) ids.add(member.user.toString());
+          else if (member.email) emails.push(member.email);
+        }
+        for (const id of await resolveVerifiedUserIdsFromEmails(emails)) ids.add(id);
+        if (!ids.size) return reject({ message: "No authorized team recipients." });
+
+        const recipients = await fetchSocketsForUsers(ids);
+        for (const recipient of recipients) {
+          const user = getSocketUser(recipient);
+          if (user?.isVerified === true) {
+            // Socket IDs are private adapter rooms, including across Redis nodes.
+            io.to(recipient.id).emit("announcement_live", sanitized);
+          }
+        }
+        if (typeof acknowledge === "function") acknowledge({ success: true });
+        return;
+      }
+
       // Direct broadcast to the appropriate audience room tier
       const targetRoom =
         data.visibleTo === "registered"
@@ -1719,6 +1762,11 @@ const initSocket = (httpServer) => {
           : `event_${data.eventId}_public`;
 
       socket.to(targetRoom).emit("announcement_live", sanitized);
+      if (typeof acknowledge === "function") acknowledge({ success: true });
+      } catch (error) {
+        console.error("[Socket.io] Announcement broadcast failed:", error.message);
+        reject({ message: "Unable to broadcast announcement. Please try again." });
+      }
     });
 
     socket.on("disconnect", async () => {

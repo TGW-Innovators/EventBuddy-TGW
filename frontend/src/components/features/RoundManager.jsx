@@ -3,6 +3,7 @@ import api from "../../services/api";
 import { toast } from "react-hot-toast";
 import { Plus, Trash2, Edit3, CheckCircle, Clock, AlertTriangle, Save, X } from "lucide-react";
 import StatusBadge from "../ui/StatusBadge";
+import { formatRoundDateInputs, resolveRoundDateInputs } from "../../utils/roundDateInputs";
 
 const ROUND_TYPES = ["online", "offline", "hybrid", "shortlist", "finals", "other"];
 const ROUND_STATUSES = ["upcoming", "active", "completed", "cancelled"];
@@ -70,19 +71,21 @@ const RoundCard = ({ round, onEdit, onDelete, isOrganizer }) => {
 };
 
 const RoundForm = ({ initial, onSave, onCancel, saving }) => {
-  const [form, setForm] = useState(
-    initial || {
-      name: "",
-      description: "",
-      roundType: "online",
-      order: 1,
-      startDate: "",
-      endDate: "",
-      submissionDeadline: "",
-      maxParticipants: "",
-      status: "upcoming",
-      isPublic: true,
-    }
+  const [form, setForm] = useState(() =>
+    initial
+      ? { ...initial, ...formatRoundDateInputs(initial) }
+      : {
+          name: "",
+          description: "",
+          roundType: "online",
+          order: 1,
+          startDate: "",
+          endDate: "",
+          submissionDeadline: "",
+          maxParticipants: "",
+          status: "upcoming",
+          isPublic: true,
+        }
   );
 
   const handleChange = (e) => {
@@ -122,17 +125,17 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
         </div>
         <div className="space-y-1">
           <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Start Date</label>
-          <input name="startDate" type="datetime-local" value={form.startDate ? form.startDate.slice(0, 16) : ""} onChange={handleChange}
+          <input name="startDate" type="datetime-local" value={form.startDate || ""} onChange={handleChange}
             className="w-full rounded-xl bg-slate-900 border border-white/10 px-4 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/50" />
         </div>
         <div className="space-y-1">
           <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">End Date</label>
-          <input name="endDate" type="datetime-local" value={form.endDate ? form.endDate.slice(0, 16) : ""} onChange={handleChange}
+          <input name="endDate" type="datetime-local" value={form.endDate || ""} onChange={handleChange}
             className="w-full rounded-xl bg-slate-900 border border-white/10 px-4 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/50" />
         </div>
         <div className="space-y-1">
           <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Submission Deadline</label>
-          <input name="submissionDeadline" type="datetime-local" value={form.submissionDeadline ? form.submissionDeadline.slice(0, 16) : ""} onChange={handleChange}
+          <input name="submissionDeadline" type="datetime-local" value={form.submissionDeadline || ""} onChange={handleChange}
             className="w-full rounded-xl bg-slate-900 border border-white/10 px-4 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/50" />
         </div>
         <div className="space-y-1">
@@ -197,32 +200,40 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
       toast.error("Round name is required.");
       return;
     }
+    const resolvedDates = resolveRoundDateInputs(formData, editingRound || {});
     if (
-      formData.startDate &&
-      formData.endDate &&
-      new Date(formData.startDate) >= new Date(formData.endDate)
+      Object.values(resolvedDates).some(
+        (date) => date && Number.isNaN(date.getTime())
+      )
     ) {
+      toast.error("Please enter valid round dates and times.");
+      return;
+    }
+    const { startDate, endDate, submissionDeadline } = resolvedDates;
+    if (startDate && endDate && startDate >= endDate) {
       toast.error("Round start date must be earlier than end date.");
       return;
     }
-    if (
-      formData.submissionDeadline &&
-      formData.endDate &&
-      new Date(formData.submissionDeadline) > new Date(formData.endDate)
-    ) {
+    if (submissionDeadline && endDate && submissionDeadline > endDate) {
       toast.error("Submission deadline must be at or before the round end date.");
       return;
     }
+    const payload = {
+      ...formData,
+      startDate: startDate ? startDate.toISOString() : null,
+      endDate: endDate ? endDate.toISOString() : null,
+      submissionDeadline: submissionDeadline ? submissionDeadline.toISOString() : null,
+    };
     setSaving(true);
     try {
       if (editingRound) {
-        const res = await api.put(`/rounds/${editingRound._id}`, formData);
+        const res = await api.put(`/rounds/${editingRound._id}`, payload);
         if (res.data?.success) {
           toast.success("Round updated successfully.");
           setRounds((prev) => prev.map((r) => r._id === editingRound._id ? res.data.round : r));
         }
       } else {
-        const res = await api.post(`/rounds/event/${eventId}`, formData);
+        const res = await api.post(`/rounds/event/${eventId}`, payload);
         if (res.data?.success) {
           toast.success("Round created successfully.");
           setRounds((prev) => [...prev, res.data.round].sort((a, b) => a.order - b.order));

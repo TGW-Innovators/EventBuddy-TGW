@@ -204,3 +204,13 @@
 .line-clamp-1 { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }
 .line-clamp-2 { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .line-clamp-3 { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+
+/* Keep keyboard focus visible across shared form controls. */
+:is(button, a[href], input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid #a5b4fc;
+  outline-offset: 3px;
+}
+label:has(input.sr-only:focus-visible) {
+  outline: 2px solid #a5b4fc;
+  outline-offset: 3px;
+}

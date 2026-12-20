@@ -59,4 +59,46 @@ const PollSchema = new mongoose.Schema(
 
 PollSchema.index({ community: 1, channel: 1, createdAt: -1 });
 
+// A single document update evaluates against the latest stored options.
+PollSchema.statics.castVote = function (poll, userId, optionId) {
+  // Mongoose does not cast aggregation pipeline values.
+  const voter = new mongoose.Types.ObjectId(userId.toString());
+  const selected = { $literal: optionId };
+  return this.findOneAndUpdate(
+    {
+      _id: poll._id,
+      community: poll.community,
+      channel: poll.channel,
+      isClosed: false,
+      "options.id": optionId,
+      $or: [{ expiresAt: null }, { expiresAt: { $gte: new Date() } }],
+    },
+    [{
+      $set: {
+        options: {
+          $map: {
+            input: "$options",
+            as: "option",
+            in: {
+              $mergeObjects: ["$option", {
+                votes: {
+                  $concatArrays: [
+                    { $filter: {
+                      input: { $ifNull: ["$option.votes", []] },
+                      as: "vote",
+                      cond: { $ne: ["$vote", voter] },
+                    } },
+                    { $cond: [{ $eq: ["$option.id", selected] }, [voter], []] },
+                  ],
+                },
+              }],
+            },
+          },
+        },
+      },
+    }],
+    { new: true, updatePipeline: true }
+  );
+};
+
 module.exports = mongoose.model("Poll", PollSchema);

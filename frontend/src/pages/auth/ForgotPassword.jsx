@@ -60,7 +60,7 @@ const ForgotPassword = () => {
 
         {/* Error message alert box */}
         {errorMsg && (
-          <div className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+          <div role="alert" className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
             <ShieldAlert className="h-5 w-5 shrink-0" />
             <span>{errorMsg}</span>
           </div>
@@ -78,10 +78,10 @@ const ForgotPassword = () => {
           <form onSubmit={handleSubmit} className="space-y-5">
             {/* Email input field */}
             <div className="space-y-1">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              <label htmlFor="forgotpassword-field-1" className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                 Email Address
               </label>
-              <input
+              <input id="forgotpassword-field-1"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}

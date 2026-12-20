@@ -726,15 +726,46 @@ router.get("/me", protect, async (req, res, next) => {
         date: e.eventStart
       }));
     } else {
-      const regs = await Registration.find({ participant: req.user._id, status: "registered" }).populate("event", "title category status eventStart").sort({ createdAt: -1 }).limit(5);
-      eventsCount = regs.length;
-      enrolledEvents = regs.filter(r => r.event).map(r => ({
-        id: r.event._id,
-        title: r.event.title,
-        category: r.event.category,
-        status: r.event.status,
-        date: r.event.eventStart
-      }));
+      // A participant is enrolled as the registration leader or as an
+      // accepted team member (matched by linked user id, or by email for
+      // memberships accepted before the account was linked).
+      const enrolledFilter = {
+        status: "registered",
+        $or: [
+          { participant: req.user._id },
+          {
+            teamMembers: {
+              $elemMatch: {
+                status: "accepted",
+                $or: [
+                  { user: req.user._id },
+                  { email: String(req.user.email || "").toLowerCase() },
+                ],
+              },
+            },
+          },
+        ],
+      };
+      // Total distinct enrolled events, separate from the 5-item preview.
+      const enrolledEventIds = await Registration.distinct("event", enrolledFilter);
+      eventsCount = enrolledEventIds.length;
+      const regs = await Registration.find(enrolledFilter).populate("event", "title category status eventStart").sort({ createdAt: -1 }).limit(5);
+      const seenEventIds = new Set();
+      enrolledEvents = regs
+        .filter(r => {
+          if (!r.event) return false;
+          const eventId = String(r.event._id);
+          if (seenEventIds.has(eventId)) return false;
+          seenEventIds.add(eventId);
+          return true;
+        })
+        .map(r => ({
+          id: r.event._id,
+          title: r.event.title,
+          category: r.event.category,
+          status: r.event.status,
+          date: r.event.eventStart
+        }));
     }
 
     res.status(200).json({
