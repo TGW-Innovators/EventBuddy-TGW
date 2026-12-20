@@ -160,21 +160,21 @@ const EventCreate = () => {
 
         {/* Error panel */}
         {errorMsg && (
-          <div className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
+          <div role="alert" id="create-error" className="flex items-center gap-2 mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-sm">
             <span>{errorMsg}</span>
           </div>
         )}
 
         {/* Creation Form */}
-        <form onSubmit={handleSubmit} className="glass-card p-6 sm:p-8 space-y-6">
+        <form onSubmit={handleSubmit} aria-describedby={errorMsg ? "create-error" : undefined} className="glass-card p-6 sm:p-8 space-y-6">
           
           {/* Section 1: Basic Information */}
           <div className="space-y-4">
             <h3 className="text-lg font-bold text-primary pb-2 border-b border-white/5">1. Basic Info</h3>
             
             <div className="space-y-1">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Title</label>
-              <input
+              <label htmlFor="create-field-1" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Title</label>
+              <input id="create-field-1"
                 type="text"
                 name="title"
                 value={formData.title}
@@ -187,8 +187,8 @@ const EventCreate = () => {
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Description</label>
-              <textarea
+              <label htmlFor="create-field-2" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Description</label>
+              <textarea id="create-field-2"
                 name="description"
                 value={formData.description}
                 onChange={handleChange}
@@ -202,7 +202,7 @@ const EventCreate = () => {
 
             {/* Banner Image Upload */}
             <div className="space-y-2">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Banner Image <span className="text-slate-500 font-normal normal-case">(optional, max 5MB)</span></label>
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Banner Image <span className="text-slate-500 font-normal normal-case">(optional, max 5MB)</span></span>
               {bannerPreview ? (
                 <div className="relative rounded-xl overflow-hidden border border-white/10">
                   <img src={bannerPreview} alt="Banner preview" className="w-full h-40 object-cover" />
@@ -211,22 +211,23 @@ const EventCreate = () => {
                   </button>
                 </div>
               ) : (
-                <label htmlFor="bannerInput" className="flex flex-col items-center justify-center w-full h-32 rounded-xl border-2 border-dashed border-white/10 hover:border-primary/40 bg-slate-900/30 cursor-pointer hover:bg-slate-900/50 transition-all">
+                <label htmlFor="bannerInput" className="focus-within:ring-2 focus-within:ring-white flex flex-col items-center justify-center w-full h-32 rounded-xl border-2 border-dashed border-white/10 hover:border-primary/40 bg-slate-900/30 cursor-pointer hover:bg-slate-900/50 transition-all">
                   <div className="flex flex-col items-center text-slate-500">
                     <svg className="w-8 h-8 mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
                     <span className="text-xs font-semibold">Click to upload banner</span>
                     <span className="text-[10px] text-slate-600 mt-1">JPEG, PNG, WebP (max 5MB)</span>
                   </div>
-                  <input id="bannerInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif" className="hidden" onChange={handleBannerChange} />
+                  <input id="bannerInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif" className="sr-only" onChange={handleBannerChange} />
                 </label>
               )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Category</label>
+                <label htmlFor="create-event-category" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Category</label>
                 <div className="relative">
                   <select
+                    id="create-event-category"
                     name="category"
                     value={formData.category}
                     onChange={handleChange}
@@ -244,8 +245,8 @@ const EventCreate = () => {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Format</label>
-                <select
+                <label htmlFor="create-field-3" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Format</label>
+                <select id="create-field-3"
                   name="eventType"
                   value={formData.eventType}
                   onChange={handleChange}
@@ -261,10 +262,10 @@ const EventCreate = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Venue Address (Physical/Hybrid)</label>
+                <label htmlFor="create-field-4" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Venue Address (Physical/Hybrid)</label>
                 <div className="relative">
                   <MapPin className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
-                  <input
+                  <input id="create-field-4"
                     type="text"
                     name="location"
                     value={formData.location}
@@ -277,10 +278,10 @@ const EventCreate = () => {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Virtual Event Link (Online/Hybrid)</label>
+                <label htmlFor="create-field-5" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Virtual Event Link (Online/Hybrid)</label>
                 <div className="relative">
                   <LinkIcon className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
-                  <input
+                  <input id="create-field-5"
                     type="url"
                     name="virtualLink"
                     value={formData.virtualLink}
@@ -300,8 +301,8 @@ const EventCreate = () => {
             
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event Start Date/Time</label>
-                <input
+                <label htmlFor="create-field-6" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event Start Date/Time</label>
+                <input id="create-field-6"
                   type="datetime-local"
                   name="eventStart"
                   value={formData.eventStart}
@@ -313,8 +314,8 @@ const EventCreate = () => {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event End Date/Time</label>
-                <input
+                <label htmlFor="create-field-7" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Event End Date/Time</label>
+                <input id="create-field-7"
                   type="datetime-local"
                   name="eventEnd"
                   value={formData.eventEnd}
@@ -328,8 +329,8 @@ const EventCreate = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Open Date</label>
-                <input
+                <label htmlFor="create-field-8" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Open Date</label>
+                <input id="create-field-8"
                   type="datetime-local"
                   name="registrationStart"
                   value={formData.registrationStart}
@@ -340,8 +341,8 @@ const EventCreate = () => {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Close Date</label>
-                <input
+                <label htmlFor="create-field-9" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Registration Close Date</label>
+                <input id="create-field-9"
                   type="datetime-local"
                   name="registrationEnd"
                   value={formData.registrationEnd}
@@ -354,8 +355,8 @@ const EventCreate = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Submission Deadline</label>
-                <input
+                <label htmlFor="create-field-10" className="text-xs font-semibold uppercase tracking-wider text-slate-300 font-mono">Submission Deadline</label>
+                <input id="create-field-10"
                   type="datetime-local"
                   name="submissionDeadline"
                   value={formData.submissionDeadline}
@@ -366,10 +367,10 @@ const EventCreate = () => {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Max Participant Slots</label>
+                <label htmlFor="create-field-11" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Max Participant Slots</label>
                 <div className="relative">
                   <Users className="absolute left-3.5 top-3.5 h-4.5 w-4.5 text-slate-500" />
-                  <input
+                  <input id="create-field-11"
                     type="number"
                     name="maxParticipants"
                     value={formData.maxParticipants}
@@ -392,8 +393,8 @@ const EventCreate = () => {
             </h3>
             
             <div className="space-y-1">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Visibility</label>
-              <select
+              <label htmlFor="create-field-12" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Event Visibility</label>
+              <select id="create-field-12"
                 name="visibility"
                 value={formData.visibility}
                 onChange={handleChange}
@@ -452,8 +453,8 @@ const EventCreate = () => {
             {formData.allowTeam && (
               <div className="bg-slate-950/60 border border-secondary/20 p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 gap-4 animate-in fade-in slide-in-from-top-2 duration-200">
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Min Team Members</label>
-                  <input
+                  <label htmlFor="create-field-13" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Min Team Members</label>
+                  <input id="create-field-13"
                     type="number"
                     name="minTeamSize"
                     value={formData.minTeamSize}
@@ -464,8 +465,8 @@ const EventCreate = () => {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Max Team Members</label>
-                  <input
+                  <label htmlFor="create-field-14" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Max Team Members</label>
+                  <input id="create-field-14"
                     type="number"
                     name="maxTeamSize"
                     value={formData.maxTeamSize}

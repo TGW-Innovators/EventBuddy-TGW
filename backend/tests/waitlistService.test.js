@@ -2,6 +2,7 @@ const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const {
   getRegistrationSeatCount,
+  hasUnlimitedCapacity,
   canFitSeats,
   selectNextEligible,
   planWaitlistPromotion,
@@ -331,4 +332,33 @@ test("cancelling a team releases all seats and promotes FIFO waitlist entries", 
       assert.ok(event.registeredParticipantCount <= event.maxParticipants);
     }
   );
+});
+
+describe("Negative capacity values", () => {
+  test("only null, undefined and zero mean unlimited capacity", () => {
+    assert.equal(hasUnlimitedCapacity(null), true);
+    assert.equal(hasUnlimitedCapacity(undefined), true);
+    assert.equal(hasUnlimitedCapacity(0), true);
+    assert.equal(hasUnlimitedCapacity(10), false);
+    assert.equal(hasUnlimitedCapacity(-1), false);
+    assert.equal(hasUnlimitedCapacity(-100), false);
+  });
+
+  test("negative capacity fits no seats and promotes nobody", () => {
+    assert.equal(canFitSeats(-5, 0, 1), false);
+    const plan = planWaitlistPromotion(
+      [waitlistedRegistration("solo", "solo")],
+      0,
+      -5
+    );
+    assert.deepEqual(plan.promoted, []);
+    assert.equal(plan.occupiedSeats, 0);
+  });
+
+  test("null, zero and positive capacities keep their existing meaning", () => {
+    assert.equal(canFitSeats(null, 100, 25), true);
+    assert.equal(canFitSeats(0, 100, 25), true);
+    assert.equal(canFitSeats(10, 7, 3), true);
+    assert.equal(canFitSeats(10, 8, 3), false);
+  });
 });

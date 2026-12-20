@@ -51,6 +51,11 @@ const STATUS_CONFIG = {
     icon: X,
     label: "Cancelled",
   },
+  no_recipients: {
+    color: "bg-amber-500/10 text-amber-400 border-amber-500/20",
+    icon: AlertTriangle,
+    label: "No Recipients",
+  },
 };
 
 const EmailScheduler = () => {
@@ -508,7 +513,7 @@ const EmailScheduler = () => {
                                 </button>
                               </>
                             )}
-                            {email.status === "failed" && (
+                            {(email.status === "failed" || email.status === "no_recipients") && (
                               <button
                                 onClick={() => handleSendNow(email._id)}
                                 disabled={actionLoading === email._id}
@@ -536,7 +541,7 @@ const EmailScheduler = () => {
         </div>
 
         {/* Error Log Section for failed emails */}
-        {emails.some((e) => e.errorLog && e.status === "failed") && (
+        {emails.some((e) => e.errorLog && (e.status === "failed" || e.status === "no_recipients")) && (
           <div className="glass-card p-6 border border-red-500/10 bg-red-500/[0.02] space-y-4">
             <div className="flex items-center gap-2 border-b border-red-500/10 pb-3">
               <AlertTriangle className="h-5 w-5 text-red-400" />
@@ -546,7 +551,7 @@ const EmailScheduler = () => {
             </div>
             <div className="space-y-3">
               {emails
-                .filter((e) => e.errorLog && e.status === "failed")
+                .filter((e) => e.errorLog && (e.status === "failed" || e.status === "no_recipients"))
                 .map((email) => (
                   <div
                     key={email._id}

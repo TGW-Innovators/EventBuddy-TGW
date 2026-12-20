@@ -55,7 +55,7 @@ const scheduledEmailSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["scheduled", "sending", "sent", "failed", "cancelled"],
+      enum: ["scheduled", "sending", "sent", "failed", "cancelled", "no_recipients"],
       default: "scheduled",
     },
     processingToken: {

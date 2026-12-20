@@ -319,6 +319,7 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
     };
     Registration.findOne = (filter) => {
       const match = mockRegistrations.find((r) => {
+        if (typeof filter._id === "string" && r._id !== filter._id) return false;
         if (filter._id?.$ne && r._id === filter._id.$ne.toString()) return false;
         if (filter.event && filter.event.toString() !== r.event.toString()) return false;
         if (filter.status && typeof filter.status === "string" && filter.status !== r.status) return false;
@@ -496,6 +497,22 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
   // =========================================================================
   // SECTION 2: Event Room Joining & Status Authorization
   // =========================================================================
+  test("rounds_updated reaches joined clients only for their event", (t, done) => {
+    const client = createClient({});
+    client.on("connect", () => {
+      client.emit("join_event", "event-public", (response) => {
+        assert.equal(response.success, true);
+        client.once("rounds_updated", (data) => {
+          assert.deepEqual(data, { eventId: "event-public" });
+          client.disconnect();
+          done();
+        });
+        io.to("event_event-private").emit("rounds_updated", { eventId: "event-private" });
+        io.to("event_event-public").emit("rounds_updated", { eventId: "event-public" });
+      });
+    });
+  });
+
   test("join_event: permits guest to join published public event room with audience 'all'", (t, done) => {
     const client = createClient({});
 
@@ -726,6 +743,64 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
         });
       });
     });
+  });
+
+  test("team direct messages acknowledge only authorized recipients and reject invalid targets", { timeout: 10000 }, async () => {
+    const clients = [];
+    const team = mockRegistrations.find(r => r._id === "reg-public-team");
+    const originalMembers = team.teamMembers;
+    const originalStatus = team.status;
+    team.teamMembers = [...originalMembers,
+      { user: "user-participant", status: "pending" },
+      { user: "user-shortlisted", status: "declined" },
+    ];
+    const connect = async (id, role = "participant") => {
+      const client = createClient(id ? { token: generateToken(id, role) } : {});
+      clients.push(client);
+      await new Promise((resolve, reject) => {
+        client.once("connect", resolve);
+        client.once("connect_error", reject);
+      });
+      await client.timeout(2000).emitWithAck("join_event", "event-public");
+      return client;
+    };
+    try {
+      const organizer = await connect("user-organizer", "organizer");
+      const otherOrganizer = await connect("user-other-org", "organizer");
+      const leader = await connect("user-teammate1");
+      const mate = await connect("user-teammate2");
+      const pending = await connect("user-participant");
+      const declined = await connect("user-shortlisted");
+      const guest = await connect();
+      const unrelated = await connect("user-unregistered");
+      const received = new Map();
+      for (const client of [leader, mate, pending, declined, guest, unrelated]) {
+        received.set(client, []);
+        client.on("announcement_live", data => received.get(client).push(data));
+      }
+      const payload = { eventId: "event-public", targetTeamId: team._id, title: "Private note" };
+      const send = (client, data) => client.timeout(2000).emitWithAck("announcement_push", data);
+      assert.deepStrictEqual(await send(organizer, payload), { success: true });
+      for (const targetTeamId of ["missing", "reg-private-alice", null, {}]) {
+        assert.strictEqual((await send(organizer, { ...payload, targetTeamId })).success, false);
+      }
+      assert.strictEqual((await send(otherOrganizer, payload)).success, false);
+      assert.strictEqual((await send(pending, payload)).success, false);
+      team.status = "cancelled";
+      assert.strictEqual((await send(organizer, payload)).success, false);
+      await new Promise(resolve => setTimeout(resolve, 150));
+      for (const client of [leader, mate]) {
+        assert.strictEqual(received.get(client).length, 1);
+        assert.strictEqual(received.get(client)[0].title, "Private note");
+      }
+      for (const client of [pending, declined, guest, unrelated]) {
+        assert.strictEqual(received.get(client).length, 0);
+      }
+    } finally {
+      team.teamMembers = originalMembers;
+      team.status = originalStatus;
+      for (const client of clients) client.disconnect();
+    }
   });
 
   test("Announcement Socket Delivery: Author cannot be spoofed by client payload", (t, done) => {

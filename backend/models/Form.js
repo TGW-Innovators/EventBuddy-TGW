@@ -54,6 +54,8 @@ const formSchema = new mongoose.Schema(
       default: "public",
     },
     fields: [formFieldSchema],
+    archivedAt: { type: Date, default: null },
+    fieldsLocked: { type: Boolean, default: false },
     isPublished: {
       type: Boolean,
       default: false,

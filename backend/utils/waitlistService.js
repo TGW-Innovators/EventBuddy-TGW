@@ -18,7 +18,14 @@ function getRegistrationSeatCount(registration) {
 }
 
 function hasUnlimitedCapacity(maxParticipants) {
-  return maxParticipants === null || maxParticipants === undefined || maxParticipants <= 0;
+  // Only null / undefined / 0 mean unlimited, matching the atomic seat
+  // reservation filter. Negative legacy values must not plan promotions
+  // that reserveSeatsInSession can never reserve.
+  return (
+    maxParticipants === null ||
+    maxParticipants === undefined ||
+    maxParticipants === 0
+  );
 }
 
 function canFitSeats(maxParticipants, occupiedSeats, requestedSeats) {

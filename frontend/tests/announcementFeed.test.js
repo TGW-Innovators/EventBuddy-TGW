@@ -1,0 +1,134 @@
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import {
+  ANNOUNCEMENT_LIVE_EVENT,
+  isPersistedAnnouncementForEvent,
+  mergeLiveAnnouncement,
+  mergeFetchedAnnouncements,
+  subscribeToEventAnnouncements,
+} from "../src/utils/announcementFeed.js";
+
+function createFakeSocket() {
+  const listeners = new Map();
+  return {
+    on(event, handler) {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      listeners.get(event).add(handler);
+    },
+    off(event, handler) {
+      listeners.get(event)?.delete(handler);
+    },
+    emit(event, payload) {
+      for (const handler of listeners.get(event) || []) handler(payload);
+    },
+    listenerCount(event) {
+      return listeners.get(event)?.size || 0;
+    },
+  };
+}
+
+const EVENT_ID = "event-1";
+
+function announcement(id, { isPinned = false, createdAt, event = EVENT_ID } = {}) {
+  return { _id: id, event, title: `Title ${id}`, isPinned, createdAt };
+}
+
+describe("Announcement feed live updates (#196)", () => {
+  test("mergeLiveAnnouncement adds a new announcement in pinned, newest-first order", () => {
+    const current = [
+      announcement("pinned", { isPinned: true, createdAt: "2026-01-01T09:00:00Z" }),
+      announcement("old", { createdAt: "2026-01-01T08:00:00Z" }),
+    ];
+    const incoming = announcement("new", { createdAt: "2026-01-01T10:00:00Z" });
+
+    const merged = mergeLiveAnnouncement(current, incoming);
+    assert.deepEqual(merged.map((a) => a._id), ["pinned", "new", "old"]);
+    assert.notStrictEqual(merged, current);
+  });
+
+  test("a new pinned announcement goes above older pinned ones", () => {
+    const current = [
+      announcement("pinned-old", { isPinned: true, createdAt: "2026-01-01T09:00:00Z" }),
+      announcement("normal", { createdAt: "2026-01-01T11:00:00Z" }),
+    ];
+    const incoming = announcement("pinned-new", { isPinned: true, createdAt: "2026-01-01T10:00:00Z" });
+
+    const merged = mergeLiveAnnouncement(current, incoming);
+    assert.deepEqual(merged.map((a) => a._id), ["pinned-new", "pinned-old", "normal"]);
+  });
+
+  test("duplicate delivery of the same announcement does not create a second entry", () => {
+    const current = [announcement("a1", { createdAt: "2026-01-01T08:00:00Z" })];
+
+    const merged = mergeLiveAnnouncement(current, { ...current[0] });
+    assert.equal(merged.length, 1);
+    assert.strictEqual(merged, current);
+  });
+
+  test("mergeFetchedAnnouncements keeps announcements that arrived during the fetch without duplicates", () => {
+    const fetched = [announcement("a1", { createdAt: "2026-01-01T08:00:00Z" })];
+    const liveArrivals = [
+      announcement("a1", { createdAt: "2026-01-01T08:00:00Z" }),
+      announcement("a2", { createdAt: "2026-01-01T09:00:00Z" }),
+    ];
+
+    const merged = mergeFetchedAnnouncements(fetched, liveArrivals);
+    assert.deepEqual(merged.map((a) => a._id), ["a2", "a1"]);
+  });
+
+  test("transient banner pushes and other events' announcements are not added to the feed", () => {
+    assert.equal(isPersistedAnnouncementForEvent({ title: "Banner only" }, EVENT_ID), false);
+    assert.equal(isPersistedAnnouncementForEvent(announcement("x", { event: "event-2" }), EVENT_ID), false);
+    assert.equal(isPersistedAnnouncementForEvent(null, EVENT_ID), false);
+    assert.equal(isPersistedAnnouncementForEvent(announcement("ok"), EVENT_ID), true);
+    assert.equal(
+      isPersistedAnnouncementForEvent(announcement("populated", { event: { _id: EVENT_ID } }), EVENT_ID),
+      true
+    );
+  });
+
+  test("subscribeToEventAnnouncements delivers matching announcements and ignores the rest", () => {
+    const socket = createFakeSocket();
+    const received = [];
+    subscribeToEventAnnouncements(socket, EVENT_ID, (a) => received.push(a._id));
+
+    socket.emit(ANNOUNCEMENT_LIVE_EVENT, announcement("a1"));
+    socket.emit(ANNOUNCEMENT_LIVE_EVENT, { title: "Banner only" });
+    socket.emit(ANNOUNCEMENT_LIVE_EVENT, announcement("other", { event: "event-2" }));
+
+    assert.deepEqual(received, ["a1"]);
+  });
+
+  test("unsubscribe removes the listener so nothing is delivered after unmount", () => {
+    const socket = createFakeSocket();
+    const received = [];
+    const unsubscribe = subscribeToEventAnnouncements(socket, EVENT_ID, (a) => received.push(a._id));
+    assert.equal(socket.listenerCount(ANNOUNCEMENT_LIVE_EVENT), 1);
+
+    unsubscribe();
+    assert.equal(socket.listenerCount(ANNOUNCEMENT_LIVE_EVENT), 0);
+
+    socket.emit(ANNOUNCEMENT_LIVE_EVENT, announcement("late"));
+    assert.deepEqual(received, []);
+  });
+
+  test("switching events leaves only the new event's listener active", () => {
+    const socket = createFakeSocket();
+    const received = [];
+    const unsubscribeFirst = subscribeToEventAnnouncements(socket, "event-1", (a) => received.push(a._id));
+    unsubscribeFirst();
+    subscribeToEventAnnouncements(socket, "event-2", (a) => received.push(a._id));
+
+    assert.equal(socket.listenerCount(ANNOUNCEMENT_LIVE_EVENT), 1);
+    socket.emit(ANNOUNCEMENT_LIVE_EVENT, announcement("for-1", { event: "event-1" }));
+    socket.emit(ANNOUNCEMENT_LIVE_EVENT, announcement("for-2", { event: "event-2" }));
+    assert.deepEqual(received, ["for-2"]);
+  });
+
+  test("subscribeToEventAnnouncements is a safe no-op without a socket or event id", () => {
+    const socket = createFakeSocket();
+    assert.doesNotThrow(() => subscribeToEventAnnouncements(null, EVENT_ID, () => {})());
+    subscribeToEventAnnouncements(socket, "undefined", () => {});
+    assert.equal(socket.listenerCount(ANNOUNCEMENT_LIVE_EVENT), 0);
+  });
+});

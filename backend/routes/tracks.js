@@ -18,15 +18,16 @@ const updateTrackSchema = z.object({
   description: z.string().optional()
 });
 
-// Helper: Ensure the requesting user is the organizer of the event
-const checkEventOwnership = async (eventId, userId) => {
+// Helper: Allow admins or the event's owning organizer
+const checkEventOwnership = async (eventId, user) => {
   const event = await Event.findById(eventId);
-  if (!event) return false;
-  return event.organizer.toString() === userId.toString();
+  if (!event || !user) return false;
+  return user.role === "admin" ||
+    (user.role === "organizer" && event.organizer?.toString() === user._id?.toString());
 };
 
 // @route   POST /api/tracks
-// @desc    Add a track to an event (Organizer only, owner check)
+// @desc    Add a track to an event (Admin or owning organizer)
 router.post("/", protect, authorize("organizer", "admin"), async (req, res, next) => {
   try {
     const parseResult = createTrackSchema.safeParse(req.body);
@@ -37,9 +38,9 @@ router.post("/", protect, authorize("organizer", "admin"), async (req, res, next
 
     const { eventId, name, description } = parseResult.data;
 
-    // Verify ownership of the event
-    const isOwner = await checkEventOwnership(eventId, req.user._id);
-    if (!isOwner) {
+    // Verify permission to manage the event
+    const canManage = await checkEventOwnership(eventId, req.user);
+    if (!canManage) {
       return next(new AppError("You do not have permission to add tracks to this event.", 403));
     }
 
@@ -73,7 +74,7 @@ router.get("/event/:eventId", async (req, res, next) => {
 });
 
 // @route   PUT /api/tracks/:id
-// @desc    Update a track (Organizer only, parent event owner check)
+// @desc    Update a track (Admin or owning organizer)
 router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, next) => {
   try {
     const parseResult = updateTrackSchema.safeParse(req.body);
@@ -87,9 +88,9 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       return next(new AppError("Track not found.", 404));
     }
 
-    // Verify ownership of the parent event
-    const isOwner = await checkEventOwnership(track.event, req.user._id);
-    if (!isOwner) {
+    // Verify permission to manage the parent event
+    const canManage = await checkEventOwnership(track.event, req.user);
+    if (!canManage) {
       return next(new AppError("You do not have permission to modify tracks on this event.", 403));
     }
 
@@ -110,7 +111,7 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
 });
 
 // @route   DELETE /api/tracks/:id
-// @desc    Delete a track (Organizer only, parent event owner check)
+// @desc    Delete a track (Admin or owning organizer)
 router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res, next) => {
   try {
     const track = await Track.findById(req.params.id);
@@ -118,9 +119,9 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
       return next(new AppError("Track not found.", 404));
     }
 
-    // Verify ownership of the parent event
-    const isOwner = await checkEventOwnership(track.event, req.user._id);
-    if (!isOwner) {
+    // Verify permission to manage the parent event
+    const canManage = await checkEventOwnership(track.event, req.user);
+    if (!canManage) {
       return next(new AppError("You do not have permission to delete tracks on this event.", 403));
     }
 

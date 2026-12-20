@@ -373,3 +373,81 @@ test("dispatcher sends the authored HTML without unsafe regex text conversion", 
   assert.equal(payload.html, "<p>Hello <strong>there</strong></p>");
   assert.equal(Object.hasOwn(payload, "text"), false);
 });
+
+test("empty audience ends as no_recipients instead of a successful send", async () => {
+  const model = createInMemoryModel(scheduledEmail());
+  let sendCount = 0;
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    resolveRecipients: async () => [],
+    sendMail: async () => {
+      sendCount += 1;
+    },
+    heartbeatIntervalMs: 60_000,
+  });
+
+  const result = await dispatcher.dispatchScheduledEmail("scheduled-email-1", {
+    source: "manual",
+  });
+
+  assert.equal(sendCount, 0);
+  assert.equal(result.claimed, true);
+  assert.equal(result.noRecipients, true);
+  assert.equal(result.scheduledEmail.status, "no_recipients");
+  assert.equal(result.scheduledEmail.sentAt, null);
+  assert.equal(result.scheduledEmail.sentCount, 0);
+  assert.equal(result.scheduledEmail.failedCount, 0);
+  assert.match(result.scheduledEmail.errorLog, /No recipients found/);
+  assert.equal(result.scheduledEmail.processingToken, null);
+});
+
+test("custom list that resolves to no valid recipients is not marked sent", async () => {
+  const model = createInMemoryModel(scheduledEmail({
+    targetAudience: "custom",
+    customRecipients: [{ email: "  ", name: "Blank" }],
+  }));
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    resolveRecipients: async () => [{ email: "  ", name: "Blank" }],
+    sendMail: async () => {
+      throw new Error("sendMail must not run with zero recipients");
+    },
+    heartbeatIntervalMs: 60_000,
+  });
+
+  const result = await dispatcher.dispatchScheduledEmail("scheduled-email-1", {
+    source: "cron",
+  });
+
+  assert.equal(result.scheduledEmail.status, "no_recipients");
+  assert.equal(result.scheduledEmail.sentCount, 0);
+});
+
+test("manual Send Now can retry a no_recipients email once recipients exist", async () => {
+  const model = createInMemoryModel(scheduledEmail({
+    status: "no_recipients",
+    errorLog: "No recipients found for the selected audience.",
+  }));
+  const delivered = [];
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    resolveRecipients: async () => [recipients[0]],
+    sendMail: async ({ to }) => delivered.push(to),
+    heartbeatIntervalMs: 60_000,
+  });
+
+  const result = await dispatcher.dispatchScheduledEmail("scheduled-email-1", {
+    source: "manual",
+  });
+
+  assert.deepEqual(delivered, ["alice@example.com"]);
+  assert.equal(result.scheduledEmail.status, "sent");
+  assert.equal(result.scheduledEmail.sentCount, 1);
+});
+
+test("ScheduledEmail schema allows the no_recipients terminal status", () => {
+  const ScheduledEmail = require("../models/ScheduledEmail");
+  assert.ok(
+    ScheduledEmail.schema.path("status").enumValues.includes("no_recipients")
+  );
+});

@@ -26,6 +26,10 @@ let isShowingRateLimitToast = false;
 api.interceptors.response.use(
   (response) => response,
   (error) => {
+    // Optional public reads can render their own scoped error state.
+    if (axios.isCancel(error) || error.config?.handleErrorLocally) {
+      return Promise.reject(error);
+    }
     const status = error.response ? error.response.status : null;
     const message = error.response?.data?.message || "An error occurred with our server connection.";
 
