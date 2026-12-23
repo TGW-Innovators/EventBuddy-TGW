@@ -16,8 +16,8 @@ The queue processes one submission at a time in the running backend process:
 2. It reads the uploaded deliverable from its storage URL or local path.
 3. It extracts text from the file.
 4. It looks up the submission's track name when a track is associated with it.
-5. It calls the AI evaluation service with the extracted text, project title, description, track, and any event evaluation criteria.
-6. On success, it saves the AI result fields and changes the status to `screened`.
+5. It calls the AI evaluation service with the extracted text, project title, description, track, and the resolved evaluation rubric (checking the submission's associated round first, then the event's evaluation criteria, then the default prompt).
+6. On success, it saves the AI result fields (including `aiAnalysis.rubricSnapshot`, `aiAnalysis.screeningRunId`, and preserved `aiAnalysis.screeningHistory`) and changes the status to `screened`.
 
 The queue also attempts to resume pending work after the backend starts. A successful HTTP response from a queueing endpoint means the work was queued; it does not mean screening has completed. Refresh or re-fetch the submission to see its latest state.
 
@@ -47,7 +47,7 @@ The screening prompt asks the AI service for a structured assessment containing:
 - a short `summary`, `strengths`, and `weaknesses`;
 - `shortlistRecommendation` and `shortlistReason`.
 
-The backend stores this structured report in `aiAnalysis`, with a `screenedAt` timestamp. It also stores compatibility fields:
+The backend stores this structured report in `aiAnalysis`, with a `screenedAt` timestamp, a `screeningRunId` identifier, and an immutable `rubricSnapshot` describing the exact rubric resolved for that screening run. It also stores compatibility fields:
 
 - `aiScore`: `overallScore × 10`, giving the legacy 10–100 scale;
 - `aiFeedback`: the AI summary;
@@ -65,19 +65,38 @@ Authorization: Bearer <organizer-or-admin-token>
 
 The route checks that the caller is an admin or the event's organizer. The response contains a `submissions` array; inspect each submission's `status`, `shortlistStatus`, `aiAnalysis`, `aiScore`, `aiFeedback`, `aiDomains`, and `judgeOverrides` fields as applicable. The route is paginated with `page` and `limit` query parameters.
 
-## 3. Event-specific evaluation criteria
+## 3. Rubric resolution precedence and historical snapshots
 
-An event can store `evaluationCriteria` entries. Each entry has:
+When evaluating a submission, `backend/utils/rubricResolver.js` resolves the active rubric using deterministic precedence:
 
-- `name`: criterion name;
-- `description`: optional guidance for the criterion;
-- `weight`: numeric weight from 0 to 100 (schema default: 25).
+1. **Selected round rubric (`source: "round"`):** If `submission.round` is set, the resolver verifies that the round belongs to `submission.event` (preventing cross-event rubric leakage) and validates `round.rubrics`. Organizers can set or update `rubrics` on `POST /api/rounds/event/:eventId` and `PUT /api/rounds/:roundId` (passing `rubrics: []` clears the round's custom rubric and restores fallback).
+2. **Event evaluation criteria (`source: "event"`):** If the submission has no round, the round does not belong to the event, or `round.rubrics` is missing, empty, or invalid, the resolver falls back to `event.evaluationCriteria`.
+3. **Default evaluation rubric (`source: "default"`):** If neither the round nor the event has a valid custom rubric, the resolver falls back to the standard evaluation prompt (`criteria: []`) without inventing criteria or weights.
 
-When the AI evaluation service loads the event and finds one or more criteria, it adds their names, descriptions, and weights to the evaluation prompt and asks the model to use them. If there are no criteria, or the criteria lookup fails, the service falls back to the standard evaluation prompt.
+Each custom criterion has:
 
-The criteria are prompt guidance. The current implementation does **not** calculate a deterministic weighted total from the configured weights, enforce that weights sum to 100, or guarantee that the model follows the rubric exactly. Review the returned assessment rather than treating the configured weights as a mathematical scoring contract.
+- `name`: non-empty trimmed criterion name;
+- `description`: optional guidance for the criterion (defaults to `""`);
+- `weight`: finite number from `0` to `100`, where all criteria weights in a non-empty rubric must sum to `100` (within `±1` tolerance, matching `PUT /api/events/:id/evaluation-criteria`).
 
-## 4. Queueing or rerunning screening
+If a custom rubric is missing, empty, or fails validation (for example, blank names, negative weights, or weights not summing to `100`), it is ignored and resolution falls through to the next tier.
+
+When the AI evaluation service receives non-empty resolved criteria, it injects their names, descriptions, and exact weights into the evaluation prompt. Note that the criteria remain prompt guidance: the current implementation does **not** calculate a deterministic weighted total from the configured weights or guarantee that the model follows the rubric exactly.
+
+### Historical rubric snapshots and versioning
+
+Each completed evaluation stores an immutable `rubricSnapshot` on `aiAnalysis` containing:
+
+- `source`: `"round"`, `"event"`, or `"default"`;
+- `roundId`: resolved round ID when `source` is `"round"`, otherwise `null`;
+- `eventId`: event ID associated with the submission (or `null`);
+- `criteria`: deep-cloned array of `{ name, description, weight }` used during that run;
+- `version`: deterministic SHA-256 content hash computed from `{ source, roundId, criteria }`;
+- `resolvedAt`: timestamp when the rubric was resolved.
+
+Because `criteria` are copied as plain values inside `rubricSnapshot`, later edits to a round's `rubrics` or an event's `evaluationCriteria` never mutate previous snapshots. Legacy evaluation records created before snapshots were introduced continue to work without migration (`rubricSnapshot` and `screeningRunId` remain absent or `null`).
+
+## 4. Queueing, rerunning screening, and history preservation
 
 The following organizer/admin endpoints queue screening work. In each case, an organizer must own the event; an admin can manage any event.
 
@@ -87,7 +106,7 @@ The following organizer/admin endpoints queue screening work. In each case, an o
 | `POST /api/submissions/:id/re-screen` | Queue another screening run for one submission. |
 | `POST /api/submissions/event/:eventId/batch-screen` | Queue every submission for the event. |
 
-The single-submission routes first reset the status to `screening_pending`. If a previous AI analysis has a `screenedAt` value, the existing analysis is copied into `aiAnalysis.screeningHistory` before the new run is queued. Batch screening similarly resets each submission and queues it.
+When a submission already has a completed `aiAnalysis` (`screenedAt` is set), queueing a re-screen—via `/screen`, `/re-screen`, or `/batch-screen`—idempotently archives the previous `aiAnalysis` (including its `rubricSnapshot`, `screeningRunId`, scores, and `screenedAt`) into `aiAnalysis.screeningHistory` before the new run begins. If an active worker lease is already screening the submission (`status: "screening"`), `/screen` and `/re-screen` return `409 Conflict` (and `/batch-screen` skips it) so an in-progress evaluation is not clobbered. Accidental duplicate queue requests before the worker completes do not append duplicate history entries, and `ScreeningQueue` preserves `aiAnalysis.screeningHistory` when writing the new evaluation result. Re-screening after modifying a round or event rubric produces a new `rubricSnapshot` with a distinguishable `version` hash while keeping every prior historical result intact.
 
 These endpoints respond that screening has been queued. Check the submission again for completion; do not assume the response contains a finished AI result.
 
@@ -186,9 +205,13 @@ The guide does not promise automatic retry, a retry schedule, or guaranteed reco
 This guide is based on the current implementation in:
 
 - `backend/routes/submissions.js` — submission, screening, shortlist, status, and override endpoints;
-- `backend/utils/screeningQueue.js` — background queue, processing states, and failure handling;
-- `backend/utils/aiService.js` — AI prompt, criteria injection, score mapping, and prompt-based shortlist;
-- `backend/models/Submission.js` — persisted status and evaluation fields;
+- `backend/routes/rounds.js` — event round CRUD and optional round `rubrics` configuration;
+- `backend/utils/rubricResolver.js` — deterministic round/event/default rubric resolution, criteria validation, and snapshot versioning;
+- `backend/utils/screeningHistory.js` — immutable, idempotent historical screening entry archiving;
+- `backend/utils/screeningQueue.js` — background queue, processing states, history preservation, and failure handling;
+- `backend/utils/aiService.js` — AI prompt, resolved rubric injection, snapshot metadata, score mapping, and prompt-based shortlist;
+- `backend/models/Submission.js` — persisted status, snapshot, history, and evaluation fields;
+- `backend/models/Round.js` — round-level `rubrics` schema;
 - `backend/models/Event.js` — event evaluation criteria and judge metadata.
 
 When these behaviors change, update this guide alongside the implementation.

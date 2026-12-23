@@ -1434,3 +1434,237 @@ describe("Round Creation Status Tests", () => {
     assert.equal(createCalls.length, 0);
   });
 });
+
+describe("Round rubrics configuration via rounds API (#281)", () => {
+  let server;
+  let baseUrl;
+  let roundsById;
+  let createCalls;
+  let saveCalls;
+
+  const orig = {
+    UserFindById: User.findById,
+    EventFindById: Event.findById,
+    RoundFindOne: Round.findOne,
+    RoundFindById: Round.findById,
+    RoundCreate: Round.create,
+  };
+
+  const eventId = "507f1f77bcf86cd799439021";
+  const roundId = "507f1f77bcf86cd799439022";
+
+  const mockUsers = {
+    "u-org": { _id: "u-org", role: "organizer", email: "org@eb.test", isVerified: true },
+    "u-other": { _id: "u-other", role: "organizer", email: "other@eb.test", isVerified: true },
+    "u-part": { _id: "u-part", role: "participant", email: "part@eb.test", isVerified: true },
+  };
+
+  const sign = (id) =>
+    jwt.sign(
+      { id },
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars",
+      { expiresIn: "1h" }
+    );
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars";
+
+    User.findById = (id) => makeQuery(mockUsers[id] || null);
+    Event.findById = (id) =>
+      makeQuery(id === eventId ? { _id: eventId, organizer: "u-org" } : null);
+    Round.findOne = () => ({
+      sort() {
+        return this;
+      },
+      select() {
+        return this;
+      },
+      lean: async () => null,
+    });
+    Round.create = async (doc) => {
+      createCalls.push(doc);
+      const round = new Round(doc);
+      await round.validate();
+      roundsById.set(String(round._id), round);
+      return round;
+    };
+    Round.findById = (id) => {
+      const round = roundsById.get(String(id)) || null;
+      return {
+        populate: async () => {
+          if (!round) return null;
+          const doc = {
+            ...round.toObject(),
+            event: { _id: eventId, organizer: "u-org" },
+            save: async () => {
+              saveCalls += 1;
+              Object.assign(round, {
+                name: doc.name,
+                description: doc.description,
+                roundType: doc.roundType,
+                order: doc.order,
+                status: doc.status,
+                schedulePaused: doc.schedulePaused,
+                maxParticipants: doc.maxParticipants,
+                isPublic: doc.isPublic,
+                startDate: doc.startDate,
+                endDate: doc.endDate,
+                submissionDeadline: doc.submissionDeadline,
+                rubrics: doc.rubrics,
+              });
+              await round.validate();
+              doc.rubrics = round.rubrics;
+              return doc;
+            },
+          };
+          return doc;
+        },
+      };
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use("/api/rounds", require("../routes/rounds"));
+    app.use(errorHandler);
+
+    await new Promise((resolve) => {
+      server = app.listen(0, () => {
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  beforeEach(() => {
+    createCalls = [];
+    saveCalls = 0;
+    const seeded = new Round({
+      _id: roundId,
+      event: eventId,
+      name: "Seeded Round",
+      order: 1,
+      rubrics: [{ name: "Initial", description: "Init", weight: 100 }],
+    });
+    roundsById = new Map([[roundId, seeded]]);
+  });
+
+  after(async () => {
+    User.findById = orig.UserFindById;
+    Event.findById = orig.EventFindById;
+    Round.findOne = orig.RoundFindOne;
+    Round.findById = orig.RoundFindById;
+    Round.create = orig.RoundCreate;
+    if (server) await new Promise((resolve) => server.close(resolve));
+  });
+
+  async function postRound(body, userId = "u-org") {
+    const res = await fetch(`${baseUrl}/api/rounds/event/${eventId}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(userId ? { Authorization: `Bearer ${sign(userId)}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() };
+  }
+
+  async function putRound(targetId, body, userId = "u-org") {
+    const res = await fetch(`${baseUrl}/api/rounds/${targetId}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        ...(userId ? { Authorization: `Bearer ${sign(userId)}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() };
+  }
+
+  test("POST /api/rounds/event/:eventId creates a round with valid normalized rubrics", async () => {
+    const res = await postRound({
+      name: "Finals",
+      rubrics: [
+        { name: " Execution ", description: " Working app ", weight: "65.5" },
+        { name: "Pitch", weight: 34.5 },
+      ],
+    });
+
+    assert.equal(res.status, 201);
+    assert.equal(createCalls.length, 1);
+    assert.deepEqual(createCalls[0].rubrics, [
+      { name: "Execution", description: "Working app", weight: 65.5 },
+      { name: "Pitch", description: "", weight: 34.5 },
+    ]);
+    assert.equal(res.json.round.rubrics.length, 2);
+    assert.equal(res.json.round.rubrics[0].weight, 65.5);
+  });
+
+  test("POST /api/rounds/event/:eventId preserves requests without rubrics", async () => {
+    const res = await postRound({ name: "Default Round" });
+
+    assert.equal(res.status, 201);
+    assert.equal(Object.hasOwn(createCalls[0], "rubrics"), false);
+    assert.deepEqual(res.json.round.rubrics, []);
+  });
+
+  test("PUT /api/rounds/:roundId updates and clears rubrics", async () => {
+    const updated = await putRound(roundId, {
+      rubrics: [
+        { name: "Architecture", description: "Scale", weight: 60 },
+        { name: "UX", description: "Clarity", weight: 40 },
+      ],
+    });
+
+    assert.equal(updated.status, 200);
+    assert.equal(saveCalls, 1);
+    assert.equal(updated.json.round.rubrics.length, 2);
+    assert.equal(updated.json.round.rubrics[0].name, "Architecture");
+    assert.equal(updated.json.round.rubrics[0].weight, 60);
+
+    const cleared = await putRound(roundId, { rubrics: [] });
+    assert.equal(cleared.status, 200);
+    assert.equal(saveCalls, 2);
+    assert.deepEqual(cleared.json.round.rubrics, []);
+  });
+
+  test("POST and PUT reject invalid rubrics with 400 without creating or saving", async () => {
+    for (const badRubrics of [
+      "not-an-array",
+      null,
+      [{ name: "", weight: 100 }],
+      [{ name: "Missing weight" }],
+      [{ name: "Negative", weight: -1 }, { name: "Rest", weight: 101 }],
+      [{ name: "Bad sum", weight: 50 }],
+    ]) {
+      const created = await postRound({ name: "Invalid Rubric", rubrics: badRubrics });
+      assert.equal(created.status, 400, `POST expected 400 for ${JSON.stringify(badRubrics)}`);
+      assert.equal(created.json.success, false);
+
+      const updated = await putRound(roundId, { rubrics: badRubrics });
+      assert.equal(updated.status, 400, `PUT expected 400 for ${JSON.stringify(badRubrics)}`);
+      assert.equal(updated.json.success, false);
+    }
+
+    assert.equal(createCalls.length, 0);
+    assert.equal(saveCalls, 0);
+    assert.equal(roundsById.get(roundId).rubrics[0].name, "Initial");
+  });
+
+  test("PUT /api/rounds/:roundId rejects unauthorized rubric updates", async () => {
+    const payload = { rubrics: [{ name: "Hijack", weight: 100 }] };
+
+    const unauth = await putRound(roundId, payload, null);
+    assert.equal(unauth.status, 401);
+
+    const participant = await putRound(roundId, payload, "u-part");
+    assert.equal(participant.status, 403);
+
+    const otherOrg = await putRound(roundId, payload, "u-other");
+    assert.equal(otherOrg.status, 403);
+
+    assert.equal(saveCalls, 0);
+    assert.equal(roundsById.get(roundId).rubrics[0].name, "Initial");
+  });
+});

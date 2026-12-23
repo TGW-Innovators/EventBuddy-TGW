@@ -5,6 +5,7 @@ const Event = require("../models/Event");
 const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyEventAccess } = require("../socket");
+const { validateEvaluationCriteria } = require("../utils/rubricResolver");
 const {
   ROUND_DATE_FIELDS,
   parseAndValidateRoundDates,
@@ -12,6 +13,17 @@ const {
 
 const MAX_AUTO_ORDER_ATTEMPTS = 5;
 const ROUND_STATUSES = Round.schema.path("status").enumValues;
+
+function parseOptionalRoundRubrics(rawRubrics) {
+  if (rawRubrics === undefined) {
+    return { provided: false };
+  }
+  const check = validateEvaluationCriteria(rawRubrics, { allowEmpty: true });
+  if (!check.valid) {
+    return { provided: true, error: check.errorMessage };
+  }
+  return { provided: true, rubrics: check.criteria };
+}
 
 function isOmittedOrder(rawOrder) {
   return (
@@ -152,7 +164,7 @@ router.post(
         return next(new AppError("Not authorized to manage rounds for this event.", 403));
       }
 
-      const { name, description, roundType, order, startDate, endDate, submissionDeadline, maxParticipants, isPublic, status } = req.body;
+      const { name, description, roundType, order, startDate, endDate, submissionDeadline, maxParticipants, isPublic, status, rubrics } = req.body;
 
       if (status !== undefined && !ROUND_STATUSES.includes(status)) {
         return next(
@@ -161,6 +173,11 @@ router.post(
             400
           )
         );
+      }
+
+      const rubricResult = parseOptionalRoundRubrics(rubrics);
+      if (rubricResult.error) {
+        return next(new AppError(rubricResult.error, 400));
       }
 
       const dateCheck = parseAndValidateRoundDates({
@@ -205,6 +222,10 @@ router.post(
       // Omitted status keeps the model default ("upcoming").
       if (status !== undefined) {
         roundData.status = status;
+      }
+
+      if (rubricResult.provided) {
+        roundData.rubrics = rubricResult.rubrics;
       }
 
       for (let attempt = 0; attempt < MAX_AUTO_ORDER_ATTEMPTS; attempt++) {
@@ -271,6 +292,11 @@ router.put(
         return next(new AppError("schedulePaused must be a boolean.", 400));
       }
 
+      const rubricResult = parseOptionalRoundRubrics(req.body.rubrics);
+      if (rubricResult.error) {
+        return next(new AppError(rubricResult.error, 400));
+      }
+
       const allowed = [
         "name",
         "description",
@@ -304,6 +330,10 @@ router.put(
           round[field] = dateCheck.dates[field];
         }
       });
+
+      if (rubricResult.provided) {
+        round.rubrics = rubricResult.rubrics;
+      }
 
 
       try {

@@ -5,6 +5,7 @@ const Track = require("../models/Track");
 const { extractText } = require("./textExtractor");
 const aiService = require("./aiService");
 const { readLocalUpload } = require("./localStoragePaths");
+const { buildNextScreeningHistory } = require("./screeningHistory");
 
 const DEFAULT_LEASE_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_SCAN_INTERVAL_MS = 30 * 1000;
@@ -343,13 +344,22 @@ class ScreeningQueue {
         throw new Error("Screening lease was lost before results could be saved.");
       }
 
+      const nextScreeningHistory = buildNextScreeningHistory(submission);
+      const nextAiAnalysis = {
+        ...(evaluation.aiAnalysis || {}),
+        ...(evaluation.rubricSnapshot && !evaluation.aiAnalysis?.rubricSnapshot
+          ? { rubricSnapshot: evaluation.rubricSnapshot }
+          : {}),
+        screeningHistory: nextScreeningHistory,
+      };
+
       const resultUpdate = {
         $set: {
           extractedText: text,
           aiScore: evaluation.score,
           aiFeedback: evaluation.feedback,
           aiDomains: evaluation.domains,
-          aiAnalysis: evaluation.aiAnalysis,
+          aiAnalysis: nextAiAnalysis,
           aiProcessedAt: new Date(),
           status: "screened",
           screeningStatus: "completed",
