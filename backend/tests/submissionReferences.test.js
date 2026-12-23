@@ -88,7 +88,7 @@ test("submission creation scopes both optional references to the current event",
   assert.deepEqual(findTrack.mock.calls[0].arguments, [{ _id: { $eq: trackId }, event: eventId }]);
   assert.deepEqual(findRound.mock.calls[0].arguments, [
     { _id: { $eq: roundId }, event: eventId },
-    "status submissionDeadline",
+    "status submissionDeadline submissionRequirements",
   ]);
   assert.equal(save.mock.calls[0].arguments[0].track, trackId);
   assert.equal(save.mock.calls[0].arguments[0].round, roundId);

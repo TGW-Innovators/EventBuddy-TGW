@@ -8,11 +8,12 @@ const Track = require("../models/Track");
 const Round = require("../models/Round");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
-const { upload, validateFileContent } = require("../middlewares/fileUpload");
+const { upload, optionalValidateFileContent } = require("../middlewares/fileUpload");
 const storageService = require("../utils/storageService");
 const screeningQueue = require("../utils/screeningQueue");
 const aiService = require("../utils/aiService");
 const { isEligibleForAiShortlist } = require("../utils/shortlistEligibility");
+const { validateSubmissionAgainstRound } = require("../utils/roundRequirements");
 const { sendMailHelper } = require("../utils/emailService");
 
 const SHORTLIST_QUALIFYING_STATUSES = new Set(["shortlisted", "winner"]);
@@ -76,7 +77,7 @@ router.post(
   protect,
   authorize("participant"),
   upload.single("file"),
-  validateFileContent,
+  optionalValidateFileContent,
   async (req, res, next) => {
     let roundKey = null;
     try {
@@ -126,13 +127,14 @@ router.post(
         }
       }
 
+      let selectedRound = null;
       if (roundId != null && roundId !== "") {
         if (typeof roundId !== "string" || !isObjectIdOrHexString(roundId)) {
           return next(new AppError("Invalid round for this event.", 400));
         }
         const round = await Round.findOne(
           { _id: { $eq: roundId }, event: event._id },
-          "status submissionDeadline"
+          "status submissionDeadline submissionRequirements"
         ).lean();
         if (!round) {
           return next(new AppError("Invalid round for this event.", 400));
@@ -143,7 +145,18 @@ router.post(
         if (round.submissionDeadline && new Date(round.submissionDeadline) < new Date()) {
           return next(new AppError("The submission deadline for this round has passed.", 400));
         }
+        selectedRound = round;
         roundKey = roundId;
+      }
+
+      const deliverableCheck = validateSubmissionAgainstRound(selectedRound, {
+        repoUrl,
+        demoUrl,
+        videoUrl,
+        hasFile: Boolean(req.file),
+      });
+      if (deliverableCheck.error) {
+        return next(new AppError(deliverableCheck.error, 400));
       }
 
       // Submission cardinality: one submission per participant/team per round of an event.
@@ -172,7 +185,10 @@ router.post(
       }
 
       // Upload file via storage service only after request validation succeeds
-      const fileUrl = await storageService.upload(req.file, "submissions");
+      const fileUrl = req.file ? await storageService.upload(req.file, "submissions") : "";
+      const fileName = req.file ? req.file.originalname : "";
+      const fileSize = req.file ? req.file.size : 0;
+      const fileType = req.file ? req.file.originalname.split(".").pop().toLowerCase() : "";
 
       // Pull team details directly from registration record
       const submissionTeamName = registration.registrationType === "team" ? registration.teamName : "";
@@ -196,15 +212,17 @@ router.post(
           demoUrl: demoUrl || "",
           videoUrl: videoUrl || "",
           fileUrl,
-          fileName: req.file.originalname,
-          fileSize: req.file.size,
-          fileType: req.file.originalname.split(".").pop().toLowerCase(),
+          fileName,
+          fileSize,
+          fileType,
           status: "screening_pending"
         });
       } catch (createErr) {
-        await storageService.delete(fileUrl).catch((delErr) => {
-          console.error("Failed to clean up orphaned submission upload:", delErr?.message || delErr);
-        });
+        if (fileUrl) {
+          await storageService.delete(fileUrl).catch((delErr) => {
+            console.error("Failed to clean up orphaned submission upload:", delErr?.message || delErr);
+          });
+        }
         if (createErr?.code === 11000) {
           // Lost a uniqueness race for the same round (participant or registration index).
           return next(new AppError(duplicateSubmissionMessage, 400));

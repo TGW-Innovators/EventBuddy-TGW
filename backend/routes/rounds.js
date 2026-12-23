@@ -9,6 +9,7 @@ const {
   ROUND_DATE_FIELDS,
   parseAndValidateRoundDates,
 } = require("../utils/roundDates");
+const { parseRoundSubmissionRequirements } = require("../utils/roundRequirements");
 
 const MAX_AUTO_ORDER_ATTEMPTS = 5;
 const ROUND_STATUSES = Round.schema.path("status").enumValues;
@@ -189,6 +190,11 @@ router.post(
         return next(new AppError("schedulePaused must be a boolean.", 400));
       }
 
+      const reqCheck = parseRoundSubmissionRequirements(req.body.submissionRequirements);
+      if (reqCheck.error) {
+        return next(new AppError(reqCheck.error, 400));
+      }
+
       const roundData = {
         event: req.params.eventId,
         name,
@@ -200,6 +206,7 @@ router.post(
         submissionDeadline: dateCheck.dates.submissionDeadline,
         maxParticipants,
         isPublic: isPublic !== undefined ? isPublic : true,
+        submissionRequirements: reqCheck.value,
       };
 
       // Omitted status keeps the model default ("upcoming").
@@ -269,6 +276,21 @@ router.put(
 
       if (req.body.schedulePaused !== undefined && typeof req.body.schedulePaused !== "boolean") {
         return next(new AppError("schedulePaused must be a boolean.", 400));
+      }
+
+      const existingReqs =
+        round.submissionRequirements && typeof round.submissionRequirements.toObject === "function"
+          ? round.submissionRequirements.toObject()
+          : round.submissionRequirements;
+      const reqCheck = parseRoundSubmissionRequirements(req.body.submissionRequirements, {
+        base: existingReqs || undefined,
+        omitIfUndefined: true,
+      });
+      if (reqCheck.error) {
+        return next(new AppError(reqCheck.error, 400));
+      }
+      if (reqCheck.value !== undefined) {
+        round.submissionRequirements = reqCheck.value;
       }
 
       const allowed = [

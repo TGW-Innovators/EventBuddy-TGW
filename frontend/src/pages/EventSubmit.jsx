@@ -15,6 +15,10 @@ import {
   resolveRoundsLoadResult,
   saveSubmissionDraft,
 } from "../utils/submissionDraft.js";
+import {
+  getEffectiveSubmissionRequirements,
+  validateSubmissionDeliverables,
+} from "../utils/roundRequirements.js";
 
 const EventSubmit = () => {
   const params = useParams();
@@ -162,16 +166,22 @@ const EventSubmit = () => {
     }
   };
 
+  const activeRound = rounds.find((r) => r._id === roundId) || null;
+  const activeRequirements = getEffectiveSubmissionRequirements(activeRound);
+  const deliverableValidation = validateSubmissionDeliverables(activeRequirements, {
+    projectTitle,
+    projectDescription,
+    repoUrl,
+    demoUrl,
+    videoUrl,
+    selectedFile,
+  });
+
   const handleSubmit = async (e) => {
     e?.preventDefault();
 
-    if (!projectTitle.trim() || !projectDescription.trim()) {
-      toast.error("Project title and description are required.");
-      return;
-    }
-
-    if (!selectedFile) {
-      toast.error("Please upload your project deliverable document/archive.");
+    if (!deliverableValidation.valid) {
+      toast.error(deliverableValidation.message);
       return;
     }
 
@@ -181,7 +191,9 @@ const EventSubmit = () => {
     const formData = new FormData();
     formData.append("projectTitle", projectTitle.trim());
     formData.append("projectDescription", projectDescription.trim());
-    formData.append("file", selectedFile);
+    if (selectedFile) {
+      formData.append("file", selectedFile);
+    }
     if (trackId) formData.append("trackId", trackId);
     if (roundId) formData.append("roundId", roundId);
     if (repoUrl) formData.append("repoUrl", repoUrl.trim());
@@ -355,10 +367,12 @@ const EventSubmit = () => {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
                 <label className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1">
-                  <Github className="h-3 w-3" /> Code Repository
+                  <Github className="h-3 w-3" /> Code Repository{" "}
+                  {activeRequirements.requireRepoUrl ? "*" : "(Optional)"}
                 </label>
                 <input
                   type="url"
+                  required={activeRequirements.requireRepoUrl}
                   value={repoUrl}
                   onChange={(e) => setRepoUrl(e.target.value)}
                   placeholder="https://github.com/org/repo"
@@ -368,10 +382,12 @@ const EventSubmit = () => {
 
               <div>
                 <label className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1">
-                  <Globe className="h-3 w-3" /> Live Demo URL
+                  <Globe className="h-3 w-3" /> Live Demo URL{" "}
+                  {activeRequirements.requireDemoUrl ? "*" : "(Optional)"}
                 </label>
                 <input
                   type="url"
+                  required={activeRequirements.requireDemoUrl}
                   value={demoUrl}
                   onChange={(e) => setDemoUrl(e.target.value)}
                   placeholder="https://app.yourdomain.dev"
@@ -381,10 +397,12 @@ const EventSubmit = () => {
 
               <div>
                 <label className="text-[10px] font-bold uppercase text-slate-400 flex items-center gap-1">
-                  <Video className="h-3 w-3" /> Demo Video URL
+                  <Video className="h-3 w-3" /> Demo Video URL{" "}
+                  {activeRequirements.requireVideoUrl ? "*" : "(Optional)"}
                 </label>
                 <input
                   type="url"
+                  required={activeRequirements.requireVideoUrl}
                   value={videoUrl}
                   onChange={(e) => setVideoUrl(e.target.value)}
                   placeholder="https://youtu.be/... or Loom"
@@ -398,7 +416,10 @@ const EventSubmit = () => {
           <div className="glass-card border border-white/10 p-6 rounded-2xl space-y-4">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-400 flex items-center gap-2">
               <Upload className="h-4 w-4 text-amber-400" />
-              <span>3. Pitch Deck / Project Document *</span>
+              <span>
+                3. Pitch Deck / Project Document{" "}
+                {activeRequirements.requirePitchDeck ? "*" : "(Optional)"}
+              </span>
             </h3>
 
             <div
@@ -479,7 +500,7 @@ const EventSubmit = () => {
             <button
               type="button"
               onClick={() => setIsPreviewOpen(true)}
-              disabled={!projectTitle.trim() || !selectedFile}
+              disabled={!deliverableValidation.valid}
               className="w-full sm:w-auto px-5 py-3 rounded-xl border border-white/10 hover:bg-white/5 text-xs font-bold uppercase transition-all flex items-center justify-center gap-2 disabled:opacity-40"
             >
               <Eye className="h-4 w-4" />
@@ -488,7 +509,7 @@ const EventSubmit = () => {
 
             <button
               type="submit"
-              disabled={isSubmitting || !projectTitle.trim() || !selectedFile}
+              disabled={isSubmitting || !deliverableValidation.valid}
               className="w-full sm:w-auto btn-primary px-8 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-primary/20 disabled:opacity-50"
             >
               <Sparkles className="h-4 w-4" />

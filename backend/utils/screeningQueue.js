@@ -278,47 +278,51 @@ class ScreeningQueue {
       );
 
       const fileUrl = submission.fileUrl;
-      let fileBuffer;
+      let text = "";
 
-      if (!fileUrl || typeof fileUrl !== "string") {
-        throw new Error("Submission deliverable URL is missing.");
-      }
+      if (fileUrl && typeof fileUrl === "string") {
+        let fileBuffer;
+        if (fileUrl.startsWith("http://") || fileUrl.startsWith("https://")) {
+          console.log(
+            `[Screening Queue] Downloading remote deliverable from: ${fileUrl}`
+          );
+          const response = await axios.get(fileUrl, {
+            responseType: "arraybuffer",
+          });
+          fileBuffer = Buffer.from(response.data);
+        } else {
+          fileBuffer = await readLocalUpload(fileUrl);
+        }
 
-      if (fileUrl.startsWith("http://") || fileUrl.startsWith("https://")) {
+        if (heartbeat.hasLostLease()) {
+          throw new Error("Screening lease was lost before text extraction completed.");
+        }
         console.log(
-          `[Screening Queue] Downloading remote deliverable from: ${fileUrl}`
+          `[Screening Queue] Extracting text from: ${submission.fileName}`
         );
-        const response = await axios.get(fileUrl, {
-          responseType: "arraybuffer",
-        });
-        fileBuffer = Buffer.from(response.data);
+        const extraction = await this.extractText(
+          fileBuffer,
+          submission.fileName
+        );
+
+        if (!extraction || extraction.success !== true) {
+          throw new Error(
+            extraction?.error || "Document text extraction failed."
+          );
+        }
+
+        text = typeof extraction.text === "string" ? extraction.text : "";
       } else {
-        fileBuffer = await readLocalUpload(fileUrl);
+        text = [submission.projectTitle, submission.projectDescription]
+          .filter((part) => typeof part === "string" && part.trim())
+          .join("\n\n");
       }
-
-      if (heartbeat.hasLostLease()) {
-        throw new Error("Screening lease was lost before text extraction completed.");
-      }
-      console.log(
-        `[Screening Queue] Extracting text from: ${submission.fileName}`
-      );
-      const extraction = await this.extractText(
-        fileBuffer,
-        submission.fileName
-      );
-
-      if (!extraction || extraction.success !== true) {
-        throw new Error(
-          extraction?.error || "Document text extraction failed."
-        );
-      }
-
-      const text =
-        typeof extraction.text === "string" ? extraction.text : "";
 
       if (!text.trim()) {
         throw new Error(
-          "Document contains no meaningful extractable text."
+          fileUrl
+            ? "Document contains no meaningful extractable text."
+            : "Submission deliverable URL is missing."
         );
       }
 
