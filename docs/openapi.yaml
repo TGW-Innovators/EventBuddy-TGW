@@ -22,6 +22,9 @@
       "name": "registrations"
     },
     {
+      "name": "rounds"
+    },
+    {
       "name": "submissions"
     },
     {
@@ -345,6 +348,342 @@
           "eventEnd"
         ],
         "description": "Event start precedes end; registration start precedes registration end, which cannot follow event start; submission deadline cannot follow event end. At least one participation format must be enabled."
+      },
+      "RoundRubricCriterion": {
+        "type": "object",
+        "required": [
+          "name",
+          "weight"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Trimmed non-empty criterion name (1-100 characters). Must be unique (case-insensitive) within the round's rubrics array."
+          },
+          "description": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 500,
+            "default": "",
+            "description": "Optional trimmed criterion guidance (max 500 characters; omitted or null normalizes to an empty string)."
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Finite numeric weight from 0 to 100. Numeric strings representing finite numbers in [0, 100] are also accepted on input and normalized to numbers. Non-empty rubric arrays must sum to 100 within +/-1% (99 to 101)."
+          }
+        }
+      },
+      "Round": {
+        "type": "object",
+        "properties": {
+          "_id": {
+            "type": "string"
+          },
+          "event": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": true
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "default": ""
+          },
+          "roundType": {
+            "type": "string",
+            "enum": [
+              "online",
+              "offline",
+              "hybrid",
+              "shortlist",
+              "finals",
+              "other"
+            ],
+            "default": "online"
+          },
+          "order": {
+            "type": "number",
+            "default": 1
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "submissionDeadline": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "upcoming",
+              "active",
+              "completed",
+              "cancelled"
+            ],
+            "default": "upcoming"
+          },
+          "schedulePaused": {
+            "type": "boolean",
+            "default": false
+          },
+          "maxParticipants": {
+            "type": "number",
+            "nullable": true
+          },
+          "isPublic": {
+            "type": "boolean",
+            "default": true
+          },
+          "rubrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoundRubricCriterion"
+            },
+            "default": [],
+            "description": "Custom evaluation criteria for this round. Empty array [] indicates no custom round rubric (event/default rubric fallback semantics)."
+          },
+          "autoAdvanceThreshold": {
+            "type": "number",
+            "default": 75
+          },
+          "scoringMode": {
+            "type": "string",
+            "enum": [
+              "elimination",
+              "accumulative"
+            ],
+            "default": "elimination"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "RoundCreateRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "default": ""
+          },
+          "roundType": {
+            "type": "string",
+            "enum": [
+              "online",
+              "offline",
+              "hybrid",
+              "shortlist",
+              "finals",
+              "other"
+            ],
+            "default": "online"
+          },
+          "order": {
+            "type": "number",
+            "nullable": true,
+            "description": "Optional finite order number. When omitted, null, or blank, the server auto-assigns the next sequential order for the event."
+          },
+          "startDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "ISO 8601 date (YYYY-MM-DD) or date-time with explicit UTC Z or +/-HH:MM offset. Empty string or null clears."
+          },
+          "endDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "Must occur after startDate when both are set."
+          },
+          "submissionDeadline": {
+            "type": "string",
+            "nullable": true,
+            "description": "Must be at or before endDate when both are set."
+          },
+          "maxParticipants": {
+            "type": "number",
+            "nullable": true
+          },
+          "isPublic": {
+            "type": "boolean",
+            "default": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "upcoming",
+              "active",
+              "completed",
+              "cancelled"
+            ],
+            "default": "upcoming"
+          },
+          "schedulePaused": {
+            "type": "boolean",
+            "default": false
+          },
+          "rubrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoundRubricCriterion"
+            },
+            "description": "Optional custom rubric criteria for this round. Omitted defaults to []. Empty array [] configures no custom round rubric (event/default fallback semantics). Non-empty arrays must have unique case-insensitive criterion names and weights summing to 100 +/- 1%."
+          }
+        }
+      },
+      "RoundUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string"
+          },
+          "roundType": {
+            "type": "string",
+            "enum": [
+              "online",
+              "offline",
+              "hybrid",
+              "shortlist",
+              "finals",
+              "other"
+            ]
+          },
+          "order": {
+            "type": "number",
+            "description": "Must be a finite number unique within the event."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "upcoming",
+              "active",
+              "completed",
+              "cancelled"
+            ]
+          },
+          "schedulePaused": {
+            "type": "boolean"
+          },
+          "maxParticipants": {
+            "type": "number",
+            "nullable": true
+          },
+          "isPublic": {
+            "type": "boolean"
+          },
+          "startDate": {
+            "type": "string",
+            "nullable": true
+          },
+          "endDate": {
+            "type": "string",
+            "nullable": true
+          },
+          "submissionDeadline": {
+            "type": "string",
+            "nullable": true
+          },
+          "rubrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoundRubricCriterion"
+            },
+            "description": "Optional custom rubric criteria. Omitting rubrics preserves the existing round.rubrics array. Passing [] clears custom round rubrics (restoring event/default fallback semantics). Non-empty arrays replace round.rubrics and must satisfy criterion uniqueness and 100 +/- 1% total weight rules."
+          }
+        }
+      },
+      "RoundResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "round"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "round": {
+            "$ref": "#/components/schemas/Round"
+          }
+        }
+      },
+      "ValidationError": {
+        "type": "object",
+        "required": [
+          "success",
+          "message"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": false
+          },
+          "message": {
+            "type": "string",
+            "example": "Total rubric weight must equal 100% (±1%). Current total: 80%."
+          },
+          "errors": {
+            "type": "array",
+            "description": "Field-level validation details returned for structured validation errors (such as round rubric validation).",
+            "items": {
+              "type": "object",
+              "required": [
+                "field",
+                "message"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "example": "rubrics.0.name"
+                },
+                "message": {
+                  "type": "string",
+                  "example": "Criterion name is required."
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
       }
     }
   },
@@ -4251,6 +4590,220 @@
             "description": "MongoDB event ID."
           }
         ]
+      }
+    },
+    "/rounds/event/{eventId}": {
+      "post": {
+        "summary": "Create a round for an event",
+        "description": "Creates a new round for an event, optionally with custom round rubrics. Required role: organizer (event owner) or admin. When rubrics is omitted, the created round defaults to []. Passing rubrics: [] clears/omits custom round rubrics (event/default fallback semantics). Non-empty rubrics must contain objects with trimmed non-empty unique (case-insensitive) name (<= 100 chars), optional trimmed description (<= 500 chars), and finite weight in [0, 100] summing to 100 +/- 1%.",
+        "tags": [
+          "rounds"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB event ID."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoundCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Round created successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoundResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or round/rubric validation failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated user does not have permission to manage rounds for this event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate round order for this event or concurrent auto-order conflict.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rounds/{roundId}": {
+      "put": {
+        "summary": "Update a round",
+        "description": "Updates an existing round, optionally updating or clearing custom round rubrics. Required role: organizer (event owner) or admin. Omitting rubrics preserves existing round.rubrics. Passing rubrics: [] clears custom round rubrics (restoring event/default fallback semantics). Non-empty rubrics replace round.rubrics and must satisfy trimmed non-empty unique (case-insensitive) name (<= 100 chars), optional trimmed description (<= 500 chars), and finite weight in [0, 100] summing to 100 +/- 1%.",
+        "tags": [
+          "rounds"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "roundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB round ID."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoundUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Round updated successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoundResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or round/rubric validation failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated user does not have permission to update this round.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Round or associated event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate round order for this event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/submissions/event/{eventId}": {
