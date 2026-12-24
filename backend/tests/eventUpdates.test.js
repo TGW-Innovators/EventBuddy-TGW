@@ -150,6 +150,62 @@ for (const maxParticipants of [null, 0, 1, 500]) {
   });
 }
 
+// Team size limits must be valid at both event API write boundaries.
+for (const field of ["minTeamSize", "maxTeamSize"]) {
+  for (const value of [0, -1, 1.5]) {
+    for (const [label, path, method] of [
+      ["create", "/", "post"],
+      ["update", "/:id", "put"],
+    ]) {
+      test(`${label} route rejects ${field}=${value}`, async (t) => {
+        const create = t.mock.method(Event, "create", async (data) => data);
+        const event = { _id: "event", organizer: "owner", status: "draft" };
+        t.mock.method(Event, "findById", async () => event);
+        const write = t.mock.method(Event, "findByIdAndUpdate", () => {
+          throw new Error("Invalid event should not be updated");
+        });
+        const { response, error } = await invokeEventRoute(path, method, {
+          params: { id: "event" },
+          user: { role: "organizer", _id: "owner" },
+          body: { ...details, [field]: value },
+        });
+
+        assert.equal(error?.statusCode, 400);
+        assert.match(error.message, new RegExp(field));
+        assert.equal(response.statusCode, undefined);
+        assert.equal(create.mock.callCount(), 0);
+        assert.equal(write.mock.callCount(), 0);
+      });
+    }
+  }
+}
+
+for (const [minTeamSize, maxTeamSize] of [[2, 2], [2, 4], [3, 8]]) {
+  for (const [label, path, method] of [
+    ["create", "/", "post"],
+    ["update", "/:id", "put"],
+  ]) {
+    test(`${label} route accepts valid team sizes ${minTeamSize}-${maxTeamSize}`, async (t) => {
+      const create = t.mock.method(Event, "create", async (data) => data);
+      const event = { _id: "event", organizer: "owner", status: "draft" };
+      t.mock.method(Event, "findById", async () => event);
+      const write = t.mock.method(Event, "findByIdAndUpdate", (id, { $set }) => ({
+        populate: async () => ({ ...event, ...$set }),
+      }));
+      const { response, error } = await invokeEventRoute(path, method, {
+        params: { id: "event" },
+        user: { role: "organizer", _id: "owner" },
+        body: { ...details, minTeamSize, maxTeamSize },
+      });
+
+      assert.equal(error, undefined);
+      assert.equal(response.statusCode, label === "create" ? 201 : 200);
+      assert.equal(create.mock.callCount(), Number(label === "create"));
+      assert.equal(write.mock.callCount(), Number(label === "update"));
+    });
+  }
+}
+
 const destinationCases = [
   ["physical", "", "", false],
   ["physical", "   ", "", false],

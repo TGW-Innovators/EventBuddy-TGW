@@ -103,13 +103,23 @@ const eventSchema = new mongoose.Schema(
       default: true,
     },
     minTeamSize: {
-      type: Number,
-      default: 2,
-    },
-    maxTeamSize: {
-      type: Number,
-      default: 4,
-    },
+  type: Number,
+  default: 2,
+  min: [2, "Minimum team size must be at least 2"],
+  validate: {
+    validator: Number.isInteger,
+    message: "Minimum team size must be a whole number",
+  },
+},
+maxTeamSize: {
+  type: Number,
+  default: 4,
+  min: [2, "Maximum team size must be at least 2"],
+  validate: {
+    validator: Number.isInteger,
+    message: "Maximum team size must be a whole number",
+  },
+},
     trackCount: {
       type: Number,
       default: 0,

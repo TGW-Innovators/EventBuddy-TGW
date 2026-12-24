@@ -152,8 +152,8 @@ const eventValidationSchema = z.object({
   visibility: z.enum(["public", "private"]).optional().default("public"),
   allowSolo: z.boolean().optional().default(true),
   allowTeam: z.boolean().optional().default(true),
-  minTeamSize: z.number().optional().default(2),
-  maxTeamSize: z.number().optional().default(4)
+  minTeamSize: z.number().int("Minimum team size must be a whole number").min(2, "Minimum team size must be at least 2").optional().default(2),
+  maxTeamSize: z.number().int("Maximum team size must be a whole number").min(2, "Maximum team size must be at least 2").optional().default(4)
 }).refine(data => {
   const start = new Date(data.eventStart);
   const end = new Date(data.eventEnd);
