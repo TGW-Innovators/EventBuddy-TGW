@@ -183,7 +183,8 @@ async function runAll() {
     typeInto(host, "description", "Updated brief");
     await save(host);
     equal(server.writes.map(({ method, url }) => [method, url]), [["put", "/rounds/round-1"]], "request");
-    equal(settingsSent(server.writes[0]), { isPublic: false, schedulePaused: true }, "preserved settings");
+    equal(server.writes[0].body, { description: "Updated brief" }, "changed fields only");
+    equal(badgesOn(card(host, "Qualifier")), ["Private", "Schedule: paused"], "preserved settings");
   });
 
   await scenario("legacy rounds without settings are edited as public and automatic", async ({ host, root }) => {
@@ -192,7 +193,7 @@ async function runAll() {
     await edit(host, "Qualifier");
     equal(settingsIn(host), { isPublic: true, schedulePaused: false }, "legacy settings");
     await save(host);
-    equal(settingsSent(server.writes[0]), { isPublic: true, schedulePaused: false }, "saved legacy settings");
+    equal(badgesOn(card(host, "Qualifier")), ["Public", "Schedule: automatic"], "legacy badges");
   });
 
   await scenario("visibility and schedule can be switched on and off again", async ({ host, root }) => {
@@ -244,8 +245,9 @@ async function runAll() {
     await edit(host, "Qualifier");
     await edit(host, "Finals");
     equal(settingsIn(host), { isPublic: false, schedulePaused: true }, "second round settings");
+    typeInto(host, "name", "Grand Finals");
     await save(host);
-    equal([server.writes[0].url, server.writes[0].body.name], ["/rounds/round-2", "Finals"], "saved round");
+    equal([server.writes[0].url, server.writes[0].body], ["/rounds/round-2", { name: "Grand Finals" }], "saved round");
   });
 
   await scenario("pausing keeps a status the scheduler changed after the page loaded", async ({ host, root }) => {
@@ -275,6 +277,32 @@ async function runAll() {
       equal(badgesOn(host).length > 0, canManage, "settings badges");
       equal(Boolean(host.querySelector('[title="Edit round"]')), canManage, "edit control");
       equal(host.textContent.includes("Add Round"), canManage, "create control");
+    });
+  }
+
+  await scenario("clearing a deadline sends an explicit null and leaves other dates alone", async ({ host, root }) => {
+    const startDate = "2026-01-10T10:00:35.123Z";
+    const server = serveRounds([makeRound({ startDate, submissionDeadline: "2026-01-10T12:00:00Z" })]);
+    await mountManager({ host, root });
+    await edit(host, "Qualifier");
+    typeInto(host, "submissionDeadline", "");
+    await save(host);
+    equal(server.writes[0].body, { submissionDeadline: null }, "explicit clear only");
+  });
+
+  for (const [label, concurrentChange, expectedBody] of [
+    ["Pause automatic schedule", { isPublic: false }, { schedulePaused: true }],
+    ["Visible to participants", { schedulePaused: true }, { isPublic: false }],
+  ]) {
+    await scenario(`changing "${label}" preserves the other setting changed in another tab`, async ({ host, root }) => {
+      const server = serveRounds([makeRound()]);
+      await mountManager({ host, root });
+      await edit(host, "Qualifier");
+      server.rounds = [makeRound(concurrentChange)];
+      checkbox(host, label).click();
+      await save(host);
+      equal(server.writes[0].body, expectedBody, "changed setting only");
+      equal(badgesOn(card(host, "Qualifier")), ["Private", "Schedule: paused"], "merged settings");
     });
   }
 

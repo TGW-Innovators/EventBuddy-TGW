@@ -74,10 +74,16 @@ const RoundCard = ({ round, onEdit, onDelete, isOrganizer }) => {
   );
 };
 
+const roundFormValues = (round) => ({
+  ...round,
+  ...normalizeRoundSettings(round),
+  ...formatRoundDateInputs(round),
+});
+
 const RoundForm = ({ initial, onSave, onCancel, saving }) => {
   const [form, setForm] = useState(() =>
     initial
-      ? { ...initial, ...normalizeRoundSettings(initial), ...formatRoundDateInputs(initial) }
+      ? roundFormValues(initial)
       : {
           name: "",
           description: "",
@@ -230,9 +236,14 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
       endDate: endDate ? endDate.toISOString() : null,
       submissionDeadline: submissionDeadline ? submissionDeadline.toISOString() : null,
     };
-    // The scheduler may have advanced the round since it was loaded. Only send a
-    // status the organizer changed so a stale value cannot undo that.
-    if (editingRound && payload.status === editingRound.status) delete payload.status;
+    // The scheduler or another editor may have changed the round since it was
+    // loaded. Only send fields changed in this form so stale values cannot undo that.
+    if (editingRound) {
+      const initial = roundFormValues(editingRound);
+      for (const field of Object.keys(payload)) {
+        if (formData[field] === initial[field]) delete payload[field];
+      }
+    }
     setSaving(true);
     try {
       if (editingRound) {
