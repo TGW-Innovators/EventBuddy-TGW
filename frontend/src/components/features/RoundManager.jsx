@@ -3,7 +3,9 @@ import api from "../../services/api";
 import { toast } from "react-hot-toast";
 import { Plus, Trash2, Edit3, CheckCircle, Clock, AlertTriangle, Save, X } from "lucide-react";
 import StatusBadge from "../ui/StatusBadge";
+import { RoundSettingsFields } from "./RoundSettings";
 import { formatRoundDateInputs, resolveRoundDateInputs } from "../../utils/roundDateInputs";
+import { normalizeRoundSettings } from "../../utils/roundSettings";
 
 const ROUND_TYPES = ["online", "offline", "hybrid", "shortlist", "finals", "other"];
 const ROUND_STATUSES = ["upcoming", "active", "completed", "cancelled"];
@@ -84,7 +86,7 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
           submissionDeadline: "",
           maxParticipants: "",
           status: "upcoming",
-          isPublic: true,
+          ...normalizeRoundSettings(),
         }
   );
 
@@ -152,6 +154,8 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
           placeholder="Brief description of this round's requirements..."
           className="w-full rounded-xl bg-slate-900 border border-white/10 px-4 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none" />
       </div>
+
+      <RoundSettingsFields values={form} onChange={handleChange} disabled={saving} />
 
       <div className="flex gap-3 pt-2">
         <button onClick={() => onSave(form)} disabled={saving}

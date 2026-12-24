@@ -1,0 +1,127 @@
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import RoundManager from "../src/components/features/RoundManager.jsx";
+import api from "../src/services/api.js";
+
+const results = [];
+const originalAdapter = api.defaults.adapter;
+
+function equal(actual, expected, label) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(label + ": expected " + JSON.stringify(expected) + ", got " + JSON.stringify(actual));
+  }
+}
+
+async function waitFor(check, label, timeout = 3000) {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeout) throw new Error("Timed out waiting for " + label);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+/** In-memory stand-in for the rounds API. Records every write request. */
+function serveRounds(initialRounds = []) {
+  const server = { rounds: initialRounds, writes: [] };
+  api.defaults.adapter = async (config) => {
+    const respond = (data) => ({ config, status: 200, data: { success: true, ...data }, headers: {} });
+    if (config.method === "get") return respond({ rounds: server.rounds });
+
+    const body = JSON.parse(config.data);
+    server.writes.push({ method: config.method, url: config.url, body });
+    if (config.method === "post") {
+      const round = { ...body, _id: "round-new" };
+      server.rounds = [...server.rounds, round];
+      return respond({ round });
+    }
+    throw new Error("Unexpected request: " + config.method + " " + config.url);
+  };
+  return server;
+}
+
+async function scenario(name, run) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  globalThis.roundSettingsTestToasts = [];
+  try {
+    await run({ host, root });
+    results.push({ name, passed: true });
+  } catch (error) {
+    results.push({ name, passed: false, error: String(error.stack || error) });
+  } finally {
+    flushSync(() => root.unmount());
+    api.defaults.adapter = originalAdapter;
+    host.remove();
+    delete globalThis.roundSettingsTestToasts;
+  }
+}
+
+async function mountManager({ host, root }, props = { isOrganizer: true }) {
+  flushSync(() => root.render(React.createElement(RoundManager, { eventId: "event-1", ...props })));
+  await waitFor(() => !host.querySelector(".animate-spin"), "rounds to load");
+}
+
+function button(host, text) {
+  const match = [...host.querySelectorAll("button")].find((el) => el.textContent.trim() === text);
+  if (!match) throw new Error("Missing button: " + text);
+  return match;
+}
+
+function checkbox(host, label) {
+  const match = [...host.querySelectorAll("label")].find((el) => el.textContent.trim() === label);
+  if (!match?.control) throw new Error("Missing labelled control: " + label);
+  return match.control;
+}
+
+const settingsIn = (host) => ({
+  isPublic: checkbox(host, "Visible to participants").checked,
+  schedulePaused: checkbox(host, "Pause automatic schedule").checked,
+});
+
+const settingsSent = ({ body }) => ({ isPublic: body.isPublic, schedulePaused: body.schedulePaused });
+
+function typeInto(host, name, value) {
+  const input = host.querySelector(`[name="${name}"]`);
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, value);
+  input.dispatchEvent(new Event(input.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+}
+
+async function save(host) {
+  button(host, "Save Round").click();
+  await waitFor(() => !host.querySelector('[name="name"]'), "the form to close after saving");
+}
+
+async function runAll() {
+  await scenario("creating a round starts public and automatic and sends the chosen settings", async ({ host, root }) => {
+    const server = serveRounds();
+    await mountManager({ host, root });
+    button(host, "Add Round").click();
+    await waitFor(() => host.querySelector('[name="name"]'), "the form");
+    equal(settingsIn(host), { isPublic: true, schedulePaused: false }, "default settings");
+
+    for (const label of ["Visible to participants", "Pause automatic schedule"]) {
+      const help = document.getElementById(checkbox(host, label).getAttribute("aria-describedby"));
+      equal(Boolean(help?.textContent), true, "accessible help for " + label);
+    }
+
+    typeInto(host, "name", "Finals");
+    checkbox(host, "Visible to participants").click();
+    checkbox(host, "Pause automatic schedule").click();
+    await save(host);
+    equal(server.writes.map(({ method, url }) => [method, url]), [["post", "/rounds/event/event-1"]], "request");
+    equal(settingsSent(server.writes[0]), { isPublic: false, schedulePaused: true }, "created settings");
+  });
+
+  report(results);
+}
+
+function report(outcome) {
+  const element = document.createElement("pre");
+  element.id = "round-settings-test-results";
+  element.textContent = encodeURIComponent(JSON.stringify(outcome));
+  document.body.appendChild(element);
+}
+
+runAll().catch((error) => report([{ name: "runner", passed: false, error: String(error.stack || error) }]));
