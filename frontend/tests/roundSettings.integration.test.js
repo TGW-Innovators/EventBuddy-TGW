@@ -78,7 +78,7 @@ test("round settings can be managed from the mounted Round Manager", { timeout: 
     const error = stdout.match(/<pre id="round-settings-test-error">([^<]*)<\/pre>/);
     assert.ok(match, "browser did not complete integration scenarios: " + (error?.[1] ? decodeURIComponent(error[1]) : stderr.slice(-2000)));
     const results = JSON.parse(decodeURIComponent(match[1]));
-    assert.equal(results.length, 1, "all integration scenarios must execute");
+    assert.equal(results.length, 5, "all integration scenarios must execute");
     for (const result of results) {
       await t.test(result.name, () => assert.equal(result.passed, true, result.error));
     }

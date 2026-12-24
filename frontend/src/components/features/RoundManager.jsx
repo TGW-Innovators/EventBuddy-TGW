@@ -75,7 +75,7 @@ const RoundCard = ({ round, onEdit, onDelete, isOrganizer }) => {
 const RoundForm = ({ initial, onSave, onCancel, saving }) => {
   const [form, setForm] = useState(() =>
     initial
-      ? { ...initial, ...formatRoundDateInputs(initial) }
+      ? { ...initial, ...normalizeRoundSettings(initial), ...formatRoundDateInputs(initial) }
       : {
           name: "",
           description: "",

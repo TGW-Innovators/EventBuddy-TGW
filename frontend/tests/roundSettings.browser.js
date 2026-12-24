@@ -23,7 +23,7 @@ async function waitFor(check, label, timeout = 3000) {
 
 /** In-memory stand-in for the rounds API. Records every write request. */
 function serveRounds(initialRounds = []) {
-  const server = { rounds: initialRounds, writes: [] };
+  const server = { rounds: initialRounds, writes: [], failWrites: false };
   api.defaults.adapter = async (config) => {
     const respond = (data) => ({ config, status: 200, data: { success: true, ...data }, headers: {} });
     if (config.method === "get") return respond({ rounds: server.rounds });
@@ -33,6 +33,13 @@ function serveRounds(initialRounds = []) {
     if (config.method === "post") {
       const round = { ...body, _id: "round-new" };
       server.rounds = [...server.rounds, round];
+      return respond({ round });
+    }
+    if (config.method === "put") {
+      if (server.failWrites) throw new Error("rounds API unavailable");
+      const saved = server.rounds.find(({ _id }) => config.url === "/rounds/" + _id);
+      const round = { ...saved, ...body };
+      server.rounds = server.rounds.map((entry) => (entry === saved ? round : entry));
       return respond({ round });
     }
     throw new Error("Unexpected request: " + config.method + " " + config.url);
@@ -88,6 +95,22 @@ function typeInto(host, name, value) {
   input.dispatchEvent(new Event(input.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
 }
 
+const makeRound = (overrides = {}) => ({
+  _id: "round-1", name: "Qualifier", description: "", roundType: "online", order: 1,
+  status: "upcoming", isPublic: true, schedulePaused: false, ...overrides,
+});
+
+function card(host, name) {
+  const heading = [...host.querySelectorAll("h4")].find((el) => el.textContent === name);
+  if (!heading) throw new Error("Missing round card: " + name);
+  return heading.closest(".glass-card");
+}
+
+async function edit(host, name) {
+  card(host, name).querySelector('[title="Edit round"]').click();
+  await waitFor(() => host.querySelector('[name="name"]')?.value === name, "the form for " + name);
+}
+
 async function save(host) {
   button(host, "Save Round").click();
   await waitFor(() => !host.querySelector('[name="name"]'), "the form to close after saving");
@@ -112,6 +135,52 @@ async function runAll() {
     await save(host);
     equal(server.writes.map(({ method, url }) => [method, url]), [["post", "/rounds/event/event-1"]], "request");
     equal(settingsSent(server.writes[0]), { isPublic: false, schedulePaused: true }, "created settings");
+  });
+
+  await scenario("editing hydrates saved settings and unrelated edits preserve them", async ({ host, root }) => {
+    const server = serveRounds([makeRound({ isPublic: false, schedulePaused: true })]);
+    await mountManager({ host, root });
+    await edit(host, "Qualifier");
+    equal(settingsIn(host), { isPublic: false, schedulePaused: true }, "hydrated settings");
+    typeInto(host, "description", "Updated brief");
+    await save(host);
+    equal(server.writes.map(({ method, url }) => [method, url]), [["put", "/rounds/round-1"]], "request");
+    equal(settingsSent(server.writes[0]), { isPublic: false, schedulePaused: true }, "preserved settings");
+  });
+
+  await scenario("legacy rounds without settings are edited as public and automatic", async ({ host, root }) => {
+    const server = serveRounds([makeRound({ isPublic: null, schedulePaused: undefined })]);
+    await mountManager({ host, root });
+    await edit(host, "Qualifier");
+    equal(settingsIn(host), { isPublic: true, schedulePaused: false }, "legacy settings");
+    await save(host);
+    equal(settingsSent(server.writes[0]), { isPublic: true, schedulePaused: false }, "saved legacy settings");
+  });
+
+  await scenario("visibility and schedule can be switched on and off again", async ({ host, root }) => {
+    const server = serveRounds([makeRound()]);
+    await mountManager({ host, root });
+    for (const expected of [{ isPublic: false, schedulePaused: true }, { isPublic: true, schedulePaused: false }]) {
+      await edit(host, "Qualifier");
+      checkbox(host, "Visible to participants").click();
+      checkbox(host, "Pause automatic schedule").click();
+      await save(host);
+      equal(settingsSent(server.writes.at(-1)), expected, "switched settings");
+    }
+  });
+
+  await scenario("a failed save keeps the form open with the chosen settings", async ({ host, root }) => {
+    const server = serveRounds([makeRound()]);
+    server.failWrites = true;
+    await mountManager({ host, root });
+    await edit(host, "Qualifier");
+    checkbox(host, "Visible to participants").click();
+    button(host, "Save Round").click();
+    await waitFor(
+      () => globalThis.roundSettingsTestToasts.some(([message]) => message === "Failed to save round."),
+      "the error toast"
+    );
+    equal(settingsIn(host), { isPublic: false, schedulePaused: false }, "chosen settings");
   });
 
   report(results);
