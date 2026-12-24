@@ -60,7 +60,7 @@ backend/
 │   ├── submissions.js      # Project uploads, AI evaluation, exports (/api/submissions)
 │   └── tracks.js           # Competition tracks (/api/tracks)
 ├── socket/                 # Socket.IO event handlers and authentication
-│   └── index.js            # Socket server, JWT auth handshake, room listeners
+│   └── index.js            # Socket server, JWT auth handshake, optional Redis adapter, room listeners
 ├── templates/              # Outbound HTML email templates
 │   └── emails/emailTemplates.js
 ├── tests/                  # Automated unit and integration tests (node:test)
@@ -102,6 +102,39 @@ cp .env.example .env
 
 Refer to [docs/ENVIRONMENT.md](../docs/ENVIRONMENT.md) for the complete reference of all backend variables.
 
+### Optional Redis Socket.IO adapter
+
+`REDIS_URL` is optional and configures the shared Redis adapter (`@socket.io/redis-adapter`)
+for Socket.IO. The backend reads it in `socket/index.js` during `initSocket()`, and `server.js`
+waits for both Redis Pub/Sub connections (`redisReady`) before starting the HTTP listener. If
+`REDIS_URL` is set but Redis is unreachable or authentication fails, startup fails instead of
+running with a partially configured adapter.
+
+- **When Redis is needed**: Set `REDIS_URL` on every backend replica when you run more than one
+  backend instance and need real-time synchronization across instances. The adapter shares room
+  broadcasts, server-controlled per-user room lookups, and access-revocation helpers
+  (`revokeRegistrationAccess`, `revokeShortlistAccess`, `reconcileEventSockets`) across connected
+  instances.
+- **Single-process fallback**: When `REDIS_URL` is not set, Socket.IO uses its built-in in-memory
+  adapter. This is sufficient for local development and single-instance deployments. Production
+  logs a warning and real-time rooms remain local to that process.
+- **TLS and network guidance**: Provision a private Redis 7.4+ service and set the same
+  `REDIS_URL` on every replica. Use `rediss://` when TLS is required and Redis ACL credentials
+  where supported. Never expose Redis to the public internet or place its connection string in
+  frontend (`VITE_*`) variables. Keep the Redis endpoint and adapter channel namespace consistent
+  across replicas. Configure sticky sessions at the load balancer when HTTP long-polling is
+  enabled, or configure WebSocket-only transport consistently, because the adapter does not
+  replace Engine.IO session affinity. The adapter uses Redis Pub/Sub, so messages can be lost
+  while Redis connectivity is unavailable; rely on cross-instance guarantees only while the
+  shared adapter is healthy.
+
+> [!IMPORTANT]
+> The Redis adapter synchronizes Socket.IO only. It does not distribute process-local background
+> work. The AI screening queue (`utils/screeningQueue.js`), the scheduled email cron runner
+> (`utils/emailCron.js`), and other in-process workers still run inside each Node.js process.
+> Evaluate and add external queue or worker coordination separately before scaling those
+> responsibilities. See [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md).
+
 ---
 
 ## 4. File Storage Provider
@@ -141,8 +174,8 @@ npm test
 ```
 
 > [!NOTE]
-> **Single-Process Deployment Assumption**
-> Real-time Socket.IO room subscriptions and revocation helpers (`revokeRegistrationAccess`, `revokeShortlistAccess`, `reconcileEventSockets`) as well as the AI screening queue (`utils/screeningQueue.js`) operate in-memory within the current Node.js process. Multi-instance horizontal scaling requires adding a shared Socket.IO adapter (such as Redis) and external queue coordination.
+> **Socket.IO scaling boundary**
+> Without `REDIS_URL`, Socket.IO room subscriptions and revocation helpers (`revokeRegistrationAccess`, `revokeShortlistAccess`, `reconcileEventSockets`) operate in memory within the current Node.js process. Set `REDIS_URL` to share them across replicas (see [Optional Redis Socket.IO adapter](#optional-redis-socket-io-adapter)). The AI screening queue (`utils/screeningQueue.js`) and other process-local workers are not distributed by the Socket.IO adapter and still require separate queue or worker coordination for multi-instance deployments.
 
 ### Scheduled round status
 
