@@ -154,7 +154,8 @@ the boundary.
 1. Cancelled and completed rounds are terminal until explicitly edited. Set
    `schedulePaused: true` on creation or via organizer/admin
    `PUT /api/rounds/:roundId` to hold a manual status. Set it to false to
-   resume. Older records default to automatic scheduling.
+   resume. Organizers can also use "Pause automatic schedule" in the Round
+   Manager form. Older records default to automatic scheduling.
 2. A missing, draft, cancelled or completed parent event freezes its rounds.
    Published and ongoing events wait for eventStart. Delaying an event does
    not shift round dates. When it starts, elapsed rounds go straight to completed.
