@@ -291,6 +291,7 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
 
       {showForm && isOrganizer && (
         <RoundForm
+          key={editingRound?._id || "new"}
           initial={editingRound}
           onSave={handleSave}
           onCancel={() => { setShowForm(false); setEditingRound(null); }}

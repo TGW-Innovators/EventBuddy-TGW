@@ -203,6 +203,19 @@ async function runAll() {
     equal(host.querySelectorAll("button, input").length, 0, "management controls");
   });
 
+  await scenario("switching to another round while editing loads that round", async ({ host, root }) => {
+    const server = serveRounds([
+      makeRound(),
+      makeRound({ _id: "round-2", name: "Finals", order: 2, isPublic: false, schedulePaused: true }),
+    ]);
+    await mountManager({ host, root });
+    await edit(host, "Qualifier");
+    await edit(host, "Finals");
+    equal(settingsIn(host), { isPublic: false, schedulePaused: true }, "second round settings");
+    await save(host);
+    equal([server.writes[0].url, server.writes[0].body.name], ["/rounds/round-2", "Finals"], "saved round");
+  });
+
   report(results);
 }
 
