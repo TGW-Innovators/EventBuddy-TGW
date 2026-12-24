@@ -216,6 +216,22 @@ async function runAll() {
     equal([server.writes[0].url, server.writes[0].body.name], ["/rounds/round-2", "Finals"], "saved round");
   });
 
+  await scenario("pausing keeps a status the scheduler changed after the page loaded", async ({ host, root }) => {
+    const server = serveRounds([makeRound()]);
+    await mountManager({ host, root });
+    server.rounds = [makeRound({ status: "active" })];
+    await edit(host, "Qualifier");
+    checkbox(host, "Pause automatic schedule").click();
+    await save(host);
+    equal("status" in server.writes[0].body, false, "unchanged status in request");
+    equal(card(host, "Qualifier").textContent.includes("active"), true, "current status on card");
+
+    await edit(host, "Qualifier");
+    typeInto(host, "status", "completed");
+    await save(host);
+    equal(server.writes[1].body.status, "completed", "changed status in request");
+  });
+
   report(results);
 }
 

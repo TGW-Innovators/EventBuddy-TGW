@@ -230,6 +230,9 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
       endDate: endDate ? endDate.toISOString() : null,
       submissionDeadline: submissionDeadline ? submissionDeadline.toISOString() : null,
     };
+    // The scheduler may have advanced the round since it was loaded. Only send a
+    // status the organizer changed so a stale value cannot undo that.
+    if (editingRound && payload.status === editingRound.status) delete payload.status;
     setSaving(true);
     try {
       if (editingRound) {
