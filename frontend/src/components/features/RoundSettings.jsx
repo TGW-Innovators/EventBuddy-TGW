@@ -1,5 +1,5 @@
 import React, { useId } from "react";
-import { ROUND_SETTINGS } from "../../utils/roundSettings.js";
+import { ROUND_SETTINGS, normalizeRoundSettings } from "../../utils/roundSettings.js";
 
 export const RoundSettingsFields = ({ values, onChange, disabled = false }) => {
   const baseId = useId();
@@ -26,6 +26,23 @@ export const RoundSettingsFields = ({ values, onChange, disabled = false }) => {
               <p id={helpId} className="text-xs text-slate-400 leading-relaxed">{help}</p>
             </div>
           </div>
+        );
+      })}
+    </div>
+  );
+};
+
+export const RoundSettingsBadges = ({ round }) => {
+  const values = normalizeRoundSettings(round);
+
+  return (
+    <div className="flex flex-wrap gap-2 mb-3">
+      {ROUND_SETTINGS.map(({ name, badges }) => {
+        const badge = values[name] ? badges.on : badges.off;
+        return (
+          <span key={name} className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badge.className}`}>
+            {badge.text}
+          </span>
         );
       })}
     </div>

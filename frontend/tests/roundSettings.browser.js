@@ -89,6 +89,11 @@ const settingsIn = (host) => ({
 
 const settingsSent = ({ body }) => ({ isPublic: body.isPublic, schedulePaused: body.schedulePaused });
 
+const SETTING_BADGES = ["Public", "Private", "Schedule: automatic", "Schedule: paused"];
+
+const badgesOn = (element) =>
+  [...element.querySelectorAll("span")].map((el) => el.textContent).filter((text) => SETTING_BADGES.includes(text));
+
 function typeInto(host, name, value) {
   const input = host.querySelector(`[name="${name}"]`);
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, value);
@@ -135,6 +140,7 @@ async function runAll() {
     await save(host);
     equal(server.writes.map(({ method, url }) => [method, url]), [["post", "/rounds/event/event-1"]], "request");
     equal(settingsSent(server.writes[0]), { isPublic: false, schedulePaused: true }, "created settings");
+    equal(badgesOn(card(host, "Finals")), ["Private", "Schedule: paused"], "created round badges");
   });
 
   await scenario("editing hydrates saved settings and unrelated edits preserve them", async ({ host, root }) => {
@@ -160,12 +166,17 @@ async function runAll() {
   await scenario("visibility and schedule can be switched on and off again", async ({ host, root }) => {
     const server = serveRounds([makeRound()]);
     await mountManager({ host, root });
-    for (const expected of [{ isPublic: false, schedulePaused: true }, { isPublic: true, schedulePaused: false }]) {
+    equal(badgesOn(card(host, "Qualifier")), ["Public", "Schedule: automatic"], "initial badges");
+    for (const [expected, badges] of [
+      [{ isPublic: false, schedulePaused: true }, ["Private", "Schedule: paused"]],
+      [{ isPublic: true, schedulePaused: false }, ["Public", "Schedule: automatic"]],
+    ]) {
       await edit(host, "Qualifier");
       checkbox(host, "Visible to participants").click();
       checkbox(host, "Pause automatic schedule").click();
       await save(host);
       equal(settingsSent(server.writes.at(-1)), expected, "switched settings");
+      equal(badgesOn(card(host, "Qualifier")), badges, "switched badges");
     }
   });
 
@@ -181,6 +192,15 @@ async function runAll() {
       "the error toast"
     );
     equal(settingsIn(host), { isPublic: false, schedulePaused: false }, "chosen settings");
+    equal(badgesOn(card(host, "Qualifier")), ["Public", "Schedule: automatic"], "unsaved badges");
+  });
+
+  await scenario("non-organizers see the round without settings or management controls", async ({ host, root }) => {
+    serveRounds([makeRound()]);
+    await mountManager({ host, root }, {});
+    equal(Boolean(card(host, "Qualifier")), true, "round card");
+    equal(badgesOn(host), [], "settings badges");
+    equal(host.querySelectorAll("button, input").length, 0, "management controls");
   });
 
   report(results);

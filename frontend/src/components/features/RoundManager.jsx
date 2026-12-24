@@ -3,7 +3,7 @@ import api from "../../services/api";
 import { toast } from "react-hot-toast";
 import { Plus, Trash2, Edit3, CheckCircle, Clock, AlertTriangle, Save, X } from "lucide-react";
 import StatusBadge from "../ui/StatusBadge";
-import { RoundSettingsFields } from "./RoundSettings";
+import { RoundSettingsBadges, RoundSettingsFields } from "./RoundSettings";
 import { formatRoundDateInputs, resolveRoundDateInputs } from "../../utils/roundDateInputs";
 import { normalizeRoundSettings } from "../../utils/roundSettings";
 
@@ -41,6 +41,8 @@ const RoundCard = ({ round, onEdit, onDelete, isOrganizer }) => {
       {round.description && (
         <p className="text-xs text-slate-400 leading-relaxed mb-3">{round.description}</p>
       )}
+
+      {isOrganizer && <RoundSettingsBadges round={round} />}
 
       <div className="flex flex-wrap gap-4 text-[10px] text-slate-500 font-mono mb-4 border-t border-white/5 pt-3">
         <span className="flex items-center gap-1"><Clock className="h-3 w-3" /> Start: {formatDate(round.startDate)}</span>
