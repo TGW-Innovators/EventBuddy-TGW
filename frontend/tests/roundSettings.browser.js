@@ -52,6 +52,7 @@ function serveRounds(initialRounds = []) {
       return respond({ round });
     }
     if (config.method === "put") {
+      await server.pendingWrite;
       if (server.failWrites) throw new Error("rounds API unavailable");
       const saved = server.rounds.find(({ _id }) => config.url === "/rounds/" + _id);
       const round = { ...saved, ...body };
@@ -312,6 +313,26 @@ async function runAll() {
       equal(host.textContent.includes("Add Round"), canManage, "create control");
     });
   }
+
+  await scenario("a pending save locks the round controls until the response arrives", async ({ host, root }) => {
+    const server = serveRounds([makeRound(), makeRound({ _id: "round-2", name: "Finals", order: 2 })]);
+    await mountManager({ host, root });
+    await edit(host, "Qualifier");
+    let release;
+    server.pendingWrite = new Promise((resolve) => { release = resolve; });
+    checkbox(host, "Pause automatic schedule").click();
+    button(host, "Save Round").click();
+    await waitFor(() => server.writes.length === 1, "the pending update");
+    const locked = [
+      button(host, "Cancel"),
+      card(host, "Finals").querySelector('[title="Edit round"]'),
+      card(host, "Qualifier").querySelector('[title="Delete round"]'),
+    ].map((control) => control.matches(":disabled"));
+    release();
+    await waitFor(() => !host.querySelector('[name="name"]'), "the form to close after saving");
+    equal(locked, [true, true, true], "controls locked during the save");
+    await edit(host, "Finals");
+  });
 
   await scenario("clearing a deadline sends an explicit null and leaves other dates alone", async ({ host, root }) => {
     const startDate = "2026-01-10T10:00:35.123Z";

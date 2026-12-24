@@ -286,7 +286,7 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
   };
 
   return (
-    <div className="space-y-4">
+    <fieldset aria-label="Event rounds" disabled={saving} className="min-w-0 space-y-4">
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-sm font-extrabold text-white">Event Rounds</h3>
@@ -328,7 +328,7 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
           ))}
         </div>
       )}
-    </div>
+    </fieldset>
   );
 };
 
