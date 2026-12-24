@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import RoundManager from "../src/components/features/RoundManager.jsx";
 import { AuthContext } from "../src/context/AuthContext.jsx";
+import EventDetail from "../src/pages/EventDetail.jsx";
 import EventEdit from "../src/pages/EventEdit.jsx";
 import api from "../src/services/api.js";
 
@@ -33,6 +34,10 @@ function serveRounds(initialRounds = []) {
       const reads = {
         "/rounds/event/event-1": { rounds: server.rounds },
         "/events/event-1": { event: { _id: "event-1", title: "Demo", organizer: { _id: "owner-1" } } },
+        "/registrations/check/event-1": { isRegistered: false },
+        "/registrations/event/event-1/waitlist": { waitlist: [] },
+        "/announcements/event/event-1": { announcements: [] },
+        "/community/event/event-1": { community: null },
         "/tracks/event/event-1": { tracks: [] },
         "/submissions/event/event-1": { submissions: [], currentPage: 1, totalPages: 0, totalCount: 0 },
       };
@@ -81,25 +86,37 @@ async function mountManager({ host, root }, props = { isOrganizer: true }) {
   await waitFor(() => !host.querySelector(".animate-spin"), "rounds to load");
 }
 
-async function mountEditPage({ host, root }, user) {
+async function mountPage({ host, root }, user, path, page) {
   flushSync(() => root.render(
     React.createElement(
       AuthContext.Provider,
-      { value: { user } },
+      { value: { user, isAuthenticated: true } },
       React.createElement(
         MemoryRouter,
-        { initialEntries: ["/organizer/events/event-1/edit"] },
+        { initialEntries: [path.replace(":id", "event-1")] },
         React.createElement(
           Routes,
           null,
-          React.createElement(Route, { path: "/organizer/events/:id/edit", element: React.createElement(EventEdit) })
+          React.createElement(Route, { path, element: React.createElement(page) })
         )
       )
     )
   ));
+}
+
+const hasCard = (host, name) => [...host.querySelectorAll("h4")].some((el) => el.textContent === name);
+
+async function mountEditPage(target, user) {
+  const { host } = target;
+  await mountPage(target, user, "/organizer/events/:id/edit", EventEdit);
   await waitFor(() => host.textContent.includes("AI Rubric & Rounds"), "the edit page");
   button(host, "AI Rubric & Rounds").click();
-  await waitFor(() => host.textContent.includes("Qualifier"), "rounds on the edit page");
+  await waitFor(() => hasCard(host, "Qualifier"), "rounds on the edit page");
+}
+
+async function mountDetailPage(target, user) {
+  await mountPage(target, user, "/events/:id", EventDetail);
+  await waitFor(() => hasCard(target.host, "Qualifier"), "rounds on the detail page");
 }
 
 function button(host, text) {
@@ -274,6 +291,22 @@ async function runAll() {
     await scenario(`the edit page ${canManage ? "offers" : "hides"} round management for ${viewer}`, async ({ host, root }) => {
       serveRounds([makeRound()]);
       await mountEditPage({ host, root }, user);
+      equal(badgesOn(host).length > 0, canManage, "settings badges");
+      equal(Boolean(host.querySelector('[title="Edit round"]')), canManage, "edit control");
+      equal(host.textContent.includes("Add Round"), canManage, "create control");
+    });
+  }
+
+  for (const [viewer, user, canManage] of [
+    ["the owner", { id: "owner-1", role: "organizer" }, true],
+    ["an admin", { id: "admin-1", role: "admin" }, true],
+    ["another organizer", { id: "owner-2", role: "organizer" }, false],
+    ["a participant recorded as owner", { id: "owner-1", role: "participant" }, false],
+    ["a judge recorded as owner", { id: "owner-1", role: "judge" }, false],
+  ]) {
+    await scenario(`the detail page ${canManage ? "offers" : "hides"} round management for ${viewer}`, async ({ host, root }) => {
+      serveRounds([makeRound()]);
+      await mountDetailPage({ host, root }, user);
       equal(badgesOn(host).length > 0, canManage, "settings badges");
       equal(Boolean(host.querySelector('[title="Edit round"]')), canManage, "edit control");
       equal(host.textContent.includes("Add Round"), canManage, "create control");

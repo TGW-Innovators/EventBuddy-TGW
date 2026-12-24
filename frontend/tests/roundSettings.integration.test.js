@@ -29,7 +29,7 @@ test("round settings can be managed from the mounted components", { timeout: 120
   const directory = await mkdtemp(join(tmpdir(), "round-settings-test-"));
   try {
     // Compile the actual components with the existing Vite toolchain.
-    // Only toast delivery is replaced; React, browser events and the API
+    // Only toasts and sockets are replaced; React, browser events and the API
     // request pipeline up to the network adapter are real.
     const bundle = await build({
       configFile: false,
@@ -39,9 +39,11 @@ test("round settings can be managed from the mounted components", { timeout: 120
         name: "round-settings-stubs",
         enforce: "pre",
         resolveId(id) {
+          if (id === "socket.io-client") return "\0round-settings-socket-stub";
           if (id === "react-hot-toast") return "\0round-settings-toast-spy";
         },
         load(id) {
+          if (id === "\0round-settings-socket-stub") return "export const io = () => ({ on() {}, off() {}, emit() {} });";
           if (id === "\0round-settings-toast-spy") {
             return "const push = (...args) => globalThis.roundSettingsTestToasts.push(args); export const toast = Object.assign(push, { success: push, error: push, custom: push }); export default toast;";
           }
@@ -78,7 +80,7 @@ test("round settings can be managed from the mounted components", { timeout: 120
     const error = stdout.match(/<pre id="round-settings-test-error">([^<]*)<\/pre>/);
     assert.ok(match, "browser did not complete integration scenarios: " + (error?.[1] ? decodeURIComponent(error[1]) : stderr.slice(-2000)));
     const results = JSON.parse(decodeURIComponent(match[1]));
-    assert.equal(results.length, 14, "all integration scenarios must execute");
+    assert.equal(results.length, 19, "all integration scenarios must execute");
     for (const result of results) {
       await t.test(result.name, () => assert.equal(result.passed, true, result.error));
     }
