@@ -1,7 +1,10 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import RoundManager from "../src/components/features/RoundManager.jsx";
+import { AuthContext } from "../src/context/AuthContext.jsx";
+import EventEdit from "../src/pages/EventEdit.jsx";
 import api from "../src/services/api.js";
 
 const results = [];
@@ -26,9 +29,17 @@ function serveRounds(initialRounds = []) {
   const server = { rounds: initialRounds, writes: [], failWrites: false };
   api.defaults.adapter = async (config) => {
     const respond = (data) => ({ config, status: 200, data: { success: true, ...data }, headers: {} });
-    if (config.method === "get") return respond({ rounds: server.rounds });
+    if (config.method === "get") {
+      const reads = {
+        "/rounds/event/event-1": { rounds: server.rounds },
+        "/events/event-1": { event: { _id: "event-1", title: "Demo", organizer: { _id: "owner-1" } } },
+        "/tracks/event/event-1": { tracks: [] },
+        "/submissions/event/event-1": { submissions: [], currentPage: 1, totalPages: 0, totalCount: 0 },
+      };
+      if (reads[config.url]) return respond(reads[config.url]);
+    }
 
-    const body = JSON.parse(config.data);
+    const body = JSON.parse(config.data ?? "{}");
     server.writes.push({ method: config.method, url: config.url, body });
     if (config.method === "post") {
       const round = { ...body, _id: "round-new" };
@@ -68,6 +79,27 @@ async function scenario(name, run) {
 async function mountManager({ host, root }, props = { isOrganizer: true }) {
   flushSync(() => root.render(React.createElement(RoundManager, { eventId: "event-1", ...props })));
   await waitFor(() => !host.querySelector(".animate-spin"), "rounds to load");
+}
+
+async function mountEditPage({ host, root }, user) {
+  flushSync(() => root.render(
+    React.createElement(
+      AuthContext.Provider,
+      { value: { user } },
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ["/organizer/events/event-1/edit"] },
+        React.createElement(
+          Routes,
+          null,
+          React.createElement(Route, { path: "/organizer/events/:id/edit", element: React.createElement(EventEdit) })
+        )
+      )
+    )
+  ));
+  await waitFor(() => host.textContent.includes("AI Rubric & Rounds"), "the edit page");
+  button(host, "AI Rubric & Rounds").click();
+  await waitFor(() => host.textContent.includes("Qualifier"), "rounds on the edit page");
 }
 
 function button(host, text) {
@@ -231,6 +263,20 @@ async function runAll() {
     await save(host);
     equal(server.writes[1].body.status, "completed", "changed status in request");
   });
+
+  for (const [viewer, user, canManage] of [
+    ["the owner", { id: "owner-1", role: "organizer" }, true],
+    ["an admin", { id: "admin-1", role: "admin" }, true],
+    ["another organizer", { id: "owner-2", role: "organizer" }, false],
+  ]) {
+    await scenario(`the edit page ${canManage ? "offers" : "hides"} round management for ${viewer}`, async ({ host, root }) => {
+      serveRounds([makeRound()]);
+      await mountEditPage({ host, root }, user);
+      equal(badgesOn(host).length > 0, canManage, "settings badges");
+      equal(Boolean(host.querySelector('[title="Edit round"]')), canManage, "edit control");
+      equal(host.textContent.includes("Add Round"), canManage, "create control");
+    });
+  }
 
   report(results);
 }

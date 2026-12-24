@@ -24,7 +24,7 @@ async function findBrowser() {
   throw new Error("Round settings integration tests require Chrome or Chromium (set CHROME_BIN).");
 }
 
-test("round settings can be managed from the mounted Round Manager", { timeout: 120000 }, async t => {
+test("round settings can be managed from the mounted components", { timeout: 120000 }, async t => {
   const browser = await findBrowser();
   const directory = await mkdtemp(join(tmpdir(), "round-settings-test-"));
   try {
@@ -43,7 +43,7 @@ test("round settings can be managed from the mounted Round Manager", { timeout: 
         },
         load(id) {
           if (id === "\0round-settings-toast-spy") {
-            return "const push = (...args) => globalThis.roundSettingsTestToasts.push(args); export const toast = Object.assign(push, { success: push, error: push, custom: push });";
+            return "const push = (...args) => globalThis.roundSettingsTestToasts.push(args); export const toast = Object.assign(push, { success: push, error: push, custom: push }); export default toast;";
           }
         },
       }],
@@ -78,7 +78,7 @@ test("round settings can be managed from the mounted Round Manager", { timeout: 
     const error = stdout.match(/<pre id="round-settings-test-error">([^<]*)<\/pre>/);
     assert.ok(match, "browser did not complete integration scenarios: " + (error?.[1] ? decodeURIComponent(error[1]) : stderr.slice(-2000)));
     const results = JSON.parse(decodeURIComponent(match[1]));
-    assert.equal(results.length, 8, "all integration scenarios must execute");
+    assert.equal(results.length, 11, "all integration scenarios must execute");
     for (const result of results) {
       await t.test(result.name, () => assert.equal(result.passed, true, result.error));
     }
