@@ -3,7 +3,9 @@ import api from "../../services/api";
 import { toast } from "react-hot-toast";
 import { Plus, Trash2, Edit3, CheckCircle, Clock, AlertTriangle, Save, X } from "lucide-react";
 import StatusBadge from "../ui/StatusBadge";
+import { RoundSettingsBadges, RoundSettingsFields } from "./RoundSettings";
 import { formatRoundDateInputs, resolveRoundDateInputs } from "../../utils/roundDateInputs";
+import { normalizeRoundSettings } from "../../utils/roundSettings";
 
 const ROUND_TYPES = ["online", "offline", "hybrid", "shortlist", "finals", "other"];
 const ROUND_STATUSES = ["upcoming", "active", "completed", "cancelled"];
@@ -40,6 +42,8 @@ const RoundCard = ({ round, onEdit, onDelete, isOrganizer }) => {
         <p className="text-xs text-slate-400 leading-relaxed mb-3">{round.description}</p>
       )}
 
+      {isOrganizer && <RoundSettingsBadges round={round} />}
+
       <div className="flex flex-wrap gap-4 text-[10px] text-slate-500 font-mono mb-4 border-t border-white/5 pt-3">
         <span className="flex items-center gap-1"><Clock className="h-3 w-3" /> Start: {formatDate(round.startDate)}</span>
         <span className="flex items-center gap-1"><CheckCircle className="h-3 w-3" /> End: {formatDate(round.endDate)}</span>
@@ -70,10 +74,16 @@ const RoundCard = ({ round, onEdit, onDelete, isOrganizer }) => {
   );
 };
 
+const roundFormValues = (round) => ({
+  ...round,
+  ...normalizeRoundSettings(round),
+  ...formatRoundDateInputs(round),
+});
+
 const RoundForm = ({ initial, onSave, onCancel, saving }) => {
   const [form, setForm] = useState(() =>
     initial
-      ? { ...initial, ...formatRoundDateInputs(initial) }
+      ? roundFormValues(initial)
       : {
           name: "",
           description: "",
@@ -84,7 +94,7 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
           submissionDeadline: "",
           maxParticipants: "",
           status: "upcoming",
-          isPublic: true,
+          ...normalizeRoundSettings(),
         }
   );
 
@@ -152,6 +162,8 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
           placeholder="Brief description of this round's requirements..."
           className="w-full rounded-xl bg-slate-900 border border-white/10 px-4 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none" />
       </div>
+
+      <RoundSettingsFields values={form} onChange={handleChange} disabled={saving} />
 
       <div className="flex gap-3 pt-2">
         <button onClick={() => onSave(form)} disabled={saving}
@@ -224,6 +236,14 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
       endDate: endDate ? endDate.toISOString() : null,
       submissionDeadline: submissionDeadline ? submissionDeadline.toISOString() : null,
     };
+    // The scheduler or another editor may have changed the round since it was
+    // loaded. Only send fields changed in this form so stale values cannot undo that.
+    if (editingRound) {
+      const initial = roundFormValues(editingRound);
+      for (const field of Object.keys(payload)) {
+        if (formData[field] === initial[field]) delete payload[field];
+      }
+    }
     setSaving(true);
     try {
       if (editingRound) {
@@ -266,7 +286,7 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
   };
 
   return (
-    <div className="space-y-4">
+    <fieldset aria-label="Event rounds" disabled={saving} className="min-w-0 space-y-4">
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-sm font-extrabold text-white">Event Rounds</h3>
@@ -285,6 +305,7 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
 
       {showForm && isOrganizer && (
         <RoundForm
+          key={editingRound?._id || "new"}
           initial={editingRound}
           onSave={handleSave}
           onCancel={() => { setShowForm(false); setEditingRound(null); }}
@@ -307,7 +328,7 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
           ))}
         </div>
       )}
-    </div>
+    </fieldset>
   );
 };
 
