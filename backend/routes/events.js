@@ -4,6 +4,7 @@ const Event = require("../models/Event");
 const Track = require("../models/Track");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const { parsePaginationParam } = require("../utils/pagination");
 const { z } = require("zod");
 const { getMaxTokens } = require("../utils/aiConfig");
 const rateLimit = require("express-rate-limit");
@@ -22,25 +23,6 @@ const PUBLIC_DISCOVERY_CATEGORIES = new Set(Event.schema.path("category").enumVa
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Parses an optional pagination query value as a positive integer.
- * Returns { value } on success or { error } with a client-facing message.
- */
-function parsePaginationParam(raw, name, { defaultValue, max } = {}) {
-  if (raw === undefined || raw === "") return { value: defaultValue };
-
-  const text = typeof raw === "string" ? raw.trim() : null;
-  const value = text !== null && /^\d+$/.test(text) ? Number(text) : NaN;
-
-  if (!Number.isSafeInteger(value) || value < 1) {
-    return { error: `${name} must be a positive integer.` };
-  }
-  if (max !== undefined && value > max) {
-    return { error: `${name} must not exceed ${max}.` };
-  }
-  return { value };
 }
 
 /**

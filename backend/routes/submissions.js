@@ -9,6 +9,11 @@ const Track = require("../models/Track");
 const Round = require("../models/Round");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const {
+  DEFAULT_LIST_PAGE_SIZE,
+  MAX_LIST_PAGE_SIZE,
+  parsePaginationParam,
+} = require("../utils/pagination");
 const { upload, validateFileContent } = require("../middlewares/fileUpload");
 const storageService = require("../utils/storageService");
 const screeningQueue = require("../utils/screeningQueue");
@@ -835,8 +840,20 @@ router.get(
         return next(new AppError("Not authorized to view submissions for this event.", 403));
       }
 
-      const page = parseInt(req.query.page, 10) || 1;
-      const limit = parseInt(req.query.limit, 10) || 20;
+      const pageParam = parsePaginationParam(req.query.page, "Page", { defaultValue: 1 });
+      if (pageParam.error) {
+        return next(new AppError(pageParam.error, 400));
+      }
+      const limitParam = parsePaginationParam(req.query.limit, "Limit", {
+        defaultValue: DEFAULT_LIST_PAGE_SIZE,
+        max: MAX_LIST_PAGE_SIZE,
+      });
+      if (limitParam.error) {
+        return next(new AppError(limitParam.error, 400));
+      }
+
+      const page = pageParam.value;
+      const limit = limitParam.value;
       const skip = (page - 1) * limit;
 
       const totalCount = await Submission.countDocuments({ event: req.params.eventId });
