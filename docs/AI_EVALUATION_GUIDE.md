@@ -75,9 +75,50 @@ An event can store `evaluationCriteria` entries. Each entry has:
 
 When the AI evaluation service loads the event and finds one or more criteria, it adds their names, descriptions, and weights to the evaluation prompt and asks the model to use them. If there are no criteria, or the criteria lookup fails, the service falls back to the standard evaluation prompt.
 
-The criteria are prompt guidance. The current implementation does **not** calculate a deterministic weighted total from the configured weights, enforce that weights sum to 100, or guarantee that the model follows the rubric exactly. Review the returned assessment rather than treating the configured weights as a mathematical scoring contract.
+The criteria are prompt guidance. While `PUT /api/events/:id/evaluation-criteria` validates criterion weights (`0`–`100`) and checks that non-empty criteria sum to `100 ± 1%`, the AI screening service (`backend/utils/aiService.js`) does **not** calculate a deterministic weighted total from the configured weights or guarantee that the model follows the rubric exactly. Review the returned assessment rather than treating the configured weights as a mathematical scoring contract.
 
-## 4. Queueing or rerunning screening
+## 4. Round-specific rubrics (organizer configuration)
+
+EventBuddy also supports configuring custom `rubrics` per round independently from event-level `evaluationCriteria`.
+
+### Organizer UI workflow
+
+In `RoundManager` (`frontend/src/components/features/RoundManager.jsx`), creating or editing a round renders `RoundRubricEditor` (`frontend/src/components/features/RoundRubricEditor.jsx`):
+
+- Organizers can add criteria (`Add Criterion`), edit each criterion's `name`, `weight` (`%`), and optional `description`, reorder criteria up or down, remove individual criteria, or click `Clear Custom Rubric` to reset `rubrics` to `[]`.
+- When criteria are present, the editor displays a live `Total Weight: <total>%` indicator (highlighted when within `100 ± 1%`). When `rubrics` is empty, it displays `Using Event / Default Rubric`.
+- Client-side validation (`frontend/src/utils/roundRubrics.js`) checks criteria before submission and maps backend field errors (`errors: [{ field, message }]`) directly onto the corresponding criterion fields.
+- Saved round cards display either a `Custom Rubric` summary with criterion count and total weight, or `Rubric: Event / Default Fallback` when `rubrics` is empty.
+
+### API endpoints and request semantics
+
+Event organizers (for their own events) and admins can configure `rubrics` when creating or updating a round:
+
+- `POST /api/rounds/event/:eventId` — accepts an optional `rubrics` array of `{ name, description, weight }`. When `rubrics` is omitted, the created round defaults to `[]`.
+- `PUT /api/rounds/:roundId` — accepts an optional `rubrics` array of `{ name, description, weight }`.
+  - **Omitted (`undefined`)**: preserves the round's existing `rubrics` array unchanged.
+  - **Empty array (`[]`)**: clears custom round rubrics, restoring event-level / default fallback semantics.
+  - **Non-empty array**: validates and replaces `round.rubrics` with normalized criteria.
+
+Validation failures return HTTP `400` with `{ success: false, message, errors: [{ field, message }] }` (for example, `field: "rubrics"` for total-weight errors or `field: "rubrics.0.name"` for item-level errors).
+
+### Validation policy
+
+Both `POST /api/rounds/event/:eventId` and `PUT /api/rounds/:roundId` validate `rubrics` via `backend/utils/roundRubricValidation.js` (and `backend/models/Round.js` on new documents or modified `rubrics`):
+
+- `rubrics` must be an array of criterion objects (or `[]` to clear/leave unconfigured).
+- `name`: required trimmed non-empty string, maximum `100` characters, unique (case-insensitive) within the round's `rubrics` array.
+- `description`: optional trimmed string, maximum `500` characters (`undefined` or `null` normalizes to `""`).
+- `weight`: required finite number (or trimmed numeric string) between `0` and `100` inclusive.
+- **Total weight rule**: when `rubrics` is non-empty, criterion weights must sum to `100%` within a `±1%` tolerance (`99` to `101`, consistent with event-level criteria validation).
+
+### Separation from event criteria and current baseline scope
+
+- `Round.rubrics` and `Event.evaluationCriteria` are stored and managed independently. Creating, updating, or clearing a round's `rubrics` never mutates `Event.evaluationCriteria`, and updating `Event.evaluationCriteria` does not overwrite round-level `rubrics`.
+- An empty `rubrics: []` (or unconfigured round) represents fallback semantics to the event's `evaluationCriteria` or the default platform rubric.
+- **Current baseline behavior:** On the current baseline (`backend/utils/aiService.js`), `evaluateSubmission` still loads `Event.evaluationCriteria` for the AI screening prompt and does **not** yet resolve `Round.rubrics` into AI screening prompts or store rubric snapshots. Round rubric configuration stores and validates per-round criteria without mutating event criteria or altering current event-level AI prompt resolution.
+
+## 5. Queueing or rerunning screening
 
 The following organizer/admin endpoints queue screening work. In each case, an organizer must own the event; an admin can manage any event.
 
@@ -91,7 +132,7 @@ The single-submission routes first reset the status to `screening_pending`. If a
 
 These endpoints respond that screening has been queued. Check the submission again for completion; do not assume the response contains a finished AI result.
 
-## 5. AI-assisted shortlisting
+## 6. AI-assisted shortlisting
 
 Organizers/admins can request a shortlist using a natural-language prompt:
 
@@ -113,7 +154,7 @@ The event owner check is applied (admins are allowed). The service sends submiss
 
 Review the proposed matches and rationale before enabling status updates. The model's selection is not a guaranteed ranking or an independently validated eligibility decision.
 
-## 6. Advancing the top N submissions
+## 7. Advancing the top N submissions
 
 For score-based advancement, organizers/admins can call:
 
@@ -134,7 +175,7 @@ Set `notifyEmail: true` to request shortlist result emails for the selected subm
 
 This operation uses the stored `aiScore` field. It does not calculate a new AI assessment, and it does not apply the natural-language criteria from the AI-shortlist endpoint.
 
-## 7. Manual judge evaluation overrides
+## 8. Manual judge evaluation overrides
 
 An authenticated user with the `organizer`, `admin`, or `judge` role can submit a manual override:
 
@@ -165,7 +206,7 @@ The route appends an entry to `judgeOverrides` with the judge ID/name, criterion
 
 The current override route applies the role middleware but does not perform the event-owner or invited-judge membership check used by several organizer screening/shortlisting routes. Do not infer event-specific judge assignment enforcement from the presence of the `judges` array on the Event model.
 
-## 8. Screening failures and recovery
+## 9. Screening failures and recovery
 
 If file retrieval, text extraction, the AI request, or result parsing fails, the queue logs the error and attempts to set the submission back to `status: "submitted"`. It writes an `aiFeedback` message beginning with `AI Screening Failed:` followed by the error message.
 
@@ -181,14 +222,18 @@ The AI client explicitly handles common provider failures such as exhausted cred
 
 The guide does not promise automatic retry, a retry schedule, or guaranteed recovery. If the backend cannot save the failure state, inspect the server logs and database record with an administrator.
 
-## 9. Related implementation
+## 10. Related implementation
 
 This guide is based on the current implementation in:
 
 - `backend/routes/submissions.js` — submission, screening, shortlist, status, and override endpoints;
+- `backend/routes/rounds.js` — round creation/update endpoints supporting optional `rubrics`;
 - `backend/utils/screeningQueue.js` — background queue, processing states, and failure handling;
-- `backend/utils/aiService.js` — AI prompt, criteria injection, score mapping, and prompt-based shortlist;
+- `backend/utils/aiService.js` — AI prompt, event criteria injection, score mapping, and prompt-based shortlist;
+- `backend/utils/roundRubricValidation.js` — round rubric normalization and weight/uniqueness validation;
 - `backend/models/Submission.js` — persisted status and evaluation fields;
-- `backend/models/Event.js` — event evaluation criteria and judge metadata.
+- `backend/models/Event.js` — event evaluation criteria and judge metadata;
+- `backend/models/Round.js` — round configuration and persisted `rubrics` schema;
+- `frontend/src/components/features/RoundManager.jsx`, `frontend/src/components/features/RoundRubricEditor.jsx`, and `frontend/src/utils/roundRubrics.js` — organizer round rubric UI, client validation, and server error mapping.
 
 When these behaviors change, update this guide alongside the implementation.

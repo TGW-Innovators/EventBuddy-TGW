@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useContext } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import api from "../services/api";
+import { AuthContext } from "../context/AuthContext";
 import { toast } from "react-hot-toast";
 import {
   Calendar, MapPin, Link as LinkIcon, Users, ArrowLeft, Tag,
@@ -17,6 +18,8 @@ import { mergeSubmissionPage, SUBMISSION_PAGE_SIZE } from "../utils/submissionPa
 const EventEdit = () => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user } = useContext(AuthContext);
+  const [eventOwnerId, setEventOwnerId] = useState(null);
 
   // Tab State
   const [activeTab, setActiveTab] = useState("settings"); // "settings" | "submissions"
@@ -78,6 +81,7 @@ const EventEdit = () => {
       if (eventRes.data && eventRes.data.success) {
         const ev = eventRes.data.event;
         savedEvent.current = ev;
+        setEventOwnerId(ev?.organizer?._id || ev?.organizer || null);
 
         setFormData({
           title: ev.title || "",
@@ -452,7 +456,15 @@ const EventEdit = () => {
               />
             </div>
             <div className="glass-card p-6 sm:p-8">
-              <RoundManager eventId={id} />
+              <RoundManager
+                eventId={id}
+                isOrganizer={Boolean(
+                  user &&
+                    eventOwnerId &&
+                    (user.role === "admin" ||
+                      String(eventOwnerId) === String(user.id || user._id))
+                )}
+              />
             </div>
           </div>
         ) : activeTab === "settings" ? (

@@ -9,6 +9,9 @@ const {
   ROUND_DATE_FIELDS,
   parseAndValidateRoundDates,
 } = require("../utils/roundDates");
+const {
+  validateAndNormalizeRoundRubrics,
+} = require("../utils/roundRubricValidation");
 
 const MAX_AUTO_ORDER_ATTEMPTS = 5;
 const ROUND_STATUSES = Round.schema.path("status").enumValues;
@@ -152,7 +155,7 @@ router.post(
         return next(new AppError("Not authorized to manage rounds for this event.", 403));
       }
 
-      const { name, description, roundType, order, startDate, endDate, submissionDeadline, maxParticipants, isPublic, status } = req.body;
+      const { name, description, roundType, order, startDate, endDate, submissionDeadline, maxParticipants, isPublic, status, rubrics } = req.body;
 
       if (status !== undefined && !ROUND_STATUSES.includes(status)) {
         return next(
@@ -189,6 +192,21 @@ router.post(
         return next(new AppError("schedulePaused must be a boolean.", 400));
       }
 
+      let normalizedRubrics;
+      if (rubrics !== undefined) {
+        const rubricCheck = validateAndNormalizeRoundRubrics(rubrics);
+        if (!rubricCheck.valid) {
+          return next(
+            new AppError(
+              rubricCheck.errors[0].message,
+              400,
+              rubricCheck.errors
+            )
+          );
+        }
+        normalizedRubrics = rubricCheck.value;
+      }
+
       const roundData = {
         event: req.params.eventId,
         name,
@@ -205,6 +223,12 @@ router.post(
       // Omitted status keeps the model default ("upcoming").
       if (status !== undefined) {
         roundData.status = status;
+      }
+
+      // Only attach rubrics when explicitly provided so omitted POST requests keep
+      // the payload shape expected by existing route mocks and schema defaults.
+      if (rubrics !== undefined) {
+        roundData.rubrics = normalizedRubrics;
       }
 
       for (let attempt = 0; attempt < MAX_AUTO_ORDER_ATTEMPTS; attempt++) {
@@ -271,6 +295,21 @@ router.put(
         return next(new AppError("schedulePaused must be a boolean.", 400));
       }
 
+      let normalizedRubrics;
+      if (req.body.rubrics !== undefined) {
+        const rubricCheck = validateAndNormalizeRoundRubrics(req.body.rubrics);
+        if (!rubricCheck.valid) {
+          return next(
+            new AppError(
+              rubricCheck.errors[0].message,
+              400,
+              rubricCheck.errors
+            )
+          );
+        }
+        normalizedRubrics = rubricCheck.value;
+      }
+
       const allowed = [
         "name",
         "description",
@@ -304,6 +343,10 @@ router.put(
           round[field] = dateCheck.dates[field];
         }
       });
+
+      if (req.body.rubrics !== undefined) {
+        round.rubrics = normalizedRubrics;
+      }
 
 
       try {

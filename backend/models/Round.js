@@ -1,4 +1,7 @@
 const mongoose = require("mongoose");
+const {
+  validateAndNormalizeRoundRubrics,
+} = require("../utils/roundRubricValidation");
 
 const roundSchema = new mongoose.Schema(
   {
@@ -69,9 +72,18 @@ const roundSchema = new mongoose.Schema(
     },
     rubrics: [
       {
-        name: { type: String, required: true },
-        weight: { type: Number, required: true, default: 25 },
-        description: { type: String, default: "" },
+        name: {
+          type: String,
+          trim: true,
+        },
+        weight: {
+          type: Number,
+        },
+        description: {
+          type: String,
+          default: "",
+          trim: true,
+        },
       },
     ],
     submissionRequirements: {
@@ -116,6 +128,30 @@ roundSchema.pre("validate", function () {
       "submissionDeadline",
       "Submission deadline must be at or before the round end date."
     );
+  }
+
+  // Only enforce rubric rules on new documents or when rubrics change so legacy
+  // rounds can update unrelated fields (e.g. status, endDate) cleanly.
+  if (this.isNew || this.isModified("rubrics")) {
+    const rubricValidation = validateAndNormalizeRoundRubrics(
+      this.rubrics === undefined ? [] : this.rubrics
+    );
+    if (!rubricValidation.valid) {
+      for (const err of rubricValidation.errors) {
+        this.invalidate(err.field, err.message);
+      }
+    } else if (
+      Array.isArray(this.rubrics) &&
+      Array.isArray(rubricValidation.value)
+    ) {
+      rubricValidation.value.forEach((criterion, index) => {
+        if (this.rubrics[index]) {
+          this.rubrics[index].name = criterion.name;
+          this.rubrics[index].description = criterion.description;
+          this.rubrics[index].weight = criterion.weight;
+        }
+      });
+    }
   }
 });
 
