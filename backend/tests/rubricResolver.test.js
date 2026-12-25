@@ -2,10 +2,13 @@ process.env.NODE_ENV = "test";
 
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
+const axios = require("axios");
 const Event = require("../models/Event");
 const Round = require("../models/Round");
+const Submission = require("../models/Submission");
 const aiService = require("../utils/aiService");
 const openRouterClient = require("../utils/openRouterClient");
+const { ScreeningQueue } = require("../utils/screeningQueue");
 const {
   RUBRIC_SOURCES,
   validateEvaluationCriteria,
@@ -401,5 +404,372 @@ describe("Screening history archiving & idempotency", () => {
     assert.equal(nextHistory.length, 2);
     assert.equal(nextHistory[0].rubricSnapshot.version, "hash-1");
     assert.equal(nextHistory[1].rubricSnapshot.version, "hash-2");
+  });
+});
+
+describe("Rubric resolver database error propagation & screening queue retry", () => {
+  test("genuinely missing round record falls back to event evaluationCriteria", async (t) => {
+    const eventId = "evt-missing-round";
+    const eventCriteria = [
+      { name: "Architecture", weight: 60, description: "System design" },
+      { name: "Impact", weight: 40, description: "User value" },
+    ];
+
+    t.mock.method(Round, "findOne", async () => null);
+    t.mock.method(Event, "findById", async () => ({
+      _id: eventId,
+      evaluationCriteria: eventCriteria,
+    }));
+
+    const resolved = await resolveEvaluationRubric({
+      event: eventId,
+      round: "rnd-deleted",
+    });
+
+    assert.equal(resolved.source, RUBRIC_SOURCES.EVENT);
+    assert.equal(resolved.roundId, null);
+    assert.deepEqual(resolved.criteria, eventCriteria);
+  });
+
+  test("genuinely missing event record falls back to default rubric", async (t) => {
+    t.mock.method(Round, "findOne", async () => null);
+    t.mock.method(Event, "findById", async () => null);
+
+    const resolved = await resolveEvaluationRubric({
+      event: "evt-deleted",
+      round: "rnd-deleted",
+    });
+
+    assert.equal(resolved.source, RUBRIC_SOURCES.DEFAULT);
+    assert.equal(resolved.roundId, null);
+    assert.deepEqual(resolved.criteria, []);
+  });
+
+  test("propagates round database lookup failure instead of falling back to event or default criteria", async (t) => {
+    const dbError = Object.assign(new Error("MongoDB connection timeout during round lookup"), {
+      name: "MongoNetworkError",
+    });
+    t.mock.method(Round, "findOne", async () => {
+      throw dbError;
+    });
+    const eventLookup = t.mock.method(Event, "findById", async () => ({
+      _id: "evt-db-err",
+      evaluationCriteria: [{ name: "Fallback Criterion", weight: 100, description: "" }],
+    }));
+
+    await assert.rejects(
+      () =>
+        resolveEvaluationRubric({
+          event: "evt-db-err",
+          round: "rnd-db-err",
+        }),
+      (err) => err === dbError
+    );
+    assert.equal(eventLookup.mock.callCount(), 0);
+  });
+
+  test("propagates event database lookup failure instead of falling back to default rubric", async (t) => {
+    const dbError = Object.assign(new Error("MongoDB read failure during event lookup"), {
+      name: "MongoServerError",
+    });
+    t.mock.method(Round, "findOne", async () => ({
+      _id: "rnd-empty-db-err",
+      event: "evt-db-err-2",
+      rubrics: [],
+    }));
+    t.mock.method(Event, "findById", async () => {
+      throw dbError;
+    });
+
+    await assert.rejects(
+      () =>
+        resolveEvaluationRubric({
+          event: "evt-db-err-2",
+          round: "rnd-empty-db-err",
+        }),
+      (err) => err === dbError
+    );
+  });
+
+  test("failed rubric database lookup prevents AI evaluation from running or completing", async (t) => {
+    const roundDbError = new Error("Primary node unavailable");
+    t.mock.method(Round, "findOne", async () => {
+      throw roundDbError;
+    });
+    const aiCall = t.mock.method(openRouterClient.chat.completions, "create", async () => {
+      throw new Error("OpenRouter must not be called when rubric lookup fails");
+    });
+
+    await assert.rejects(
+      () =>
+        aiService.evaluateSubmission(
+          {
+            event: "evt-eval-fail",
+            round: "rnd-eval-fail",
+            projectTitle: "Test Project",
+            projectDescription: "Desc",
+            extractedText: "Extracted text",
+          },
+          "General"
+        ),
+      /Primary node unavailable/
+    );
+    assert.equal(aiCall.mock.callCount(), 0);
+
+    t.mock.restoreAll();
+
+    const eventDbError = new Error("Event query socket closed");
+    t.mock.method(Event, "findById", async () => {
+      throw eventDbError;
+    });
+    const aiCallAfterEventErr = t.mock.method(
+      openRouterClient.chat.completions,
+      "create",
+      async () => {
+        throw new Error("OpenRouter must not be called when event lookup fails");
+      }
+    );
+
+    await assert.rejects(
+      () =>
+        aiService.evaluateSubmission(
+          {
+            event: "evt-eval-fail-2",
+            round: null,
+            projectTitle: "Test Project 2",
+            projectDescription: "Desc",
+            extractedText: "Extracted text",
+          },
+          "General"
+        ),
+      /Event query socket closed/
+    );
+    assert.equal(aiCallAfterEventErr.mock.callCount(), 0);
+  });
+
+  test("screening queue records rubric lookup DB failures, schedules retry, and completes with round rubric on recovery", async (t) => {
+    const doc = {
+      _id: "sub-db-retry-1",
+      event: "evt-queue-1",
+      round: "rnd-queue-1",
+      track: null,
+      projectTitle: "Resilient Project",
+      projectDescription: "Tests DB lookup failure retry",
+      fileUrl: "https://files.example.test/resilient.pdf",
+      fileName: "resilient.pdf",
+      status: "screening_pending",
+      shortlistStatus: "pending",
+      screeningStatus: "queued",
+      screeningAttempts: 0,
+      screeningClaimedAt: null,
+      screeningLeaseToken: null,
+      screeningRetryAt: null,
+      screeningLastError: null,
+      screeningFailedAt: null,
+      createdAt: new Date(Date.now() - 1000),
+    };
+
+    const matchesFilter = (record, filter) =>
+      Object.entries(filter).every(([key, expected]) => {
+        if (key === "$and") return expected.every((clause) => matchesFilter(record, clause));
+        if (key === "$or") return expected.some((clause) => matchesFilter(record, clause));
+        const actual = record[key];
+        if (expected && typeof expected === "object" && !(expected instanceof Date)) {
+          return Object.entries(expected).every(([op, val]) => {
+            if (op === "$lte") return actual != null && new Date(actual).getTime() <= new Date(val).getTime();
+            if (op === "$lt") return actual != null && actual < val;
+            if (op === "$gte") return actual != null && actual >= val;
+            if (op === "$exists") return Object.prototype.hasOwnProperty.call(record, key) === val;
+            return false;
+          });
+        }
+        if (expected === null) return actual == null;
+        return String(actual) === String(expected);
+      });
+
+    const applyDocUpdate = (record, update) => {
+      Object.assign(record, update.$set || {});
+      for (const [key, inc] of Object.entries(update.$inc || {})) {
+        record[key] = (record[key] || 0) + inc;
+      }
+      for (const key of Object.keys(update.$unset || {})) {
+        delete record[key];
+      }
+    };
+
+    t.mock.method(Submission, "updateMany", async () => ({
+      acknowledged: true,
+      matchedCount: 0,
+      modifiedCount: 0,
+    }));
+    t.mock.method(Submission, "updateOne", async () => ({
+      acknowledged: true,
+      matchedCount: 1,
+      modifiedCount: 1,
+    }));
+    t.mock.method(Submission, "findOneAndUpdate", async (filter, update) => {
+      if (!matchesFilter(doc, filter)) return null;
+      applyDocUpdate(doc, update);
+      return doc;
+    });
+    t.mock.method(axios, "get", async () => ({
+      data: Buffer.from("mock pdf content"),
+    }));
+
+    let roundLookupAttempts = 0;
+    t.mock.method(Round, "findOne", async () => {
+      roundLookupAttempts += 1;
+      if (roundLookupAttempts === 1) {
+        throw new Error("Transient DB error fetching round rubric");
+      }
+      return {
+        _id: "rnd-queue-1",
+        event: "evt-queue-1",
+        rubrics: [
+          { name: "Round Rigor", weight: 70, description: "Deep verification" },
+          { name: "Clarity", weight: 30, description: "Clear writeup" },
+        ],
+      };
+    });
+    const eventLookup = t.mock.method(Event, "findById", async () => ({
+      _id: "evt-queue-1",
+      evaluationCriteria: [{ name: "Wrong Event Fallback", weight: 100, description: "" }],
+    }));
+
+    let capturedPrompt = "";
+    const aiCall = t.mock.method(
+      openRouterClient.chat.completions,
+      "create",
+      async (req) => {
+        capturedPrompt = req.messages[1].content;
+        return {
+          choices: [{ message: { content: JSON.stringify(validAiPayload) } }],
+        };
+      }
+    );
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "Extracted deliverable text for retry test.",
+        error: null,
+      }),
+      leaseDurationMs: 5000,
+      heartbeatIntervalMs: 2000,
+      retryBaseDelayMs: 60000,
+      maxAttempts: 3,
+    });
+
+    // Attempt 1: Round DB lookup fails -> queue records retryable failure without calling AI
+    await queue.processNext();
+
+    assert.equal(roundLookupAttempts, 1);
+    assert.equal(eventLookup.mock.callCount(), 0);
+    assert.equal(aiCall.mock.callCount(), 0);
+    assert.equal(doc.status, "screening_pending");
+    assert.equal(doc.screeningStatus, "queued");
+    assert.equal(doc.screeningAttempts, 1);
+    assert.ok(doc.screeningRetryAt instanceof Date);
+    assert.ok(doc.screeningRetryAt.getTime() > Date.now());
+    assert.match(doc.screeningLastError, /Transient DB error fetching round rubric/);
+    assert.match(doc.aiFeedback, /retry is scheduled/i);
+    assert.equal(doc.aiAnalysis, undefined);
+
+    // Make retry due, then run Attempt 2: DB recovers and completes evaluation with round rubric
+    doc.screeningRetryAt = new Date(Date.now() - 1000);
+    await queue.processNext();
+
+    assert.equal(roundLookupAttempts, 2);
+    assert.equal(eventLookup.mock.callCount(), 0);
+    assert.equal(aiCall.mock.callCount(), 1);
+    assert.equal(doc.status, "screened");
+    assert.equal(doc.screeningStatus, "completed");
+    assert.equal(doc.screeningAttempts, 2);
+    assert.equal(doc.screeningLastError, null);
+    assert.equal(doc.aiAnalysis.rubricSnapshot.source, "round");
+    assert.equal(doc.aiAnalysis.rubricSnapshot.roundId, "rnd-queue-1");
+    assert.match(capturedPrompt, /Round Rigor \(70% weight\): Deep verification/);
+    assert.doesNotMatch(capturedPrompt, /Wrong Event Fallback/);
+  });
+
+  test("screening queue transitions to terminal failed state when rubric DB lookup fails through maxAttempts", async (t) => {
+    const doc = {
+      _id: "sub-db-terminal-1",
+      event: "evt-terminal-1",
+      round: null,
+      track: null,
+      projectTitle: "Terminal DB Failure",
+      projectDescription: "Tests terminal failure on persistent DB outage",
+      fileUrl: "https://files.example.test/terminal.pdf",
+      fileName: "terminal.pdf",
+      status: "screening_pending",
+      shortlistStatus: "pending",
+      screeningStatus: "queued",
+      screeningAttempts: 1,
+      screeningClaimedAt: null,
+      screeningLeaseToken: null,
+      screeningRetryAt: new Date(Date.now() - 1000),
+      screeningLastError: null,
+      screeningFailedAt: null,
+      createdAt: new Date(Date.now() - 1000),
+    };
+
+    t.mock.method(Submission, "updateMany", async () => ({
+      acknowledged: true,
+      matchedCount: 0,
+      modifiedCount: 0,
+    }));
+    t.mock.method(Submission, "updateOne", async () => ({
+      acknowledged: true,
+      matchedCount: 1,
+      modifiedCount: 1,
+    }));
+    t.mock.method(Submission, "findOneAndUpdate", async (filter, update) => {
+      if (filter._id && String(filter._id) !== doc._id) return null;
+      Object.assign(doc, update.$set || {});
+      for (const [key, inc] of Object.entries(update.$inc || {})) {
+        doc[key] = (doc[key] || 0) + inc;
+      }
+      for (const key of Object.keys(update.$unset || {})) {
+        delete doc[key];
+      }
+      return doc;
+    });
+    t.mock.method(axios, "get", async () => ({
+      data: Buffer.from("mock pdf content"),
+    }));
+    t.mock.method(Event, "findById", async () => {
+      throw new Error("Persistent event database failure");
+    });
+    const aiCall = t.mock.method(openRouterClient.chat.completions, "create", async () => {
+      throw new Error("OpenRouter must not run");
+    });
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "Extracted text",
+        error: null,
+      }),
+      leaseDurationMs: 5000,
+      heartbeatIntervalMs: 2000,
+      retryBaseDelayMs: 60000,
+      maxAttempts: 2,
+    });
+
+    await queue.processNext();
+
+    assert.equal(aiCall.mock.callCount(), 0);
+    assert.equal(doc.status, "submitted");
+    assert.equal(doc.screeningStatus, "failed");
+    assert.equal(doc.screeningAttempts, 2);
+    assert.ok(doc.screeningFailedAt instanceof Date);
+    assert.equal(doc.screeningRetryAt, null);
+    assert.match(doc.screeningLastError, /Persistent event database failure/);
+    assert.match(doc.aiFeedback, /AI Screening Failed after 2 attempts/);
   });
 });

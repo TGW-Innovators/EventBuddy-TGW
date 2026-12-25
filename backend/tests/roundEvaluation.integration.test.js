@@ -788,5 +788,59 @@ describe(
       assert.equal(afterRun3.aiAnalysis.screeningHistory[0].rubricSnapshot.version, v1Version);
       assert.equal(afterRun3.aiAnalysis.screeningHistory[1].rubricSnapshot.version, v2Version);
     });
+
+    test("propagates rubric database lookup failures to screening queue retry and completes with round rubric upon recovery", async (t) => {
+      const round = await Round.create({
+        event: event._id,
+        name: "DB Retry Round",
+        order: 1,
+        status: "active",
+        rubrics: [
+          { name: "Fault Tolerance", weight: 65, description: "Error propagation" },
+          { name: "Clarity", weight: 35, description: "Design clarity" },
+        ],
+      });
+
+      const created = await createTestSubmission(participantA, round._id, "Retryable App");
+      assert.equal(created.status, 201);
+      const subId = created.data.submission._id;
+
+      const originalRoundFindOne = Round.findOne.bind(Round);
+      let failRoundLookup = true;
+      t.mock.method(Round, "findOne", (...args) => {
+        if (failRoundLookup) {
+          failRoundLookup = false;
+          throw new Error("Simulated MongoDB round lookup failure");
+        }
+        return originalRoundFindOne(...args);
+      });
+
+      // Attempt 1: Round DB lookup fails -> queue schedules retry and never calls OpenRouter
+      await queue.processNext();
+      assert.equal(capturedPrompts.length, 0);
+
+      const afterFail = await Submission.findById(subId).lean();
+      assert.equal(afterFail.status, "screening_pending");
+      assert.equal(afterFail.screeningStatus, "queued");
+      assert.equal(afterFail.screeningAttempts, 1);
+      assert.ok(afterFail.screeningRetryAt instanceof Date);
+      assert.match(afterFail.screeningLastError, /Simulated MongoDB round lookup failure/);
+      assert.equal(afterFail.aiAnalysis?.rubricSnapshot, undefined);
+
+      // Simulate retry backoff elapsing, then run Attempt 2 -> succeeds with round rubric
+      await Submission.findByIdAndUpdate(subId, {
+        $set: { screeningRetryAt: new Date(Date.now() - 1000) },
+      });
+      await queue.processNext();
+
+      assert.equal(capturedPrompts.length, 1);
+      assert.match(capturedPrompts[0], /Fault Tolerance \(65% weight\)/);
+      const afterRecovery = await Submission.findById(subId).lean();
+      assert.equal(afterRecovery.status, "screened");
+      assert.equal(afterRecovery.screeningStatus, "completed");
+      assert.equal(afterRecovery.screeningAttempts, 2);
+      assert.equal(afterRecovery.aiAnalysis.rubricSnapshot.source, "round");
+      assert.equal(afterRecovery.aiAnalysis.rubricSnapshot.roundId, String(round._id));
+    });
   }
 );

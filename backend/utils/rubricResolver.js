@@ -179,18 +179,14 @@ async function loadRoundForEvent(submissionRound, eventId) {
   const roundId = extractId(submissionRound);
   if (!roundId) return null;
 
-  try {
-    const round = await execLeanQuery(
-      Round.findOne({ _id: { $eq: roundId }, event: { $eq: eventId } }),
-      "event rubrics"
-    );
-    if (!round || extractId(round.event) !== eventId) {
-      return null;
-    }
-    return round;
-  } catch (_) {
+  const round = await execLeanQuery(
+    Round.findOne({ _id: { $eq: roundId }, event: { $eq: eventId } }),
+    "event rubrics"
+  );
+  if (!round || extractId(round.event) !== eventId) {
     return null;
   }
+  return round;
 }
 
 async function loadEventCriteria(submissionEvent, eventId) {
@@ -205,15 +201,11 @@ async function loadEventCriteria(submissionEvent, eventId) {
 
   if (!eventId) return null;
 
-  try {
-    const event = await execLeanQuery(
-      Event.findById(eventId),
-      "evaluationCriteria"
-    );
-    return event?.evaluationCriteria ?? null;
-  } catch (_) {
-    return null;
-  }
+  const event = await execLeanQuery(
+    Event.findById(eventId),
+    "evaluationCriteria"
+  );
+  return event?.evaluationCriteria ?? null;
 }
 
 /**

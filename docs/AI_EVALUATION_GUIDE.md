@@ -79,7 +79,7 @@ Each custom criterion has:
 - `description`: optional guidance for the criterion (defaults to `""`);
 - `weight`: finite number from `0` to `100`, where all criteria weights in a non-empty rubric must sum to `100` (within `±1` tolerance, matching `PUT /api/events/:id/evaluation-criteria`).
 
-If a custom rubric is missing, empty, or fails validation (for example, blank names, negative weights, or weights not summing to `100`), it is ignored and resolution falls through to the next tier.
+If a custom rubric is missing, empty, or fails validation (for example, blank names, negative weights, or weights not summing to `100`), it is ignored and resolution falls through to the next tier. Unexpected database lookup errors while loading the round or event are propagated rather than triggering a fallback, so the screening queue records the failure and retries rather than evaluating with different criteria.
 
 When the AI evaluation service receives non-empty resolved criteria, it injects their names, descriptions, and exact weights into the evaluation prompt. Note that the criteria remain prompt guidance: the current implementation does **not** calculate a deterministic weighted total from the configured weights or guarantee that the model follows the rubric exactly.
 
