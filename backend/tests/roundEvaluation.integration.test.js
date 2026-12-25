@@ -825,7 +825,7 @@ describe(
       assert.equal(afterFail.screeningAttempts, 1);
       assert.ok(afterFail.screeningRetryAt instanceof Date);
       assert.match(afterFail.screeningLastError, /Simulated MongoDB round lookup failure/);
-      assert.equal(afterFail.aiAnalysis?.rubricSnapshot, undefined);
+      assert.equal(afterFail.aiAnalysis?.rubricSnapshot ?? null, null);
 
       // Simulate retry backoff elapsing, then run Attempt 2 -> succeeds with round rubric
       await Submission.findByIdAndUpdate(subId, {
