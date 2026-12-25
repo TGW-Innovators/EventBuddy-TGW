@@ -1,6 +1,11 @@
+const crypto = require("crypto");
 const openRouterClient = require("./openRouterClient");
 const { AI_MAX_TOKENS } = require("./aiConfig");
 const { z } = require("zod");
+const {
+  resolveEvaluationRubric,
+  createRubricSnapshot,
+} = require("./rubricResolver");
 
 // Max characters of extracted text to send to AI (~12,500 tokens at 4 chars/token)
 const MAX_EXTRACT_CHARS = 50000;
@@ -45,9 +50,10 @@ class AIService {
    */
   async evaluateSubmissionText(text, projectTitle, projectDescription, trackName = "General", evaluationCriteria = []) {
     // Build custom rubric section if criteria are provided
-    const criteriaSection = evaluationCriteria.length > 0
-      ? `\n\nCustom Evaluation Rubric (use these weights and criteria in your scoring):\n${evaluationCriteria.map(c => `- ${c.name} (${c.weight}% weight): ${c.description || "Evaluate based on name"}`).join("\n")}\n`
-      : "";
+    const criteriaSection =
+      Array.isArray(evaluationCriteria) && evaluationCriteria.length > 0
+        ? `\n\nCustom Evaluation Rubric (use these weights and criteria in your scoring):\n${evaluationCriteria.map(c => `- ${c.name} (${c.weight}% weight): ${c.description || "Evaluate based on name"}`).join("\n")}\n`
+        : "";
 
     // Build prompt with original text; safe version applied before API call
     const prompt = `
@@ -133,30 +139,23 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
 
   /**
    * Wrapper matching legacy evaluateSubmission calls, returning both the 100-point compatibility fields
-   * and the structured OpenRouter details. Fetches event's custom rubric if defined.
+   * and the structured OpenRouter details. Resolves rubric using round -> event -> default precedence.
    */
   async evaluateSubmission(submission, trackName = "General") {
     const text = submission.extractedText || "";
-
-    // Fetch custom evaluation criteria from the event (D2)
-    let evaluationCriteria = [];
-    if (submission.event) {
-      try {
-        const Event = require("../models/Event");
-        const ev = await Event.findById(submission.event).select("evaluationCriteria");
-        if (ev?.evaluationCriteria?.length > 0) {
-          evaluationCriteria = ev.evaluationCriteria;
-        }
-      } catch (_) { /* ignore — fallback to default */ }
-    }
+    const resolvedRubric = await resolveEvaluationRubric(submission);
+    const rubricSnapshot = createRubricSnapshot(resolvedRubric);
 
     const analysis = await this.evaluateSubmissionText(
       text,
       submission.projectTitle,
       submission.projectDescription,
       trackName,
-      evaluationCriteria
+      resolvedRubric.criteria
     );
+
+    const screenedAt = new Date();
+    const screeningRunId = crypto.randomUUID();
 
     return {
       success: true,
@@ -167,9 +166,12 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
         design: analysis.designScore * 10,
         viability: analysis.viabilityScore * 10
       },
+      rubricSnapshot,
       aiAnalysis: {
         ...analysis,
-        screenedAt: new Date()
+        screenedAt,
+        screeningRunId,
+        rubricSnapshot,
       }
     };
   }
