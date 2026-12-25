@@ -56,6 +56,15 @@ const roundSchema = new mongoose.Schema(
     maxParticipants: {
       type: Number,
       default: null,
+      // null / 0 mean unlimited; positive integer caps occupied participant seats.
+      min: [0, "Maximum participants cannot be negative"],
+    },
+    // Denormalized count of accepted participant seats (solo=1, team=teamMembers.length)
+    // for submissions targeting this round; lazily initialized when first bounded.
+    acceptedParticipantCount: {
+      type: Number,
+      default: null,
+      min: 0,
     },
     isPublic: {
       type: Boolean,

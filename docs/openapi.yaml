@@ -449,7 +449,14 @@
           },
           "maxParticipants": {
             "type": "number",
+            "minimum": 0,
             "nullable": true
+          },
+          "acceptedParticipantCount": {
+            "type": "number",
+            "minimum": 0,
+            "nullable": true,
+            "default": null
           },
           "isPublic": {
             "type": "boolean",
@@ -535,6 +542,7 @@
           },
           "maxParticipants": {
             "type": "number",
+            "minimum": 0,
             "nullable": true
           },
           "isPublic": {
@@ -604,6 +612,7 @@
           },
           "maxParticipants": {
             "type": "number",
+            "minimum": 0,
             "nullable": true
           },
           "isPublic": {
