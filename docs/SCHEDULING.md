@@ -1,12 +1,12 @@
 # Distributed scheduling API
 
-Verified organizers may manage reservations for their own events; admins may manage any event.
+All three endpoints require a bearer token for a verified account. Organizers may manage reservations only for events they own; admins may manage any event. See the [OpenAPI specification](./openapi.yaml) for the request and response schemas.
 
 POST /api/scheduling/event/:eventId accepts start and end ISO timestamps with explicit timezone, venue, optional speakers, resources and alternativeVenues arrays. Resource identifiers are globally shared canonical strings; use consistent identifiers for the same physical room, person or equipment. Bookings must fit the event window and last at most 24 hours.
 
-GET /api/scheduling/event/:eventId lists up to 500 reservations. DELETE /api/scheduling/event/:eventId/:id releases a reservation.
+GET /api/scheduling/event/:eventId lists up to 500 reservations in ascending order of start time, then reservation ID. DELETE /api/scheduling/event/:eventId/:id releases a reservation.
 
-A conflict returns HTTP 409 and up to five advisory alternatives in the next 24 hours, preserving duration and speaker/equipment constraints. Suggestions are not holds; every booking is revalidated atomically. No other event's booking details are returned.
+A conflict returns HTTP 409 and up to five advisory alternatives in the next 24 hours, preserving duration and speaker/equipment constraints. Suggestions are not holds; every booking is revalidated atomically. Suggestions may be empty. Each suggestion contains only `venue`, `start`, and `end`; no other event's booking details are returned.
 
 MongoDB replica set or Atlas is required. Persistent resource revision documents are updated in sorted order inside a transaction before checking overlapping reservations. Concurrent transactions sharing a resource contend on the same document and retry through the MongoDB driver. No process-local lock or unsafe standalone fallback is used.
 

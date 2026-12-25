@@ -29,6 +29,10 @@
     },
     {
       "name": "System"
+    },
+    {
+      "name": "scheduling",
+      "description": "Event-scoped venue, speaker, and equipment reservations."
     }
   ],
   "components": {
@@ -345,6 +349,201 @@
           "eventEnd"
         ],
         "description": "Event start precedes end; registration start precedes registration end, which cannot follow event start; submission deadline cannot follow event end. At least one participation format must be enabled."
+      },
+      "SchedulingIdentifier": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S",
+        "description": "Use a consistent identifier across events. The server trims it (1–120 characters), normalizes Unicode, lowercases it, and collapses whitespace."
+      },
+      "ScheduleBooking": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "start",
+          "end",
+          "venue"
+        ],
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO timestamp with Z or an explicit UTC offset."
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO timestamp with Z or an explicit UTC offset. Must be after start and no more than 24 hours later."
+          },
+          "venue": {
+            "$ref": "#/components/schemas/SchedulingIdentifier"
+          },
+          "speakers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchedulingIdentifier"
+            },
+            "maxItems": 30,
+            "default": []
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchedulingIdentifier"
+            },
+            "maxItems": 30,
+            "default": []
+          },
+          "alternativeVenues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchedulingIdentifier"
+            },
+            "maxItems": 10,
+            "default": [],
+            "description": "Additional venues to consider for suggestions; these are not booked by this request."
+          }
+        },
+        "example": {
+          "start": "2027-01-15T10:00:00+05:30",
+          "end": "2027-01-15T11:00:00+05:30",
+          "venue": "Hall A",
+          "speakers": [
+            "Speaker 1"
+          ],
+          "resources": [
+            "Projector 1"
+          ],
+          "alternativeVenues": [
+            "Hall B"
+          ]
+        }
+      },
+      "ScheduleReservation": {
+        "type": "object",
+        "required": [
+          "_id",
+          "event",
+          "start",
+          "end",
+          "venue",
+          "speakers",
+          "resources",
+          "keys",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "_id": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          },
+          "event": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "venue": {
+            "type": "string"
+          },
+          "speakers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Canonical, prefixed resource keys for this reservation."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SchedulingAlternative": {
+        "type": "object",
+        "required": [
+          "venue",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "venue": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    },
+    "responses": {
+      "SchedulingUnauthorized": {
+        "description": "The bearer token is missing, invalid, expired, or no longer identifies a user.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "SchedulingForbidden": {
+        "description": "The account is unverified, has the wrong role, or the organizer does not own the event.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "SchedulingRateLimited": {
+        "description": "Production API rate limit exceeded.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "SchedulingServerError": {
+        "description": "Unexpected server error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     }
   },
@@ -6722,6 +6921,316 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/scheduling/event/{eventId}": {
+      "parameters": [
+        {
+          "name": "eventId",
+          "in": "path",
+          "required": true,
+          "description": "Event ID (24 hexadecimal characters).",
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "createScheduleReservation",
+        "summary": "Reserve resources for an event",
+        "description": "Reserves the venue, speakers, and equipment together. The interval must fit within the event window; cancelled and completed events cannot accept bookings. Adjacent reservations are allowed. Requires a verified organizer who owns the event, or a verified admin for any event.",
+        "tags": [
+          "scheduling"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleBooking"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Reservation created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "reservation"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "reservation": {
+                      "$ref": "#/components/schemas/ScheduleReservation"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event ID or request body, or booking outside the active event window.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/SchedulingUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/SchedulingForbidden"
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An overlapping reservation uses a requested resource. Up to five advisory alternatives preserve duration, speakers, and equipment within the event window. They are not holds; submit the chosen slot as a new booking for an atomic availability check.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "alternatives"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Resource unavailable"
+                    },
+                    "alternatives": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SchedulingAlternative"
+                      },
+                      "maxItems": 5,
+                      "description": "May be empty. Suggestions consider alternate venues at the requested start and 15-minute increments up to 24 hours later."
+                    }
+                  }
+                },
+                "example": {
+                  "success": false,
+                  "message": "Resource unavailable",
+                  "alternatives": [
+                    {
+                      "venue": "hall b",
+                      "start": "2027-01-15T04:30:00.000Z",
+                      "end": "2027-01-15T05:30:00.000Z"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/SchedulingRateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/SchedulingServerError"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listScheduleReservations",
+        "summary": "List an event’s reservations",
+        "description": "Returns up to 500 reservations sorted by start and then by reservation ID, both ascending. Requires a verified organizer who owns the event, or a verified admin for any event.",
+        "tags": [
+          "scheduling"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reservations for this event; the array may be empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "reservations"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "reservations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ScheduleReservation"
+                      },
+                      "maxItems": 500
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/SchedulingUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/SchedulingForbidden"
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/SchedulingRateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/SchedulingServerError"
+          }
+        }
+      }
+    },
+    "/scheduling/event/{eventId}/{id}": {
+      "parameters": [
+        {
+          "name": "eventId",
+          "in": "path",
+          "required": true,
+          "description": "Event ID (24 hexadecimal characters).",
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Reservation ID (24 hexadecimal characters).",
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          }
+        }
+      ],
+      "delete": {
+        "operationId": "releaseScheduleReservation",
+        "summary": "Release a reservation",
+        "description": "Releases only a reservation belonging to the specified event. Requires a verified organizer who owns the event, or a verified admin for any event.",
+        "tags": [
+          "scheduling"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reservation released.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event or reservation ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/SchedulingUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/SchedulingForbidden"
+          },
+          "404": {
+            "description": "Event not found, or no matching reservation in this event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/SchedulingRateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/SchedulingServerError"
           }
         }
       }
