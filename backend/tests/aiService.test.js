@@ -182,3 +182,53 @@ describe("AI evaluation workflow", () => {
     );
   });
 });
+
+describe("AI shortlist batch size handling (#314)", () => {
+  test("fails fast before calling OpenRouter when AI_SHORTLIST_BATCH_SIZE is negative", async () => {
+    const previous = process.env.AI_SHORTLIST_BATCH_SIZE;
+    process.env.AI_SHORTLIST_BATCH_SIZE = "-1";
+    let calls = 0;
+    openRouterClient.chat.completions.create = async () => {
+      calls += 1;
+      return { choices: [{ message: { content: JSON.stringify({ shortlistedIds: [], rationale: "ok" }) } }] };
+    };
+
+    try {
+      await assert.rejects(
+        () => aiService.generateShortlistFromPrompt([{ _id: "s1", projectTitle: "A" }], "pick best"),
+        /Invalid AI_SHORTLIST_BATCH_SIZE value/
+      );
+      assert.equal(calls, 0);
+    } finally {
+      if (previous === undefined) delete process.env.AI_SHORTLIST_BATCH_SIZE;
+      else process.env.AI_SHORTLIST_BATCH_SIZE = previous;
+    }
+  });
+
+  test("advances and terminates across all batches for a valid batch size", async () => {
+    const previous = process.env.AI_SHORTLIST_BATCH_SIZE;
+    process.env.AI_SHORTLIST_BATCH_SIZE = "2";
+    let calls = 0;
+    openRouterClient.chat.completions.create = async () => {
+      calls += 1;
+      return {
+        choices: [{
+          message: {
+            content: JSON.stringify({ shortlistedIds: [`id-${calls}`], rationale: `batch ${calls}` }),
+          },
+        }],
+      };
+    };
+
+    try {
+      const subs = [1, 2, 3, 4, 5].map((n) => ({ _id: `sub-${n}`, projectTitle: `Project ${n}` }));
+      const result = await aiService.generateShortlistFromPrompt(subs, "pick best");
+      assert.equal(calls, 3);
+      assert.deepEqual(result.shortlistedIds, ["id-1", "id-2", "id-3"]);
+      assert.equal(result.totalCount, 3);
+    } finally {
+      if (previous === undefined) delete process.env.AI_SHORTLIST_BATCH_SIZE;
+      else process.env.AI_SHORTLIST_BATCH_SIZE = previous;
+    }
+  });
+});

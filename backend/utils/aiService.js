@@ -1,5 +1,5 @@
 const openRouterClient = require("./openRouterClient");
-const { AI_MAX_TOKENS } = require("./aiConfig");
+const { AI_MAX_TOKENS, validateShortlistBatchSize } = require("./aiConfig");
 const { z } = require("zod");
 
 // Max characters of extracted text to send to AI (~12,500 tokens at 4 chars/token)
@@ -187,8 +187,8 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
     const MAX_TITLE_CHARS = 80;
     const MAX_DESC_CHARS = 200;
     const MAX_SUMMARY_CHARS = 250;
-    // Batch size — max 5 submissions per LLM call to prevent token exhaustion and rate limits
-    const BATCH_SIZE = parseInt(process.env.AI_SHORTLIST_BATCH_SIZE, 10) || 5;
+    // Validated positive bounded batch size (default: 5, range: 1-20) to prevent infinite loops or token exhaustion
+    const BATCH_SIZE = validateShortlistBatchSize(process.env.AI_SHORTLIST_BATCH_SIZE);
 
     const formatSub = (sub) => ({
       id: sub._id.toString(),
