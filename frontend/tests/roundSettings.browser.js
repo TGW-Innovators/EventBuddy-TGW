@@ -206,7 +206,7 @@ async function runAll() {
   });
 
   await scenario("legacy rounds without settings are edited as public and automatic", async ({ host, root }) => {
-    const server = serveRounds([makeRound({ isPublic: null, schedulePaused: undefined })]);
+    serveRounds([makeRound({ isPublic: null, schedulePaused: undefined })]);
     await mountManager({ host, root });
     await edit(host, "Qualifier");
     equal(settingsIn(host), { isPublic: true, schedulePaused: false }, "legacy settings");
