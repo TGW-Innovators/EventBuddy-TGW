@@ -4,6 +4,11 @@ import { toast } from "react-hot-toast";
 import { Plus, Trash2, Edit3, CheckCircle, Clock, AlertTriangle, Save, X } from "lucide-react";
 import StatusBadge from "../ui/StatusBadge";
 import { formatRoundDateInputs, resolveRoundDateInputs } from "../../utils/roundDateInputs";
+import {
+  DEFAULT_ROUND_SUBMISSION_REQUIREMENTS,
+  SUBMISSION_REQUIREMENT_OPTIONS,
+  normalizeRoundSubmissionRequirements,
+} from "../../utils/roundRequirements.js";
 
 const ROUND_TYPES = ["online", "offline", "hybrid", "shortlist", "finals", "other"];
 const ROUND_STATUSES = ["upcoming", "active", "completed", "cancelled"];
@@ -40,6 +45,26 @@ const RoundCard = ({ round, onEdit, onDelete, isOrganizer }) => {
         <p className="text-xs text-slate-400 leading-relaxed mb-3">{round.description}</p>
       )}
 
+      {round.submissionRequirements && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-3">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+            Required:
+          </span>
+          {SUBMISSION_REQUIREMENT_OPTIONS.some((opt) => round.submissionRequirements[opt.key]) ? (
+            SUBMISSION_REQUIREMENT_OPTIONS.filter((opt) => round.submissionRequirements[opt.key]).map((opt) => (
+              <span
+                key={opt.key}
+                className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20"
+              >
+                {opt.label}
+              </span>
+            ))
+          ) : (
+            <span className="text-[10px] text-slate-500">None</span>
+          )}
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-4 text-[10px] text-slate-500 font-mono mb-4 border-t border-white/5 pt-3">
         <span className="flex items-center gap-1"><Clock className="h-3 w-3" /> Start: {formatDate(round.startDate)}</span>
         <span className="flex items-center gap-1"><CheckCircle className="h-3 w-3" /> End: {formatDate(round.endDate)}</span>
@@ -73,7 +98,13 @@ const RoundCard = ({ round, onEdit, onDelete, isOrganizer }) => {
 const RoundForm = ({ initial, onSave, onCancel, saving }) => {
   const [form, setForm] = useState(() =>
     initial
-      ? { ...initial, ...formatRoundDateInputs(initial) }
+      ? {
+          ...initial,
+          ...formatRoundDateInputs(initial),
+          submissionRequirements: normalizeRoundSubmissionRequirements(
+            initial.submissionRequirements
+          ),
+        }
       : {
           name: "",
           description: "",
@@ -85,12 +116,23 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
           maxParticipants: "",
           status: "upcoming",
           isPublic: true,
+          submissionRequirements: { ...DEFAULT_ROUND_SUBMISSION_REQUIREMENTS },
         }
   );
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
     setForm((prev) => ({ ...prev, [name]: type === "checkbox" ? checked : value }));
+  };
+
+  const handleRequirementToggle = (key) => {
+    setForm((prev) => ({
+      ...prev,
+      submissionRequirements: {
+        ...normalizeRoundSubmissionRequirements(prev.submissionRequirements),
+        [key]: !prev.submissionRequirements?.[key],
+      },
+    }));
   };
 
   return (
@@ -151,6 +193,29 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
         <textarea name="description" value={form.description} onChange={handleChange} rows={2}
           placeholder="Brief description of this round's requirements..."
           className="w-full rounded-xl bg-slate-900 border border-white/10 px-4 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/50 resize-none" />
+      </div>
+
+      <div className="space-y-2 border-t border-white/5 pt-3">
+        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+          Submission Deliverables Required
+        </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {SUBMISSION_REQUIREMENT_OPTIONS.map(({ key, label }) => (
+            <label
+              key={key}
+              className="flex items-center gap-2 rounded-xl bg-slate-900/70 border border-white/10 px-3 py-2 text-xs text-slate-200 cursor-pointer hover:border-white/20"
+            >
+              <input
+                type="checkbox"
+                name={`submissionRequirements.${key}`}
+                checked={Boolean(form.submissionRequirements?.[key])}
+                onChange={() => handleRequirementToggle(key)}
+                className="rounded border-white/20 bg-slate-950 text-primary focus:ring-primary/50"
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
       </div>
 
       <div className="flex gap-3 pt-2">
@@ -220,6 +285,9 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
     }
     const payload = {
       ...formData,
+      submissionRequirements: normalizeRoundSubmissionRequirements(
+        formData.submissionRequirements
+      ),
       startDate: startDate ? startDate.toISOString() : null,
       endDate: endDate ? endDate.toISOString() : null,
       submissionDeadline: submissionDeadline ? submissionDeadline.toISOString() : null,

@@ -9,11 +9,12 @@ const Track = require("../models/Track");
 const Round = require("../models/Round");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
-const { upload, validateFileContent } = require("../middlewares/fileUpload");
+const { upload, optionalValidateFileContent } = require("../middlewares/fileUpload");
 const storageService = require("../utils/storageService");
 const screeningQueue = require("../utils/screeningQueue");
 const aiService = require("../utils/aiService");
 const { isEligibleForAiShortlist } = require("../utils/shortlistEligibility");
+const { validateSubmissionAgainstRound } = require("../utils/roundRequirements");
 const { sendMailHelper } = require("../utils/emailService");
 const {
   getRegistrationSeatCount,
@@ -100,7 +101,7 @@ router.post(
   protect,
   authorize("participant"),
   upload.single("file"),
-  validateFileContent,
+  optionalValidateFileContent,
   async (req, res, next) => {
     let roundKey = null;
     try {
@@ -157,7 +158,7 @@ router.post(
         }
         const round = await Round.findOne(
           { _id: { $eq: roundId }, event: event._id },
-          "status submissionDeadline maxParticipants acceptedParticipantCount"
+          "status submissionDeadline maxParticipants acceptedParticipantCount submissionRequirements"
         ).lean();
         if (!round) {
           return next(new AppError("Invalid round for this event.", 400));
@@ -170,6 +171,16 @@ router.post(
         }
         selectedRound = round;
         roundKey = roundId;
+      }
+
+      const deliverableCheck = validateSubmissionAgainstRound(selectedRound, {
+        repoUrl,
+        demoUrl,
+        videoUrl,
+        hasFile: Boolean(req.file),
+      });
+      if (deliverableCheck.error) {
+        return next(new AppError(deliverableCheck.error, 400));
       }
 
       // Submission cardinality: one submission per participant/team per round of an event.
@@ -212,17 +223,22 @@ router.post(
       }
 
       // Upload file via storage service only after request validation & capacity reservation succeed
-      let fileUrl;
-      try {
-        fileUrl = await storageService.upload(req.file, "submissions");
-      } catch (uploadErr) {
-        if (reservedRoundSeats > 0) {
-          await releaseRoundSeats(roundKey, reservedRoundSeats).catch((relErr) => {
-            console.error("Failed to release round seats after upload failure:", relErr?.message || relErr);
-          });
+      let fileUrl = "";
+      if (req.file) {
+        try {
+          fileUrl = await storageService.upload(req.file, "submissions");
+        } catch (uploadErr) {
+          if (reservedRoundSeats > 0) {
+            await releaseRoundSeats(roundKey, reservedRoundSeats).catch((relErr) => {
+              console.error("Failed to release round seats after upload failure:", relErr?.message || relErr);
+            });
+          }
+          throw uploadErr;
         }
-        throw uploadErr;
       }
+      const fileName = req.file ? req.file.originalname : "";
+      const fileSize = req.file ? req.file.size : 0;
+      const fileType = req.file ? req.file.originalname.split(".").pop().toLowerCase() : "";
 
       // Pull team details directly from registration record
       const submissionTeamName = registration.registrationType === "team" ? registration.teamName : "";
@@ -246,9 +262,9 @@ router.post(
           demoUrl: demoUrl || "",
           videoUrl: videoUrl || "",
           fileUrl,
-          fileName: req.file.originalname,
-          fileSize: req.file.size,
-          fileType: req.file.originalname.split(".").pop().toLowerCase(),
+          fileName,
+          fileSize,
+          fileType,
           status: "screening_pending"
         });
       } catch (createErr) {
@@ -257,9 +273,11 @@ router.post(
             console.error("Failed to release round seats after submission failure:", relErr?.message || relErr);
           });
         }
-        await storageService.delete(fileUrl).catch((delErr) => {
-          console.error("Failed to clean up orphaned submission upload:", delErr?.message || delErr);
-        });
+        if (fileUrl) {
+          await storageService.delete(fileUrl).catch((delErr) => {
+            console.error("Failed to clean up orphaned submission upload:", delErr?.message || delErr);
+          });
+        }
         if (createErr?.code === 11000) {
           // Lost a uniqueness race for the same round (participant or registration index).
           return next(new AppError(duplicateSubmissionMessage, 400));

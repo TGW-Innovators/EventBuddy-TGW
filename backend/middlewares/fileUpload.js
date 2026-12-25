@@ -261,6 +261,13 @@ const validateFileContent = (req, res, next) => {
   return next();
 };
 
+const optionalValidateFileContent = (req, res, next) => {
+  if (!req.file) {
+    return next();
+  }
+  return validateFileContent(req, res, next);
+};
+
 /**
  * Image content validation middleware.
  * Verifies magic bytes for JPEG, PNG, GIF, and WebP files.
@@ -336,6 +343,7 @@ module.exports = {
   upload,
   bannerUpload,
   validateFileContent,
+  optionalValidateFileContent,
   validateImageContent,
   validatePptxZipStructure,
   MAX_SUBMISSION_FILE_SIZE,

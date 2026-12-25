@@ -26,6 +26,7 @@ async function submit(eventId, user, roundId) {
     body: {
       projectTitle: "Round Project",
       projectDescription: "Submitted per round",
+      repoUrl: "https://github.com/example/round-project",
       ...(roundId ? { roundId: String(roundId) } : {}),
     },
     file: { originalname: "submission.pdf", size: 10 },
