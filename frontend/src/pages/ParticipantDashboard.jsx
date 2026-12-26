@@ -28,6 +28,10 @@ const ParticipantDashboard = () => {
 
   // States
   const [registrations, setRegistrations] = useState([]);
+  const [regPage, setRegPage] = useState(1);
+  const [regTotalCount, setRegTotalCount] = useState(0);
+  const [regHasMore, setRegHasMore] = useState(false);
+  const [isLoadingMoreRegs, setIsLoadingMoreRegs] = useState(false);
   const [submissions, setSubmissions] = useState([]);
   const [publicEvents, setPublicEvents] = useState([]);
   const [announcements, setAnnouncements] = useState([]);
@@ -43,13 +47,18 @@ const ParticipantDashboard = () => {
     setIsLoading(true);
     try {
       const [regRes, subRes, evtRes] = await Promise.allSettled([
-        api.get("/registrations/my-registrations"),
+        api.get("/registrations/my-registrations", { params: { page: 1, limit: 10 } }),
         api.get("/submissions/my-submissions"),
         api.get("/events"),
       ]);
 
       if (regRes.status === "fulfilled" && regRes.value.data.success) {
-        setRegistrations(regRes.value.data.registrations || []);
+        const regData = regRes.value.data;
+        const items = regData.registrations || [];
+        setRegistrations(items);
+        setRegPage(regData.currentPage || 1);
+        setRegTotalCount(regData.totalCount ?? items.length);
+        setRegHasMore(Boolean(regData.hasMore));
       }
       if (subRes.status === "fulfilled" && subRes.value.data.success) {
         setSubmissions(subRes.value.data.submissions || []);
@@ -77,9 +86,35 @@ const ParticipantDashboard = () => {
       if (res.data?.success) {
         toast.success(res.data.message);
         setRegistrations((prev) => prev.filter((r) => r.event?._id !== eventId));
+        setRegTotalCount((prev) => Math.max(0, prev - 1));
       }
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to cancel registration.");
+    }
+  };
+
+  const handleLoadMoreRegistrations = async () => {
+    if (isLoadingMoreRegs || !regHasMore) return;
+    setIsLoadingMoreRegs(true);
+    try {
+      const nextPage = regPage + 1;
+      const res = await api.get("/registrations/my-registrations", {
+        params: { page: nextPage, limit: 10 },
+      });
+      if (res.data?.success) {
+        const incoming = res.data.registrations || [];
+        setRegistrations((prev) => {
+          const seen = new Set(prev.map((r) => r._id));
+          return [...prev, ...incoming.filter((r) => !seen.has(r._id))];
+        });
+        setRegPage(res.data.currentPage || nextPage);
+        setRegTotalCount(res.data.totalCount ?? registrations.length + incoming.length);
+        setRegHasMore(Boolean(res.data.hasMore));
+      }
+    } catch (err) {
+      toast.error("Failed to load more registrations.");
+    } finally {
+      setIsLoadingMoreRegs(false);
     }
   };
 
@@ -423,6 +458,24 @@ const ParticipantDashboard = () => {
                         </div>
                       );
                     })}
+
+                    {(regHasMore || regTotalCount > registrations.length) && (
+                      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+                        <span className="text-xs text-slate-400">
+                          Showing {registrations.length} of {regTotalCount} registrations
+                        </span>
+                        {regHasMore && (
+                          <button
+                            type="button"
+                            onClick={handleLoadMoreRegistrations}
+                            disabled={isLoadingMoreRegs}
+                            className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white transition-all disabled:opacity-50"
+                          >
+                            {isLoadingMoreRegs ? "Loading..." : "Load More Registrations"}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 

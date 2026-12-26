@@ -41,15 +41,46 @@ This document provides a comprehensive reference for all environment variables u
 | `SITE_URL` | Site URL for OpenRouter ranking headers | Optional | `http://localhost:5173` | `utils/openRouterClient.js` | Passed as `HTTP-Referer` to OpenRouter API. |
 | `AI_MAX_TOKENS` | Global token generation cap | Optional | `2048` | `utils/aiConfig.js` | Limits maximum tokens consumed per AI completion request. |
 | `AI_SHORTLIST_BATCH_SIZE`| Batch size for automated submission evaluation | Optional | `5` | `utils/aiService.js` | Controls how many submissions are evaluated in parallel batches. |
-| `CLOUDINARY_CLOUD_NAME`| Cloudinary Cloud Name | Optional in dev (Required for uploads) | *None* | `utils/storageService.js` | Target cloud account for event banner and document uploads. |
-| `CLOUDINARY_API_KEY` | Cloudinary API Key | Optional in dev (Required for uploads) | *None* | `utils/storageService.js` | Public API credential. |
-| `CLOUDINARY_API_SECRET`| Cloudinary API Secret | Optional in dev (Required for uploads) | *None* | `utils/storageService.js` | Private API credential. Server-side only. |
+| `AI_SCREENING_LEASE_MS` | Duration of an AI screening worker lease, in milliseconds | Optional | `600000` (10 minutes) | `utils/screeningQueue.js` | Must be a positive integer (milliseconds). A claimed job stays owned while its worker refreshes the lease; the worker refreshes it every one third of the lease (at least every `1000` ms). If the lease is not refreshed before it expires, another scan may reclaim the job. See [AI Screening Worker Controls](#ai-screening-worker-controls). |
+| `AI_SCREENING_SCAN_INTERVAL_MS` | Interval between periodic screening queue scans, in milliseconds | Optional | `30000` (30 seconds) | `utils/screeningQueue.js` | Must be a positive integer (milliseconds). Each backend instance runs a one-time startup scan 5 seconds after the queue loads, then scans at this interval for due queued jobs and expired leases. The worker does not start automatically when `NODE_ENV=test`. |
+| `AI_SCREENING_MAX_ATTEMPTS` | Maximum number of worker claims for one screening job | Optional | `3` | `utils/screeningQueue.js` | Must be a positive integer (count of claims, not milliseconds). Each claim, including a reclaim after an expired lease, increments the attempt counter. Once this limit is reached, a failed or expired job is marked `failed` for organizer review instead of being retried. |
+| `AI_SCREENING_RETRY_BASE_DELAY_MS` | Base delay before a failed screening job is retried, in milliseconds | Optional | `30000` (30 seconds) | `utils/screeningQueue.js` | Must be a positive integer (milliseconds). The delay grows exponentially with the attempt number: `base × 2^(attempt − 1)`. With the default, a failure on attempt 1 is retried after 30 seconds and a failure on attempt 2 after 60 seconds. |
+| `STORAGE_PROVIDER` | Selects the file storage backend for banner and submission uploads | Optional | `cloudinary` | `utils/storageService.js` | Allowed values: `cloudinary` or `local` (trimmed and case-insensitive). `local` is permitted only when `NODE_ENV` is explicitly `development` or `test`; any other `NODE_ENV`, including `production` or an unset value, makes startup fail. Any other value is rejected as unsupported. See [File Storage Provider Selection](#file-storage-provider-selection). |
+| `CLOUDINARY_CLOUD_NAME`| Cloudinary Cloud Name | Optional in dev/test (Required in production) | *None* | `utils/storageService.js` | Target cloud account for event banner and document uploads. |
+| `CLOUDINARY_API_KEY` | Cloudinary API Key | Optional in dev/test (Required in production) | *None* | `utils/storageService.js` | Public API credential. |
+| `CLOUDINARY_API_SECRET`| Cloudinary API Secret | Optional in dev/test (Required in production) | *None* | `utils/storageService.js` | Private API credential. Server-side only. |
 | `OAUTH_CALLBACK_BASE_URL`| Base URL for OAuth redirect callbacks | Optional | `http://localhost:5000` | `utils/passport.js` | Used to build `/api/auth/{provider}/callback`. |
 | `GOOGLE_CLIENT_ID` | Google OAuth 2.0 Client ID | Optional | *None* | `utils/passport.js` | Obtained from Google Cloud Console. |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth 2.0 Client Secret | Optional | *None* | `utils/passport.js` | Obtained from Google Cloud Console. |
 | `FACEBOOK_APP_ID` | Facebook OAuth App ID | Optional | *None* | `utils/passport.js` | Obtained from Meta Developers Console. |
 | `FACEBOOK_APP_SECRET` | Facebook OAuth App Secret | Optional | *None* | `utils/passport.js` | Obtained from Meta Developers Console. |
 | `SMS_ENABLED` | Toggle mobile OTP requirement | Optional | `false` | `routes/auth.js` | When `false`, mobile OTP is bypassed or logged to server console for local testing. |
+
+### File Storage Provider Selection
+
+`STORAGE_PROVIDER` is read by `backend/utils/storageService.js` when the storage module is first loaded (through the event, submission, and event-deletion routes). The value is trimmed and compared case-insensitively.
+
+| `STORAGE_PROVIDER` | `NODE_ENV` | Result |
+|---|---|---|
+| Omitted or empty | Any | Cloudinary is used (the default). |
+| `cloudinary` | `development`, `test`, or unset | Cloudinary is used. Missing Cloudinary credentials do not stop startup, but uploads fail until they are configured. |
+| `cloudinary` (or omitted) | `production` | Cloudinary is used. If any of `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, or `CLOUDINARY_API_SECRET` is missing, startup fails with `Cloudinary is required in production; missing: ...`. |
+| `local` | `development` or `test` | Local storage is used. Files are written under `backend/uploads/`, returned as `/uploads/...` paths, and served by the Express static route. No Cloudinary credentials are needed. |
+| `local` | `production`, unset, or any other value | Startup fails with `Local file storage is only permitted when NODE_ENV is explicitly set to 'development' or 'test'.` Local storage is never a fallback for missing Cloudinary credentials. |
+| Any other value | Any | Startup fails with `Unsupported STORAGE_PROVIDER "...". Use "cloudinary" or "local".` |
+
+**Production requirement:** production deployments must use Cloudinary. Leave `STORAGE_PROVIDER` unset or set it to `cloudinary`, and configure all three Cloudinary credentials. Do not copy `STORAGE_PROVIDER=local` from `backend/.env.example` into a production environment; that template value is intended for local development. Local files live on the backend instance's filesystem, which is not durable across redeploys and is not shared between replicas (see [DEPLOYMENT.md](./DEPLOYMENT.md)).
+
+### AI Screening Worker Controls
+
+The AI screening queue (`backend/utils/screeningQueue.js`) stores job state in MongoDB submission fields, so queued work survives restarts. The four `AI_SCREENING_*` variables tune how workers claim, recover, and retry those jobs. Each is parsed with `Number.parseInt`; if the value is missing, not numeric, zero, or negative, the default is used. No upper bound is enforced, so choose sensible values.
+
+- **Lease (`AI_SCREENING_LEASE_MS`)**: when a worker claims a job, it records a claim timestamp and a unique lease token. While it works, a heartbeat refreshes the claim timestamp every `max(1000, floor(lease / 3))` milliseconds, so a healthy worker keeps its lease alive. A job in `screening` whose claim timestamp is older than the lease (or missing) is treated as abandoned, for example after a crash.
+- **Scan interval (`AI_SCREENING_SCAN_INTERVAL_MS`)**: every backend instance scans once 5 seconds after the queue loads and then every scan interval. Each scan first marks abandoned jobs that have already used all `AI_SCREENING_MAX_ATTEMPTS` claims as `failed`, then atomically claims one due job: a queued job whose retry time has arrived, or an abandoned `screening` job whose lease has expired. After finishing a job, the worker immediately looks for the next one. A shorter scan interval recovers abandoned jobs sooner but queries MongoDB more often. Because recovery waits for the lease to expire and then for the next scan, an abandoned job is picked up within roughly one lease plus one scan interval.
+- **Attempt limit (`AI_SCREENING_MAX_ATTEMPTS`)**: every claim increments the job's attempt counter, including reclaims after an expired lease. Jobs that have reached the limit are not claimed again.
+- **Retry delay (`AI_SCREENING_RETRY_BASE_DELAY_MS`)**: when screening throws an error and the attempt limit has not been reached, the job returns to the queue with a retry time of `now + base × 2^(attempt − 1)`. With the defaults, the retry after attempt 1 waits 30 seconds and the retry after attempt 2 waits 60 seconds. When the failing attempt reaches the limit, the job is marked `failed`, the submission returns to `submitted`, and the error is recorded so an organizer can retry screening from the event dashboard.
+
+Keep the lease long enough for normal text extraction and AI evaluation, so that slow but healthy jobs are not reclaimed. These settings apply in development and production alike; in `NODE_ENV=test` the queue does not start its timers automatically.
 
 ---
 

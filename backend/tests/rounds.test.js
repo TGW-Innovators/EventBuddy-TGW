@@ -824,6 +824,49 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     return { status: res.status, json: await res.json() };
   }
 
+  test("rejects round order that is not a positive safe integer", async () => {
+    const seed = await postRound("evt-order-1", { name: "Seed" });
+
+    for (const order of [0, -1, 1.5, "0", "-2", "2.5", 9007199254740992, "abc"]) {
+      const created = await postRound("evt-order-1", { name: "Bad", order });
+      assert.equal(created.status, 400, `create with ${JSON.stringify(order)}`);
+      assert.match(created.json.message, /positive integer/);
+
+      const updated = await putRound(seed.json.round._id, { order });
+      assert.equal(updated.status, 400, `update with ${JSON.stringify(order)}`);
+    }
+    assert.equal(roundsStore.length, 1);
+  });
+
+  test("accepts positive integer order and auto-assigns a blank one", async () => {
+    const explicit = await postRound("evt-order-1", { name: "Explicit", order: " 5 " });
+    assert.equal(explicit.json.round.order, 5);
+
+    const blank = await postRound("evt-order-1", { name: "Blank", order: "" });
+    assert.equal(blank.json.round.order, 6);
+  });
+
+  test("auto-assigns a valid order after older invalid values", async () => {
+    for (const [stored, expected] of [[1.5, 2], [-3, 1], [0, 1]]) {
+      roundsStore = [{ _id: "legacy", event: "evt-order-1", name: "Legacy", order: stored }];
+      const created = await postRound("evt-order-1", { name: "Next" });
+      assert.equal(created.json.round.order, expected, `after ${stored}`);
+    }
+  });
+
+  test("Round model validates a new or changed order only", async () => {
+    const base = { event: "507f1f77bcf86cd799439011", name: "Qualifier" };
+    for (const order of [0, -1, 1.5]) {
+      await assert.rejects(() => new Round({ ...base, order }).validate(), { name: "ValidationError" });
+    }
+
+    const legacy = Round.hydrate({ ...base, _id: "507f1f77bcf86cd799439012", order: 0 });
+    legacy.name = "Renamed";
+    await legacy.validate();
+    legacy.order = -1;
+    await assert.rejects(() => legacy.validate(), { name: "ValidationError" });
+  });
+
   test("Round schema preserves unique compound index on { event: 1, order: 1 }", () => {
     const indexes = Round.schema.indexes();
     const hasCompoundUnique = indexes.some(
@@ -883,15 +926,10 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     assert.equal(created.json.round.order, 4);
   });
 
-  test("preserves explicitly supplied order values including 0 and treats blank/null as omitted", async () => {
-    const zeroRound = await postRound("evt-order-1", { name: "Onboarding", order: 0 });
-    assert.equal(zeroRound.status, 201);
-    assert.equal(zeroRound.json.round.order, 0);
-
-    // With only order 0 present, auto-order assigns 1
-    const autoAfterZero = await postRound("evt-order-1", { name: "Round 1", order: "" });
-    assert.equal(autoAfterZero.status, 201);
-    assert.equal(autoAfterZero.json.round.order, 1);
+  test("preserves explicitly supplied order values and treats blank/null as omitted", async () => {
+    const firstAuto = await postRound("evt-order-1", { name: "Round 1", order: "" });
+    assert.equal(firstAuto.status, 201);
+    assert.equal(firstAuto.json.round.order, 1);
 
     const explicitString = await postRound("evt-order-1", { name: "Wildcard", order: "5" });
     assert.equal(explicitString.status, 201);
@@ -933,11 +971,6 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     assert.equal(dupPost.json.success, false);
     assert.match(dupPost.json.message, /order 2 already exists/i);
     assert.equal(createAttempts, 1);
-
-    // Duplicate order 0 also returns 409
-    await postRound("evt-order-1", { name: "Zero Round", order: 0 });
-    const dupZero = await postRound("evt-order-1", { name: "Dup Zero", order: 0 });
-    assert.equal(dupZero.status, 409);
 
     // Updating a round to a conflicting order returns 409
     const dupPut = await putRound(r2.json.round._id, { order: 1 });
@@ -1059,6 +1092,65 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     const metadataLessRes = await postRound("evt-order-1", { name: "Metadata-less 11000" });
     assert.equal(metadataLessRes.status, 500);
     assert.equal(metadataLessDupAttempts, 1);
+  });
+
+  async function deleteRound(roundId, userId = "u-org") {
+    const res = await fetch(`${baseUrl}/api/rounds/${roundId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${signToken(userId)}` },
+    });
+    return { status: res.status, json: await res.json() };
+  }
+
+  test("create, update and delete notify only the event room", async (t) => {
+    const socket = require("../socket");
+    const messages = [];
+    t.mock.method(socket, "getIO", () => ({
+      to: (room) => ({ emit: (name, data) => messages.push({ room, name, data }) }),
+    }));
+    const expected = {
+      room: "event_evt-order-1",
+      name: "rounds_updated",
+      data: { eventId: "evt-order-1" },
+    };
+
+    const created = await postRound("evt-order-1", { name: "Qualifier" });
+    assert.equal(created.status, 201);
+    assert.deepEqual(messages.splice(0), [expected]);
+
+    const updated = await putRound(created.json.round._id, { name: "Renamed" });
+    assert.equal(updated.status, 200);
+    assert.deepEqual(messages.splice(0), [expected]);
+
+    const deleted = await deleteRound(created.json.round._id);
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(messages.splice(0), [expected]);
+  });
+
+  test("failed round changes do not notify", async (t) => {
+    const socket = require("../socket");
+    const messages = [];
+    t.mock.method(socket, "getIO", () => ({
+      to: () => ({ emit: () => messages.push(true) }),
+    }));
+    roundsStore = [
+      { _id: "r1", event: "evt-order-1", name: "One", order: 1 },
+      { _id: "r2", event: "evt-order-1", name: "Two", order: 2 },
+    ];
+
+    assert.equal((await postRound("evt-order-1", { name: "Dup", order: 1 })).status, 409);
+    assert.equal((await putRound("r2", { order: 1 })).status, 409);
+    assert.equal((await putRound("missing", { name: "x" })).status, 404);
+    assert.equal((await deleteRound("missing")).status, 404);
+    assert.deepEqual(messages, []);
+  });
+
+  test("a socket failure does not fail the round change", async (t) => {
+    t.mock.method(require("../socket"), "getIO", () => {
+      throw new Error("socket down");
+    });
+    t.mock.method(console, "error", () => {});
+    assert.equal((await postRound("evt-order-1", { name: "Qualifier" })).status, 201);
   });
 });
 
@@ -1432,5 +1524,1273 @@ describe("Round Creation Status Tests", () => {
       assert.match(res.json.message, /Invalid round status/);
     }
     assert.equal(createCalls.length, 0);
+  });
+});
+
+describe("Round Scoring Configuration Tests", () => {
+  let server;
+  let baseUrl;
+  let createCalls;
+  let savedRounds;
+  let roundStore;
+  const orig = {
+    UserFindById: User.findById,
+    EventFindById: Event.findById,
+    RoundFindOne: Round.findOne,
+    RoundCreate: Round.create,
+    RoundFindById: Round.findById,
+  };
+  const eventId = "507f1f77bcf86cd799439011";
+  const roundId = "507f1f77bcf86cd799439022";
+
+  const orgToken = () =>
+    jwt.sign(
+      { id: "u-org" },
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars",
+      { expiresIn: "1h" }
+    );
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars";
+
+    User.findById = (id) =>
+      makeQuery(
+        id === "u-org"
+          ? { _id: "u-org", role: "organizer", email: "org@eb.test", isVerified: true }
+          : null
+      );
+    Event.findById = (id) =>
+      makeQuery(id === eventId ? { _id: eventId, organizer: "u-org" } : null);
+    Round.findOne = () => ({
+      sort() {
+        return this;
+      },
+      select() {
+        return this;
+      },
+      lean: async () => null,
+    });
+    Round.create = async (doc) => {
+      createCalls.push(doc);
+      const round = new Round(doc);
+      await round.validate();
+      return round;
+    };
+    Round.findById = (id) => {
+      const target = roundStore.get(id) || null;
+      return makeQuery(target);
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use("/api/rounds", require("../routes/rounds"));
+    app.use(errorHandler);
+
+    await new Promise((resolve) => {
+      server = app.listen(0, () => {
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  beforeEach(() => {
+    createCalls = [];
+    savedRounds = [];
+    const roundDoc = new Round({
+      _id: roundId,
+      event: eventId,
+      name: "Existing Round",
+      order: 1,
+    });
+    const existing = {
+      _id: roundId,
+      event: { _id: eventId, organizer: "u-org" },
+      name: roundDoc.name,
+      order: roundDoc.order,
+      status: roundDoc.status,
+      startDate: roundDoc.startDate,
+      endDate: roundDoc.endDate,
+      submissionDeadline: roundDoc.submissionDeadline,
+      scoringMode: roundDoc.scoringMode,
+      autoAdvanceThreshold: roundDoc.autoAdvanceThreshold,
+      async save() {
+        const candidate = new Round({
+          _id: this._id,
+          event: this.event._id,
+          name: this.name,
+          order: this.order,
+          status: this.status,
+          startDate: this.startDate,
+          endDate: this.endDate,
+          submissionDeadline: this.submissionDeadline,
+          scoringMode: this.scoringMode,
+          autoAdvanceThreshold: this.autoAdvanceThreshold,
+        });
+        await candidate.validate();
+        savedRounds.push({
+          scoringMode: this.scoringMode,
+          autoAdvanceThreshold: this.autoAdvanceThreshold,
+        });
+        return this;
+      },
+    };
+    roundStore = new Map([[roundId, existing]]);
+  });
+
+  after(async () => {
+    User.findById = orig.UserFindById;
+    Event.findById = orig.EventFindById;
+    Round.findOne = orig.RoundFindOne;
+    Round.create = orig.RoundCreate;
+    Round.findById = orig.RoundFindById;
+    if (server) await new Promise((resolve) => server.close(resolve));
+  });
+
+  async function requestRound(path, method, body) {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${orgToken()}`,
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() };
+  }
+
+  test("Round model enforces valid scoringMode and bounded finite autoAdvanceThreshold", async () => {
+    const defaults = new Round({ event: eventId, name: "Default Round" });
+    await defaults.validate();
+    assert.equal(defaults.scoringMode, "elimination");
+    assert.equal(defaults.autoAdvanceThreshold, 75);
+
+    const lower = new Round({
+      event: eventId,
+      name: "Zero Threshold",
+      scoringMode: "accumulative",
+      autoAdvanceThreshold: 0,
+    });
+    await lower.validate();
+
+    const upper = new Round({
+      event: eventId,
+      name: "Max Threshold",
+      autoAdvanceThreshold: 100,
+    });
+    await upper.validate();
+
+    for (const badThreshold of [-0.01, 100.01, Infinity, -Infinity, NaN, null]) {
+      const invalid = new Round({
+        event: eventId,
+        name: "Invalid Threshold",
+        autoAdvanceThreshold: badThreshold,
+      });
+      await assert.rejects(() => invalid.validate());
+    }
+
+    const invalidMode = new Round({
+      event: eventId,
+      name: "Invalid Mode",
+      scoringMode: "weighted",
+    });
+    await assert.rejects(() => invalidMode.validate());
+  });
+
+  test("POST /api/rounds/event/:eventId defaults scoringMode and autoAdvanceThreshold and accepts boundaries 0 and 100", async () => {
+    const defaultsRes = await requestRound(`/api/rounds/event/${eventId}`, "POST", {
+      name: "Default Config",
+    });
+    assert.equal(defaultsRes.status, 201);
+    assert.equal(defaultsRes.json.round.scoringMode, "elimination");
+    assert.equal(defaultsRes.json.round.autoAdvanceThreshold, 75);
+    assert.equal(Object.hasOwn(createCalls[0], "scoringMode"), false);
+    assert.equal(Object.hasOwn(createCalls[0], "autoAdvanceThreshold"), false);
+
+    const boundaryZeroRes = await requestRound(`/api/rounds/event/${eventId}`, "POST", {
+      name: "Zero Config",
+      scoringMode: "accumulative",
+      autoAdvanceThreshold: 0,
+    });
+    assert.equal(boundaryZeroRes.status, 201);
+    assert.equal(boundaryZeroRes.json.round.scoringMode, "accumulative");
+    assert.equal(boundaryZeroRes.json.round.autoAdvanceThreshold, 0);
+
+    const boundaryHundredRes = await requestRound(`/api/rounds/event/${eventId}`, "POST", {
+      name: "Hundred Config",
+      scoringMode: "elimination",
+      autoAdvanceThreshold: "100",
+    });
+    assert.equal(boundaryHundredRes.status, 201);
+    assert.equal(boundaryHundredRes.json.round.autoAdvanceThreshold, 100);
+  });
+
+  test("POST /api/rounds/event/:eventId rejects invalid scoringMode and autoAdvanceThreshold with 400", async () => {
+    for (const scoringMode of ["weighted", "ELIMINATION", "", null, 1, ["accumulative"], {}]) {
+      const res = await requestRound(`/api/rounds/event/${eventId}`, "POST", {
+        name: "Bad Mode",
+        scoringMode,
+      });
+      assert.equal(res.status, 400, `expected 400 for scoringMode ${JSON.stringify(scoringMode)}`);
+      assert.match(res.json.message, /Invalid scoringMode/);
+    }
+
+    for (const autoAdvanceThreshold of [-1, 100.5, "", "   ", null, true, false, "abc", "Infinity", [], {}]) {
+      const res = await requestRound(`/api/rounds/event/${eventId}`, "POST", {
+        name: "Bad Threshold",
+        autoAdvanceThreshold,
+      });
+      assert.equal(
+        res.status,
+        400,
+        `expected 400 for autoAdvanceThreshold ${JSON.stringify(autoAdvanceThreshold)}`
+      );
+      assert.match(res.json.message, /autoAdvanceThreshold/);
+    }
+
+    assert.equal(createCalls.length, 0);
+  });
+
+  test("PUT /api/rounds/:roundId updates valid scoring configuration and rejects invalid values with 400", async () => {
+    const validPut = await requestRound(`/api/rounds/${roundId}`, "PUT", {
+      scoringMode: "accumulative",
+      autoAdvanceThreshold: 82.5,
+    });
+    assert.equal(validPut.status, 200);
+    assert.equal(validPut.json.round.scoringMode, "accumulative");
+    assert.equal(validPut.json.round.autoAdvanceThreshold, 82.5);
+    assert.equal(savedRounds.length, 1);
+
+    const zeroPut = await requestRound(`/api/rounds/${roundId}`, "PUT", {
+      autoAdvanceThreshold: 0,
+    });
+    assert.equal(zeroPut.status, 200);
+    assert.equal(zeroPut.json.round.autoAdvanceThreshold, 0);
+
+    const badModePut = await requestRound(`/api/rounds/${roundId}`, "PUT", {
+      scoringMode: "points",
+    });
+    assert.equal(badModePut.status, 400);
+    assert.match(badModePut.json.message, /Invalid scoringMode/);
+
+    const badThresholdPut = await requestRound(`/api/rounds/${roundId}`, "PUT", {
+      autoAdvanceThreshold: 101,
+    });
+    assert.equal(badThresholdPut.status, 400);
+    assert.match(badThresholdPut.json.message, /autoAdvanceThreshold/);
+    assert.equal(savedRounds.length, 2);
+  });
+});
+
+describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#282)", () => {
+  const RoundAdvancement = require("../models/RoundAdvancement");
+  const socketMod = require("../socket");
+
+  let server;
+  let baseUrl;
+  let roundsStore;
+  let submissionsStore;
+  let advancementStore;
+  let updateManyCalls;
+  let revokedIds;
+  let onSubmissionFind;
+  let onRoundVerify;
+
+  const eventId = "507f1f77bcf86cd799439100";
+  const round1Id = "507f1f77bcf86cd799439201";
+  const round2Id = "507f1f77bcf86cd799439202";
+  const orgId = "507f1f77bcf86cd799439001";
+  const otherOrgId = "507f1f77bcf86cd799439002";
+  const adminId = "507f1f77bcf86cd799439003";
+  const part1Id = "507f1f77bcf86cd799439301";
+  const part2Id = "507f1f77bcf86cd799439302";
+  const part3Id = "507f1f77bcf86cd799439303";
+  const part4Id = "507f1f77bcf86cd799439304";
+  const auditIdCounterBase = "507f1f77bcf86cd7994399";
+
+  const orig = {
+    UserFindById: User.findById,
+    EventFindById: Event.findById,
+    RoundFindById: Round.findById,
+    RoundFind: Round.find,
+    SubmissionFind: Submission.find,
+    SubmissionFindById: Submission.findById,
+    SubmissionFindOneAndUpdate: Submission.findOneAndUpdate,
+    SubmissionUpdateMany: Submission.updateMany,
+    SubmissionCreate: Submission.create,
+    AdvFindOne: RoundAdvancement.findOne,
+    AdvFindOneAndUpdate: RoundAdvancement.findOneAndUpdate,
+    AdvCreate: RoundAdvancement.create,
+    AdvFindByIdAndUpdate: RoundAdvancement.findByIdAndUpdate,
+    AdvDeleteOne: RoundAdvancement.deleteOne,
+    RevokeShortlist: socketMod.revokeShortlistAccessForRecord,
+  };
+
+  function signToken(id) {
+    return jwt.sign(
+      { id },
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars",
+      { expiresIn: "1h" }
+    );
+  }
+
+  function nextAuditId() {
+    return `${auditIdCounterBase}${String(advancementStore.length + 1).padStart(2, "0")}`;
+  }
+
+  function getNestedValue(obj, path) {
+    return path.split(".").reduce((acc, part) => (acc == null ? undefined : acc[part]), obj);
+  }
+
+  function matchesFilter(doc, filter = {}) {
+    if (!filter || typeof filter !== "object") return true;
+    for (const [k, cond] of Object.entries(filter)) {
+      if (k === "$or" && Array.isArray(cond)) {
+        if (!cond.some((subFilter) => matchesFilter(doc, subFilter))) {
+          return false;
+        }
+        continue;
+      }
+      const val = getNestedValue(doc, k);
+      if (cond && typeof cond === "object" && !Array.isArray(cond) && !(cond instanceof Date)) {
+        if (Array.isArray(cond.$in)) {
+          const set = new Set(cond.$in.map(String));
+          if (!set.has(String(val))) return false;
+        }
+        if (Array.isArray(cond.$nin)) {
+          const set = new Set(cond.$nin.map(String));
+          if (val !== undefined && val !== null && set.has(String(val))) {
+            return false;
+          }
+        }
+        if (Object.prototype.hasOwnProperty.call(cond, "$ne") && String(val) === String(cond.$ne)) {
+          return false;
+        }
+        if (cond.$lt !== undefined) {
+          const valTime = val instanceof Date ? val.getTime() : Number(val);
+          const targetTime =
+            cond.$lt instanceof Date ? cond.$lt.getTime() : Number(cond.$lt);
+          if (!(valTime < targetTime)) return false;
+        }
+        if (cond.$gte !== undefined) {
+          const valTime = val instanceof Date ? val.getTime() : Number(val);
+          const targetTime =
+            cond.$gte instanceof Date ? cond.$gte.getTime() : Number(cond.$gte);
+          if (!(valTime >= targetTime)) return false;
+        }
+      } else if (String(val) !== String(cond)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  before(async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars";
+
+    User.findById = (id) => {
+      const map = {
+        [orgId]: { _id: orgId, role: "organizer", email: "org@eb.test", isVerified: true },
+        [otherOrgId]: { _id: otherOrgId, role: "organizer", email: "other@eb.test", isVerified: true },
+        [adminId]: { _id: adminId, role: "admin", email: "admin@eb.test", isVerified: true },
+        [part1Id]: { _id: part1Id, role: "participant", email: "p1@eb.test", isVerified: true },
+      };
+      return makeQuery(map[String(id)] || null);
+    };
+
+    Event.findById = (id) =>
+      makeQuery(
+        String(id) === eventId
+          ? { _id: eventId, title: "Test Event", organizer: orgId }
+          : null
+      );
+
+    Round.findById = (id) => {
+      const round = roundsStore.find((r) => String(r._id) === String(id)) || null;
+      if (!round) return makeQuery(null);
+      const doc = {
+        ...round,
+        event: { _id: eventId, organizer: orgId },
+        async save() {
+          const idx = roundsStore.findIndex((r) => String(r._id) === String(this._id));
+          if (idx >= 0) {
+            roundsStore[idx] = { ...roundsStore[idx], ...this, event: eventId };
+          }
+          return this;
+        },
+      };
+      return {
+        ...makeQuery(doc),
+        select: (...args) => {
+          if (typeof onRoundVerify === "function") {
+            return Promise.resolve(onRoundVerify()).then(() => doc);
+          }
+          return makeQuery(doc);
+        },
+      };
+    };
+
+    Round.find = (query = {}) => {
+      const list = roundsStore
+        .filter((r) => !query.event || String(r.event) === String(query.event))
+        .sort((a, b) => a.order - b.order);
+      return makeQuery(list);
+    };
+
+    Submission.find = async (query = {}) => {
+      if (typeof onSubmissionFind === "function") {
+        await onSubmissionFind();
+      }
+      return submissionsStore
+        .filter((s) => matchesFilter(s, query))
+        .map((s) => ({ ...s }));
+    };
+
+    Submission.findById = (id) => {
+      const found = submissionsStore.find((s) => String(s._id) === String(id));
+      if (!found) return makeQuery(null);
+      const doc = {
+        ...found,
+        event: { _id: eventId, organizer: orgId },
+        participant: { _id: found.participant, name: "Competitor" },
+        async save() {
+          const idx = submissionsStore.findIndex(
+            (s) => String(s._id) === String(this._id)
+          );
+          if (idx >= 0) {
+            submissionsStore[idx] = {
+              ...submissionsStore[idx],
+              status: this.status,
+              shortlistStatus: this.shortlistStatus,
+              manualDecision: this.manualDecision,
+            };
+          }
+          return this;
+        },
+      };
+      return makeQuery(doc);
+    };
+
+    Submission.findOneAndUpdate = (filter, update) => {
+      const idx = submissionsStore.findIndex((s) => matchesFilter(s, filter));
+      if (idx < 0) return makeQuery(null);
+      submissionsStore[idx] = {
+        ...submissionsStore[idx],
+        ...(update?.$set || {}),
+      };
+      return makeQuery({
+        ...submissionsStore[idx],
+        event: { _id: eventId, organizer: orgId },
+        participant: { _id: submissionsStore[idx].participant, name: "Competitor" },
+      });
+    };
+
+    Submission.updateMany = async (filter, update) => {
+      updateManyCalls.push({ filter, update });
+      let modified = 0;
+      for (let i = 0; i < submissionsStore.length; i += 1) {
+        if (matchesFilter(submissionsStore[i], filter)) {
+          submissionsStore[i] = {
+            ...submissionsStore[i],
+            ...(update?.$set || {}),
+          };
+          modified += 1;
+        }
+      }
+      return { matchedCount: modified, modifiedCount: modified };
+    };
+
+    Submission.create = async () => {
+      throw new Error("Progression must never create next-round submissions automatically");
+    };
+
+    RoundAdvancement.findOne = async (filter = {}) => {
+      const matches = advancementStore.filter((a) => matchesFilter(a, filter));
+      if (matches.length === 0) return null;
+      return { ...matches[matches.length - 1] };
+    };
+
+    RoundAdvancement.create = async (doc) => {
+      if (doc.status === "in_progress") {
+        const hasConflict = advancementStore.some(
+          (a) =>
+            String(a.round) === String(doc.round) && a.status === "in_progress"
+        );
+        if (hasConflict) {
+          const err = new Error("E11000 duplicate key error collection: roundadvancements index: round_1");
+          err.code = 11000;
+          err.keyPattern = { round: 1 };
+          throw err;
+        }
+      }
+      const created = {
+        _id: nextAuditId(),
+        createdAt: new Date(),
+        ...doc,
+      };
+      advancementStore.push(created);
+      return { ...created };
+    };
+
+    RoundAdvancement.findOneAndUpdate = async (filter, update) => {
+      const idx = advancementStore.findIndex((a) => matchesFilter(a, filter));
+      if (idx < 0) return null;
+      advancementStore[idx] = {
+        ...advancementStore[idx],
+        ...(update?.$set || {}),
+      };
+      return { ...advancementStore[idx] };
+    };
+
+    RoundAdvancement.findByIdAndUpdate = async (id, update) => {
+      const idx = advancementStore.findIndex((a) => String(a._id) === String(id));
+      if (idx < 0) return null;
+      const merged = {
+        ...advancementStore[idx],
+        ...(update?.$set || {}),
+      };
+      const schemaDoc = new RoundAdvancement(merged);
+      await schemaDoc.validate();
+      advancementStore[idx] = merged;
+      return { ...merged };
+    };
+
+    RoundAdvancement.deleteOne = async (filter) => {
+      const beforeLen = advancementStore.length;
+      advancementStore = advancementStore.filter((a) => !matchesFilter(a, filter));
+      return { deletedCount: beforeLen - advancementStore.length };
+    };
+
+    socketMod.revokeShortlistAccessForRecord = async (sub) => {
+      revokedIds.push(String(sub._id));
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use("/api/rounds", require("../routes/rounds"));
+    app.use("/api/submissions", require("../routes/submissions"));
+    app.use(errorHandler);
+
+    await new Promise((resolve) => {
+      server = app.listen(0, () => {
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+        resolve();
+      });
+    });
+  });
+
+  beforeEach(() => {
+    const tBase = new Date("2026-06-05T10:00:00.000Z");
+    roundsStore = [
+      {
+        _id: round1Id,
+        event: eventId,
+        name: "Round 1",
+        order: 1,
+        status: "completed",
+        scoringMode: "elimination",
+        autoAdvanceThreshold: 70,
+      },
+      {
+        _id: round2Id,
+        event: eventId,
+        name: "Round 2",
+        order: 2,
+        status: "completed",
+        scoringMode: "accumulative",
+        autoAdvanceThreshold: 75,
+      },
+    ];
+    submissionsStore = [
+      {
+        _id: "507f1f77bcf86cd799439401",
+        event: eventId,
+        round: round1Id,
+        participant: part1Id,
+        status: "shortlisted",
+        shortlistStatus: "shortlisted",
+        screeningStatus: "completed",
+        aiScore: 70,
+        aiProcessedAt: tBase,
+        judgeOverrides: [],
+      },
+      {
+        _id: "507f1f77bcf86cd799439402",
+        event: eventId,
+        round: round1Id,
+        participant: part2Id,
+        status: "shortlisted",
+        shortlistStatus: "shortlisted",
+        screeningStatus: "completed",
+        aiScore: 75,
+        aiProcessedAt: tBase,
+        judgeOverrides: [],
+      },
+      {
+        _id: "507f1f77bcf86cd799439403",
+        event: eventId,
+        round: round1Id,
+        participant: part3Id,
+        status: "rejected",
+        shortlistStatus: "rejected",
+        screeningStatus: "completed",
+        aiScore: 50,
+        aiProcessedAt: tBase,
+        judgeOverrides: [],
+      },
+    ];
+    advancementStore = [];
+    updateManyCalls = [];
+    revokedIds = [];
+    onSubmissionFind = null;
+    onRoundVerify = null;
+  });
+
+  after(async () => {
+    User.findById = orig.UserFindById;
+    Event.findById = orig.EventFindById;
+    Round.findById = orig.RoundFindById;
+    Round.find = orig.RoundFind;
+    Submission.find = orig.SubmissionFind;
+    Submission.findById = orig.SubmissionFindById;
+    Submission.findOneAndUpdate = orig.SubmissionFindOneAndUpdate;
+    Submission.updateMany = orig.SubmissionUpdateMany;
+    Submission.create = orig.SubmissionCreate;
+    RoundAdvancement.findOne = orig.AdvFindOne;
+    RoundAdvancement.findOneAndUpdate = orig.AdvFindOneAndUpdate;
+    RoundAdvancement.create = orig.AdvCreate;
+    RoundAdvancement.findByIdAndUpdate = orig.AdvFindByIdAndUpdate;
+    RoundAdvancement.deleteOne = orig.AdvDeleteOne;
+    socketMod.revokeShortlistAccessForRecord = orig.RevokeShortlist;
+    if (server) await new Promise((resolve) => server.close(resolve));
+  });
+
+  async function advanceRound(rid, token = signToken(orgId)) {
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`${baseUrl}/api/rounds/${rid}/advance`, {
+      method: "POST",
+      headers,
+    });
+    return { status: res.status, json: await res.json() };
+  }
+
+  test("enforces auth, event ownership, admin access, 404, and round lifecycle 409 gating", async () => {
+    assert.equal((await advanceRound(round1Id, null)).status, 401);
+    assert.equal((await advanceRound(round1Id, signToken(part1Id))).status, 403);
+    assert.equal((await advanceRound(round1Id, signToken(otherOrgId))).status, 403);
+    assert.equal((await advanceRound("507f1f77bcf86cd799439999")).status, 404);
+
+    roundsStore[0].status = "upcoming";
+    const upcomingRes = await advanceRound(round1Id);
+    assert.equal(upcomingRes.status, 409);
+    assert.equal(advancementStore.length, 0);
+
+    roundsStore[0].status = "cancelled";
+    const cancelledRes = await advanceRound(round1Id);
+    assert.equal(cancelledRes.status, 409);
+
+    roundsStore[0].status = "active";
+    const adminRes = await advanceRound(round1Id, signToken(adminId));
+    assert.equal(adminRes.status, 200);
+    assert.equal(adminRes.json.success, true);
+  });
+
+  test("blocks with 409 when relevant screenings are queued or processing without partial mutations", async () => {
+    const tBase = new Date("2026-06-05T10:00:00.000Z");
+    submissionsStore = [
+      {
+        _id: "507f1f77bcf86cd799439411",
+        event: eventId,
+        round: round1Id,
+        participant: part1Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 95,
+        aiProcessedAt: tBase,
+      },
+      {
+        _id: "507f1f77bcf86cd799439412",
+        event: eventId,
+        round: round1Id,
+        participant: part2Id,
+        status: "screening",
+        shortlistStatus: "pending",
+        screeningStatus: "processing",
+      },
+    ];
+
+    const res = await advanceRound(round1Id);
+    assert.equal(res.status, 409);
+    assert.match(res.json.message, /queued or processing/i);
+    assert.equal(updateManyCalls.length, 0);
+    assert.equal(submissionsStore[0].status, "screened");
+    assert.equal(advancementStore.length, 0);
+  });
+
+  test("persists audit decisions, supports idempotent replays, and revokes socket access on threshold-change demotion", async () => {
+    const tBase = new Date("2026-06-05T10:00:00.000Z");
+    const tNewer = new Date("2026-06-05T12:00:00.000Z");
+    submissionsStore = [
+      // p1: R1=70, R2=80 -> accumulative mean 75 >= 75 -> shortlisted
+      ...submissionsStore,
+      {
+        _id: "507f1f77bcf86cd799439501",
+        event: eventId,
+        round: round2Id,
+        participant: part1Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 80,
+        aiProcessedAt: tBase,
+      },
+      // p2: R1=75, R2 re-screened newer AI score=75 supersedes older override 99 -> mean 75 -> shortlisted
+      {
+        _id: "507f1f77bcf86cd799439502",
+        event: eventId,
+        round: round2Id,
+        participant: part2Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 75,
+        aiProcessedAt: tNewer,
+        judgeOverrides: [{ finalScore: 99, overriddenAt: tBase }],
+      },
+      // p3: rejected in R1, submits in R2 without manual organizer override -> skipped
+      {
+        _id: "507f1f77bcf86cd799439503",
+        event: eventId,
+        round: round2Id,
+        participant: part3Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 95,
+        aiProcessedAt: tBase,
+      },
+      // p4: failed R2 screening with stale aiScore=99 and no override -> skipped
+      {
+        _id: "507f1f77bcf86cd799439504",
+        event: eventId,
+        round: round2Id,
+        participant: part4Id,
+        status: "submitted",
+        shortlistStatus: "pending",
+        screeningStatus: "failed",
+        aiScore: 99,
+        aiProcessedAt: tBase,
+      },
+    ];
+
+    const run1 = await advanceRound(round2Id);
+    assert.equal(run1.status, 200);
+    assert.equal(run1.json.idempotentReplay, false);
+    assert.equal(run1.json.scoringMode, "accumulative");
+    assert.equal(run1.json.threshold, 75);
+    assert.equal(run1.json.qualifiedCount, 2);
+    assert.equal(run1.json.eliminatedCount, 0);
+    assert.equal(run1.json.skippedCount, 2);
+    assert.equal(run1.json.preservedOverrideCount, 0);
+    assert.equal(advancementStore.length, 1);
+    assert.equal(advancementStore[0].status, "completed");
+    assert.equal(advancementStore[0].decisions.length, 4);
+
+    // Repeat identical call -> idempotent replay without DB writes or duplicate audit
+    const prevUpdateCalls = updateManyCalls.length;
+    const replay = await advanceRound(round2Id);
+    assert.equal(replay.status, 200);
+    assert.equal(replay.json.idempotentReplay, true);
+    assert.equal(replay.json.advancementId, run1.json.advancementId);
+    assert.equal(updateManyCalls.length, prevUpdateCalls);
+    assert.equal(advancementStore.length, 1);
+
+    // Increase Round 2 threshold to 80 -> both p1 and p2 (mean 75) get eliminated and socket access revoked
+    const putRes = await fetch(`${baseUrl}/api/rounds/${round2Id}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${signToken(orgId)}`,
+      },
+      body: JSON.stringify({ autoAdvanceThreshold: 80 }),
+    });
+    assert.equal(putRes.status, 200);
+
+    const run2 = await advanceRound(round2Id);
+    assert.equal(run2.status, 200);
+    assert.equal(run2.json.idempotentReplay, false);
+    assert.equal(run2.json.eliminatedCount, 2);
+    assert.deepEqual(
+      [...revokedIds].sort(),
+      ["507f1f77bcf86cd799439501", "507f1f77bcf86cd799439502"]
+    );
+    assert.equal(advancementStore.length, 2);
+  });
+
+  test("preserves manual status decisions made via PUT /api/submissions/:id/status", async () => {
+    const tBase = new Date("2026-06-05T10:00:00.000Z");
+    const subId = "507f1f77bcf86cd799439601";
+    submissionsStore = [
+      {
+        _id: subId,
+        event: eventId,
+        round: round1Id,
+        participant: part1Id,
+        projectTitle: "Manual Project",
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 30, // Far below threshold 70
+        aiProcessedAt: tBase,
+      },
+    ];
+
+    // Organizer manually shortlists via PUT /:id/status
+    const manualRes = await fetch(`${baseUrl}/api/submissions/${subId}/status`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${signToken(orgId)}`,
+      },
+      body: JSON.stringify({ status: "shortlisted" }),
+    });
+    assert.equal(manualRes.status, 200);
+    assert.equal(submissionsStore[0].manualDecision.status, "shortlisted");
+
+    // Advance Round 1 -> manual decision must remain shortlisted and preserved
+    const advRes = await advanceRound(round1Id);
+    assert.equal(advRes.status, 200);
+    assert.equal(advRes.json.preservedOverrideCount, 1);
+    assert.equal(advRes.json.eliminatedCount, 0);
+    assert.equal(advRes.json.decisions[0].outcome, "preserved_override");
+    assert.equal(advRes.json.decisions[0].manualOverridePreserved, true);
+    assert.equal(submissionsStore[0].status, "shortlisted");
+    assert.equal(submissionsStore[0].shortlistStatus, "shortlisted");
+    assert.equal(revokedIds.length, 0);
+
+    // Explicitly move status back to under_review -> clears manualDecision, so advance eliminates it and revokes socket access if needed
+    const clearRes = await fetch(`${baseUrl}/api/submissions/${subId}/status`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${signToken(orgId)}`,
+      },
+      body: JSON.stringify({ status: "under_review" }),
+    });
+    assert.equal(clearRes.status, 200);
+    assert.equal(submissionsStore[0].manualDecision.status, null);
+
+    const advAfterClear = await advanceRound(round1Id);
+    assert.equal(advAfterClear.status, 200);
+    assert.equal(advAfterClear.json.eliminatedCount, 1);
+    assert.equal(submissionsStore[0].status, "rejected");
+  });
+
+  test("handles concurrent advancement executions safely with 409 conflict and single completed audit", async () => {
+    const tBase = new Date("2026-06-05T10:00:00.000Z");
+    submissionsStore = [
+      {
+        _id: "507f1f77bcf86cd799439701",
+        event: eventId,
+        round: round1Id,
+        participant: part1Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 88,
+        aiProcessedAt: tBase,
+      },
+    ];
+
+    let releaseFirst;
+    const firstEntered = new Promise((resolve) => {
+      let called = false;
+      onSubmissionFind = async () => {
+        if (!called) {
+          called = true;
+          resolve();
+          await new Promise((r) => {
+            releaseFirst = r;
+          });
+        }
+      };
+    });
+
+    const firstPromise = advanceRound(round1Id);
+    await firstEntered;
+
+    const secondPromise = advanceRound(round1Id);
+    const secondRes = await secondPromise;
+    assert.equal(secondRes.status, 409);
+    assert.match(secondRes.json.message, /already in progress/i);
+
+    releaseFirst();
+    const firstRes = await firstPromise;
+    assert.equal(firstRes.status, 200);
+    assert.equal(advancementStore.length, 1);
+    assert.equal(advancementStore[0].status, "completed");
+
+    // Also simulate multi-process DB unique-index conflict while fresh in_progress claim exists
+    onSubmissionFind = null;
+    advancementStore.push({
+      _id: nextAuditId(),
+      round: round1Id,
+      status: "in_progress",
+      createdAt: new Date(),
+    });
+    const dbLockConflict = await advanceRound(round1Id);
+    assert.equal(dbLockConflict.status, 409);
+    assert.match(dbLockConflict.json.message, /already in progress/i);
+  });
+
+  test("recovers stale in_progress claim, blocks mid-flight config or screening races, and allows safe retry after partial failure", async () => {
+    const tBase = new Date("2026-06-05T10:00:00.000Z");
+    submissionsStore = [
+      {
+        _id: "507f1f77bcf86cd799439801",
+        event: eventId,
+        round: round1Id,
+        participant: part1Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 85,
+        aiProcessedAt: tBase,
+      },
+      {
+        _id: "507f1f77bcf86cd799439802",
+        event: eventId,
+        round: round1Id,
+        participant: part2Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 40,
+        aiProcessedAt: tBase,
+      },
+    ];
+
+    // 1. Stale in_progress claim from crashed worker is recovered as failed and retry succeeds
+    advancementStore.push({
+      _id: nextAuditId(),
+      round: round1Id,
+      status: "in_progress",
+      createdAt: new Date(Date.now() - 120 * 1000),
+    });
+    const staleRecoveryRes = await advanceRound(round1Id);
+    assert.equal(staleRecoveryRes.status, 200);
+    assert.equal(advancementStore[0].status, "failed");
+    assert.equal(advancementStore[1].status, "completed");
+
+    // 2. Mid-flight round configuration change returns 409 without mutating submissions
+    advancementStore = [];
+    updateManyCalls = [];
+    submissionsStore[0].status = "screened";
+    submissionsStore[0].shortlistStatus = "pending";
+    submissionsStore[1].status = "screened";
+    submissionsStore[1].shortlistStatus = "pending";
+    onSubmissionFind = async () => {
+      roundsStore[0].autoAdvanceThreshold = 90;
+    };
+    const configRaceRes = await advanceRound(round1Id);
+    onSubmissionFind = null;
+    assert.equal(configRaceRes.status, 409);
+    assert.match(configRaceRes.json.message, /configuration changed/i);
+    assert.equal(updateManyCalls.length, 0);
+
+    // 3. Mid-flight re-screening or manual override between read and write is protected by atomic writeGuard (409 + claim marked failed), then safe retry converges
+    roundsStore[0].autoAdvanceThreshold = 70;
+    onRoundVerify = async () => {
+      // Simulate another request queueing re-screen on submission[0] AFTER Submission.find read it
+      submissionsStore[0].status = "screening_pending";
+      submissionsStore[0].screeningStatus = "queued";
+    };
+    const guardConflictRes = await advanceRound(round1Id);
+    onRoundVerify = null;
+    assert.equal(guardConflictRes.status, 409);
+    assert.match(guardConflictRes.json.message, /Concurrent submission/i);
+    assert.equal(submissionsStore[0].status, "screening_pending"); // NOT overwritten to shortlisted!
+    assert.equal(advancementStore[0].status, "failed");
+
+    // Restore submission[0] to completed, test retry recovers from failed claim & converges cleanly
+    submissionsStore[0].status = "screened";
+    submissionsStore[0].screeningStatus = "completed";
+    const retryRes = await advanceRound(round1Id);
+    assert.equal(retryRes.status, 200);
+    assert.equal(submissionsStore[0].status, "shortlisted");
+    assert.equal(submissionsStore[1].status, "rejected");
+
+    // 4. Empty round returns 200 cleanly
+    submissionsStore = [];
+    const emptyRes = await advanceRound(round1Id);
+    assert.equal(emptyRes.status, 200);
+    assert.equal(emptyRes.json.totalSubmissions, 0);
+
+    // 5. If eliminateIds commits and demoteSkippedIds hits a guard conflict, socket access is still revoked for eliminated finalists
+    advancementStore = [];
+    revokedIds = [];
+    submissionsStore = [
+      {
+        _id: "507f1f77bcf86cd799439811",
+        event: eventId,
+        round: round1Id,
+        participant: part1Id,
+        status: "shortlisted",
+        shortlistStatus: "shortlisted",
+        screeningStatus: "completed",
+        aiScore: 40,
+        aiProcessedAt: tBase,
+      },
+      {
+        _id: "507f1f77bcf86cd799439812",
+        event: eventId,
+        round: round1Id,
+        participant: part2Id,
+        status: "shortlisted",
+        shortlistStatus: "shortlisted",
+        screeningStatus: null,
+        aiScore: null,
+        aiProcessedAt: null,
+      },
+    ];
+    const origUpdateMany = Submission.updateMany;
+    let updateBatch = 0;
+    Submission.updateMany = async (filter, update) => {
+      updateBatch += 1;
+      if (updateBatch === 2) {
+        // Simulate concurrent status mutation blocking demoteSkippedIds after eliminateIds committed
+        return { matchedCount: 0, modifiedCount: 0 };
+      }
+      return origUpdateMany(filter, update);
+    };
+    try {
+      const partialRes = await advanceRound(round1Id);
+      assert.equal(partialRes.status, 409);
+      assert.deepEqual(revokedIds, ["507f1f77bcf86cd799439811"]);
+    } finally {
+      Submission.updateMany = origUpdateMany;
+    }
+  });
+
+  test("fails closed on lease-renewal DB error: stops heartbeat, halts writes, blocks overlapping claims, and recovers expired claims", async () => {
+    const origLease = process.env.ROUND_ADVANCEMENT_LEASE_MS;
+    const origHeartbeat = process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS;
+    const origAdvFindOneAndUpdate = RoundAdvancement.findOneAndUpdate;
+    const origSubmissionUpdateMany = Submission.updateMany;
+
+    process.env.ROUND_ADVANCEMENT_LEASE_MS = "400";
+    process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS = "30";
+
+    // Spin up a second isolated router instance to simulate a competing worker process
+    const { once } = require("node:events");
+    const express = require("express");
+    const { errorHandler } = require("../utils/errorHandler");
+    const roundsPath = require.resolve("../routes/rounds");
+    const cachedRounds = require.cache[roundsPath];
+    delete require.cache[roundsPath];
+    let secondRoundsRouter;
+    try {
+      secondRoundsRouter = require("../routes/rounds");
+    } finally {
+      if (cachedRounds) require.cache[roundsPath] = cachedRounds;
+      else delete require.cache[roundsPath];
+    }
+    const secondApp = express();
+    secondApp.use(express.json());
+    secondApp.use("/api/rounds", secondRoundsRouter);
+    secondApp.use(errorHandler);
+    const secondServer = secondApp.listen(0, "127.0.0.1");
+    await once(secondServer, "listening");
+    const secondBaseUrl = `http://127.0.0.1:${secondServer.address().port}`;
+
+    const tBase = new Date("2026-06-05T10:00:00.000Z");
+    advancementStore = [];
+    updateManyCalls = [];
+    submissionsStore = [
+      {
+        _id: "507f1f77bcf86cd799439901",
+        event: eventId,
+        round: round1Id,
+        participant: part1Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 90,
+        aiProcessedAt: tBase,
+      },
+      {
+        _id: "507f1f77bcf86cd799439902",
+        event: eventId,
+        round: round1Id,
+        participant: part2Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 40,
+        aiProcessedAt: tBase,
+      },
+    ];
+
+    let releaseWorker1;
+    let renewalErrorCalls = 0;
+    const worker1Paused = new Promise((resolve) => {
+      let pausedOnce = false;
+      onSubmissionFind = async () => {
+        if (!pausedOnce) {
+          pausedOnce = true;
+          resolve();
+          await new Promise((r) => {
+            releaseWorker1 = r;
+          });
+        }
+      };
+    });
+
+    const firstRenewalFailed = new Promise((resolve) => {
+      RoundAdvancement.findOneAndUpdate = async (filter, update, options) => {
+        if (update?.$set?.leaseExpiresAt) {
+          renewalErrorCalls += 1;
+          resolve();
+          throw new Error("Simulated MongoDB error during lease renewal");
+        }
+        return origAdvFindOneAndUpdate(filter, update, options);
+      };
+    });
+
+    try {
+      const worker1Promise = advanceRound(round1Id);
+      await worker1Paused;
+      await firstRenewalFailed;
+
+      // Wait across multiple heartbeat intervals to verify heartbeat stopped after the renewal failure
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        renewalErrorCalls,
+        1,
+        "Heartbeat must stop immediately after a lease-renewal DB error"
+      );
+
+      // While the claim is still active/unexpired, a competing worker must be rejected with 409
+      const competingRes = await fetch(
+        `${secondBaseUrl}/api/rounds/${round1Id}/advance`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${signToken(adminId)}` },
+        }
+      );
+      assert.equal(competingRes.status, 409);
+      assert.equal(advancementStore.length, 1);
+      assert.equal(advancementStore[0].status, "in_progress");
+
+      // Resume Worker 1 -> fails closed (409) without making progression writes or completing audit
+      releaseWorker1();
+      const worker1Res = await worker1Promise;
+      assert.equal(worker1Res.status, 409);
+      assert.match(worker1Res.json.message, /lease was lost/i);
+      assert.equal(updateManyCalls.length, 0);
+      assert.equal(submissionsStore[0].status, "screened");
+      assert.equal(submissionsStore[1].status, "screened");
+      assert.equal(
+        advancementStore.filter((a) => a.status === "completed").length,
+        0
+      );
+
+      // Also verify mid-mutation renewal failure halts subsequent progression writes
+      RoundAdvancement.findOneAndUpdate = origAdvFindOneAndUpdate;
+      onSubmissionFind = null;
+      advancementStore = [];
+      updateManyCalls = [];
+      let updateBatchCount = 0;
+      let failNextRenewal = false;
+      RoundAdvancement.findOneAndUpdate = async (filter, update, options) => {
+        if (update?.$set?.leaseExpiresAt && failNextRenewal) {
+          renewalErrorCalls += 1;
+          throw new Error("Mid-mutation renewal DB failure");
+        }
+        return origAdvFindOneAndUpdate(filter, update, options);
+      };
+      Submission.findOneAndUpdate = (filter, update) => {
+      const idx = submissionsStore.findIndex((s) => matchesFilter(s, filter));
+      if (idx < 0) return makeQuery(null);
+      submissionsStore[idx] = {
+        ...submissionsStore[idx],
+        ...(update?.$set || {}),
+      };
+      return makeQuery({
+        ...submissionsStore[idx],
+        event: { _id: eventId, organizer: orgId },
+        participant: { _id: submissionsStore[idx].participant, name: "Competitor" },
+      });
+    };
+
+    Submission.updateMany = async (filter, update) => {
+        updateBatchCount += 1;
+        const result = await origSubmissionUpdateMany(filter, update);
+        if (updateBatchCount === 1) {
+          // Cause next verifyOwnership() before eliminateIds to hit a DB error
+          failNextRenewal = true;
+        }
+        return result;
+      };
+
+      const midFailRes = await advanceRound(round1Id);
+      assert.equal(midFailRes.status, 409);
+      assert.equal(
+        updateBatchCount,
+        1,
+        "Original worker must stop before executing second progression write batch"
+      );
+      assert.equal(submissionsStore[0].status, "shortlisted");
+      assert.equal(
+        submissionsStore[1].status,
+        "screened",
+        "Elimination batch must not run after lease renewal fails"
+      );
+      assert.equal(advancementStore[0].status, "failed");
+
+      // Genuinely expired claim remains recoverable by a competing worker
+      RoundAdvancement.findOneAndUpdate = origAdvFindOneAndUpdate;
+      Submission.updateMany = origSubmissionUpdateMany;
+      submissionsStore[0].status = "screened";
+      submissionsStore[0].shortlistStatus = "pending";
+      submissionsStore[1].status = "screened";
+      submissionsStore[1].shortlistStatus = "pending";
+      advancementStore = [
+        {
+          _id: nextAuditId(),
+          round: round1Id,
+          status: "in_progress",
+          leaseOwnerToken: "expired-worker-token",
+          leaseExpiresAt: new Date(Date.now() - 5000),
+          createdAt: new Date(Date.now() - 10000),
+        },
+      ];
+
+      const recoveryRes = await fetch(
+        `${secondBaseUrl}/api/rounds/${round1Id}/advance`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${signToken(adminId)}` },
+        }
+      );
+      assert.equal(recoveryRes.status, 200);
+      assert.equal(advancementStore[0].status, "failed");
+      assert.equal(advancementStore[1].status, "completed");
+      assert.equal(submissionsStore[0].status, "shortlisted");
+      assert.equal(submissionsStore[1].status, "rejected");
+    } finally {
+      onSubmissionFind = null;
+      RoundAdvancement.findOneAndUpdate = origAdvFindOneAndUpdate;
+      Submission.updateMany = origSubmissionUpdateMany;
+      if (origLease === undefined) delete process.env.ROUND_ADVANCEMENT_LEASE_MS;
+      else process.env.ROUND_ADVANCEMENT_LEASE_MS = origLease;
+      if (origHeartbeat === undefined) delete process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS;
+      else process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS = origHeartbeat;
+      secondServer.closeAllConnections?.();
+      await new Promise((resolve) => secondServer.close(resolve));
+    }
   });
 });

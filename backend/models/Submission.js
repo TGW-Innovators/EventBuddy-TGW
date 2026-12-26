@@ -143,6 +143,22 @@ const submissionSchema = new mongoose.Schema(
       enum: ["pending", "shortlisted", "rejected"],
       default: "pending",
     },
+    manualDecision: {
+      status: {
+        type: String,
+        enum: ["shortlisted", "rejected", "winner", null],
+        default: null,
+      },
+      decidedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        default: null,
+      },
+      decidedAt: {
+        type: Date,
+        default: null,
+      },
+    },
     aiScore: {
       type: Number,
       min: 0,

@@ -181,14 +181,52 @@ The AI client explicitly handles common provider failures such as exhausted cred
 
 The guide does not promise automatic retry, a retry schedule, or guaranteed recovery. If the backend cannot save the failure state, inspect the server logs and database record with an administrator.
 
-## 9. Related implementation
+## 9. Round-based scoring and progression
+
+When submissions belong to rounds, organizers and admins can configure automatic threshold-based progression per round via `POST /api/rounds/event/:eventId` or `PUT /api/rounds/:roundId`:
+
+| Field | Allowed values | Default | Purpose |
+| --- | --- | --- | --- |
+| `scoringMode` | `"elimination"` \| `"accumulative"` | `"elimination"` | Selects whether `advance` evaluates only the current round or the mean across applicable rounds up to the current round. |
+| `autoAdvanceThreshold` | Finite number from `0` to `100` (inclusive) | `75` | Minimum effective score required to qualify (`effectiveScore >= autoAdvanceThreshold`). |
+
+### Executing round advancement (`POST /api/rounds/:roundId/advance`)
+
+An event's organizer or an admin can run threshold progression for a round via:
+
+```http
+POST /api/rounds/:roundId/advance
+Authorization: Bearer <organizer-or-admin-token>
+```
+
+The endpoint enforces the following rules and safeguards:
+
+1. **Round status prerequisite (`409` otherwise):** The target round's `status` must be `"active"` or `"completed"`.
+2. **Incomplete AI screening blocking (`409`):** Before evaluating or modifying any submission, the planner checks all submissions in the target round—and, in `"accumulative"` mode, matching participant/registration submissions in non-cancelled prior rounds (`order < round.order`). If any relevant submission has `screeningStatus` in `["queued", "processing"]` or `status` in `["screening_pending", "screening"]`, the request fails with `409` and lists the blocking `submissionId` values in `errors`.
+3. **Manual status override preservation (`manualDecision`):** Submissions with `manualDecision.status` in `["shortlisted", "winner", "rejected"]` (set via `PUT /api/submissions/:id/status`) or `status: "winner"` are never overwritten by automatic progression. They are recorded with `outcome: "preserved_override"` and `manualOverridePreserved: true`.
+4. **Effective score resolution & override timestamp precedence:** For each submission, stale AI scores from incomplete or failed screenings are ignored. A completed AI score is eligible only when `screeningStatus === "completed"`, `aiProcessedAt` is valid, `aiScore` is finite in `0..100`, and `status` is not `"screening_pending"` or `"screening"`. When a valid `judgeOverrides` entry (`overriddenAt` valid and `finalScore` finite in `0..100`, taking the latest entry if multiple exist) and a valid AI score both exist, the manual override wins when `overriddenAt >= aiProcessedAt` (`scoreSource: "manual_override"`); otherwise the newer AI score wins (`scoreSource: "ai"`). A valid manual override can still supply an effective score even if AI screening failed or was not completed.
+5. **Elimination vs. accumulative scoring rules:**
+   - **`"elimination"` (default):** Evaluates each submission independently using its current-round effective score. Submissions without a valid effective score are recorded as `"skipped"` (and any prior auto-shortlist is reset to `status: "screened"`, `shortlistStatus: "pending"`).
+   - **`"accumulative"`:** Validates that non-cancelled rounds with `order <= round.order` have finite, unique `order` values (`409` otherwise), then looks up each participant's prior-round submission (matching by `registration` first, then `participant`) across non-cancelled rounds with `order < round.order`:
+     - *Prior-round rejections respected:* If a participant was rejected (`status === "rejected"` or `shortlistStatus === "rejected"`) in any applicable prior round and has no manual organizer authorization on the current submission, the submission is `"skipped"` (any prior auto-shortlist is reset to `"screened"` / `"pending"`).
+     - *Missing or unscored prior rounds skipped (not treated as `0`):* If a participant is missing a submission or valid effective score in any applicable prior round (or lacks a valid current-round score), the submission is `"skipped"` with `effectiveScore: null` rather than substituting `0`.
+     - *Mean & inclusive threshold:* Otherwise `effectiveScore` is the arithmetic mean across all applicable rounds (`scoreSource: "accumulative_mean"`).
+   - **Threshold comparison & ties:** Qualification uses an inclusive comparison (`effectiveScore >= autoAdvanceThreshold`). Exact ties at the threshold qualify (`outcome: "qualified"`, `status: "shortlisted"`, `shortlistStatus: "shortlisted"`); scores below the threshold are eliminated (`outcome: "eliminated"`, `status: "rejected"`, `shortlistStatus: "rejected"`). Whenever a previously shortlisted submission loses shortlist status, shortlist socket access is revoked best-effort.
+6. **Concurrency locking, renewable leases & atomic write guards (`409`):** Concurrent runs on the same round are blocked by an in-process lock set and a MongoDB `RoundAdvancement` claim document enforced by a unique partial index (`{ round: 1 }` where `status: "in_progress"`). Each claim stores a unique `leaseOwnerToken`, `leaseExpiresAt`, and `lastHeartbeatAt`, and periodically renews `leaseExpiresAt` while actively executing (`ROUND_ADVANCEMENT_LEASE_MS`, default `60000` ms). Stale claims are only recovered (transitioned to `"failed"` via an atomic conditional update matching both `leaseOwnerToken` and expiration) after `leaseExpiresAt` expires. Before mutating submissions and upon finalization, the worker verifies it still owns the active lease (`409` on lease loss), re-verifies round status/config, and guards `Submission.updateMany` against mid-flight re-screening or manual status overrides (`409` on mismatch).
+7. **Idempotent replay & `RoundAdvancement` audit persistence:** Each evaluation computes a deterministic SHA-256 `fingerprint` over the round configuration, applicable round IDs, and sorted canonical decisions. If the latest `"completed"` `RoundAdvancement` audit for the round already has the same `fingerprint` and the current plan requires zero submission updates (`updatedCount === 0`), the endpoint returns `200` with `idempotentReplay: true` and the stored audit summary/decisions without rewriting submissions or appending a duplicate completed audit record. Otherwise, submission updates are applied and the `RoundAdvancement` document is persisted with `status: "completed"`, `summary`, per-submission `decisions` (including per-round `roundScores`), `actor`, and `executedAt`.
+
+## 10. Related implementation
 
 This guide is based on the current implementation in:
 
 - `backend/routes/submissions.js` — submission, screening, shortlist, status, and override endpoints;
+- `backend/routes/rounds.js` — round configuration and `POST /api/rounds/:roundId/advance` endpoint;
+- `backend/utils/roundProgression.js` — effective score resolution, elimination/accumulative evaluation, and decision fingerprinting;
 - `backend/utils/screeningQueue.js` — background queue, processing states, and failure handling;
 - `backend/utils/aiService.js` — AI prompt, criteria injection, score mapping, and prompt-based shortlist;
-- `backend/models/Submission.js` — persisted status and evaluation fields;
+- `backend/models/Submission.js` — persisted status, `manualDecision`, `judgeOverrides`, and evaluation fields;
+- `backend/models/Round.js` — round `scoringMode` and `autoAdvanceThreshold` configuration;
+- `backend/models/RoundAdvancement.js` — persisted advancement audit logs and in-progress concurrency lock;
 - `backend/models/Event.js` — event evaluation criteria and judge metadata.
 
 When these behaviors change, update this guide alongside the implementation.

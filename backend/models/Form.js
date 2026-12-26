@@ -1,5 +1,7 @@
 const mongoose = require("mongoose");
 
+const CHOICE_FIELD_TYPES = ["dropdown", "radio", "checkbox"];
+
 const formFieldSchema = new mongoose.Schema({
   label: {
     type: String,
@@ -14,6 +16,17 @@ const formFieldSchema = new mongoose.Schema({
   options: {
     type: [String],
     default: [],
+    validate: {
+      // Mirror backend/utils/formDefinition.js at the model boundary so required
+      // dropdown/radio fields can never be stored without a selectable option.
+      validator: function (options) {
+        if (!CHOICE_FIELD_TYPES.includes(this.type)) return true;
+        if (!Array.isArray(options) || options.length === 0) return false;
+        const trimmed = options.map((option) => (typeof option === "string" ? option.trim() : ""));
+        return trimmed.every(Boolean) && new Set(trimmed).size === trimmed.length;
+      },
+      message: 'Choice fields need at least one distinct, non-blank option.',
+    },
   },
   required: {
     type: Boolean,

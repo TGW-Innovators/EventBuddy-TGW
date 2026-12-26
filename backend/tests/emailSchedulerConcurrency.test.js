@@ -16,6 +16,10 @@ function createInMemoryModel(initialEmail) {
       return email.scheduledAt <= branch.scheduledAt.$lte;
     }
 
+    if (branch.status === "failed" && branch.nextAttemptAt) {
+      return email.nextAttemptAt != null && email.nextAttemptAt <= branch.nextAttemptAt.$lte;
+    }
+
     if (branch.status === "sending") {
       const lease = email.processingLeaseUntil;
       return !lease || lease <= now;
@@ -25,6 +29,9 @@ function createInMemoryModel(initialEmail) {
   }
 
   return {
+    find(filter) {
+      return { select: async () => filter.$or.some(branch => matchesEligibleState(branch, branch.$or?.[0]?.processingLeaseUntil?.$lte)) ? [{ _id: email._id }] : [] };
+    },
     async findOneAndUpdate(filter, update) {
       const now = (filter.$or || [])
         .flatMap((branch) => branch.$or || [])
@@ -277,7 +284,7 @@ test("failed recipient delivery is counted and error logs do not expose addresse
       { email: "private.person@example.com", name: "Private Person" },
     ],
     sendMail: async () => {
-      throw new Error("SMTP unavailable");
+      throw new Error("SMTP unavailable for private.person@example.com");
     },
     heartbeatIntervalMs: 60_000,
   });
@@ -289,7 +296,8 @@ test("failed recipient delivery is counted and error logs do not expose addresse
   assert.equal(result.scheduledEmail.status, "failed");
   assert.equal(result.scheduledEmail.sentCount, 0);
   assert.equal(result.scheduledEmail.failedCount, 1);
-  assert.match(result.scheduledEmail.errorLog, /Recipient #1: SMTP unavailable/);
+  assert.equal(result.scheduledEmail.errorLog, "Recipient #1: Delivery failed (provider error)");
+  assert.ok(!result.scheduledEmail.errorLog.includes("SMTP unavailable"));
   assert.ok(!result.scheduledEmail.errorLog.includes("private.person@example.com"));
 });
 
@@ -446,4 +454,53 @@ test("ScheduledEmail schema allows the no_recipients terminal status", () => {
   assert.ok(
     ScheduledEmail.schema.path("status").enumValues.includes("no_recipients")
   );
+});
+
+
+test("cron retries only due failed recipients and stops at five attempts or permanent failure", async (context) => {
+  const cron = require("node-cron");
+  context.mock.method(cron, "schedule", () => ({}));
+  const { runDueScheduledEmails } = require("../utils/emailCron");
+  for (const permanent of [false, true]) {
+    let now = new Date("2026-01-01T00:00:00Z");
+    const model = createInMemoryModel(scheduledEmail());
+    const delivered = [];
+    const dispatcher = createScheduledEmailDispatcher({
+      model, clock: () => now, resolveRecipients: async () => recipients,
+      sendMail: async ({ to }) => {
+        delivered.push(to);
+        if (to === recipients[1].email) throw Object.assign(new Error("SMTP failure"), { responseCode: permanent && delivered.length >= 3 ? 550 : 451 });
+      },
+    });
+    const tick = () => runDueScheduledEmails(now, { model, dispatch: dispatcher.dispatchScheduledEmail });
+    assert.equal((await tick()).length, 1);
+    assert.deepEqual(delivered, recipients.map(r => r.email));
+    for (let attempt = 1; attempt <= (permanent ? 2 : 5); attempt++) {
+      const state = model.snapshot();
+      const failed = state.deliveryRecipients[1];
+      assert.equal(failed.attempts, attempt);
+      assert.equal(state.sentCount, 1);
+      assert.equal(state.failedCount, 1);
+      assert.equal(state.deliveryRecipients[0].attempts, 1);
+      if (attempt === (permanent ? 2 : 5)) {
+        assert.equal(failed.terminal, true);
+        assert.equal(failed.nextAttemptAt, null);
+        assert.equal(state.nextAttemptAt, null);
+        now = new Date(now.getTime() + 3600000);
+        assert.deepEqual(await tick(), []);
+        break;
+      }
+      const due = now.getTime() + 60000 * 2 ** (attempt - 1);
+      assert.equal(failed.nextAttemptAt.getTime(), due);
+      assert.equal(state.nextAttemptAt.getTime(), due);
+      now = new Date(due - 1);
+      assert.deepEqual(await tick(), []);
+      assert.equal(delivered.length, attempt + 1);
+      now = new Date(due);
+      assert.equal((await tick()).length, 1);
+      assert.equal(delivered.length, attempt + 2);
+      assert.equal(delivered.at(-1), recipients[1].email);
+    }
+    assert.equal(delivered.filter(to => to === recipients[0].email).length, 1);
+  }
 });

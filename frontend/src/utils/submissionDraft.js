@@ -53,6 +53,14 @@ export function clearSubmissionDraft(storage, eventId) {
   storage.removeItem(getSubmissionDraftKey(eventId));
 }
 
+const CLOSED_ROUND_STATUSES = ["completed", "cancelled"];
+
+// Mirrors the submission API, which rejects closed statuses and passed deadlines.
+export function isRoundOpen(round, now = Date.now()) {
+  if (!round || CLOSED_ROUND_STATUSES.includes(round.status)) return false;
+  return !(round.submissionDeadline && new Date(round.submissionDeadline).getTime() < now);
+}
+
 export function resolveRoundIdForDraft(roundId, rounds = []) {
   if (typeof roundId !== "string" || !roundId || !Array.isArray(rounds)) return "";
   return rounds.some((round) => round && String(round._id) === roundId) ? roundId : "";

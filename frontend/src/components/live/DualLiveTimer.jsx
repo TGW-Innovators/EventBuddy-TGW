@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { Clock, Play, Pause, Plus, RotateCcw, AlertTriangle, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { EMPTY_ROUND_REMAINING, getRoundDeadlineMs, getRoundRemaining, collectRoundWarnings, getRoundDisplayName } from "../../utils/roundCountdown";
+import { getNoActiveRoundMessage } from "../../utils/activeRound";
 
 // Synthesize pleasant ambient chime without external audio files
 const playChime = (frequency = 880, duration = 0.5) => {
@@ -23,7 +24,10 @@ const playChime = (frequency = 880, duration = 0.5) => {
   }
 };
 
-const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
+const DualLiveTimer = ({ event, activeRound: timerRound, noActiveRoundState, isOrganizer, socket }) => {
+  // Defensive guard (issue #197): a round that is not active is never shown as
+  // the active round, even if a caller passes one.
+  const activeRound = timerRound?.status === "active" ? timerRound : null;
   const [eventRemaining, setEventRemaining] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, isEnded: false });
   const [now, setNow] = useState(Date.now);
   const [snapshot, setSnapshot] = useState(null);
@@ -227,7 +231,11 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
           </div>
 
           {deadline === null ? (
-            <p className="text-center text-sm text-slate-400">{activeRound ? "No submission deadline set" : "No active round"}</p>
+            <p className="text-center text-sm text-slate-400">
+              {activeRound
+                ? "No submission deadline set"
+                : getNoActiveRoundMessage(timerRound ? "none" : noActiveRoundState)}
+            </p>
           ) : (
           <div className="flex items-center justify-center gap-2 sm:gap-4 py-2">
             <div className="flex flex-col items-center">
