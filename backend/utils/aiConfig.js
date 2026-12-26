@@ -39,6 +39,9 @@ const validateShortlistBatchSize = (rawValue) => {
   return parsed;
 };
 
+// Fail fast at startup/module load when AI_SHORTLIST_BATCH_SIZE is explicitly invalid.
+const AI_SHORTLIST_BATCH_SIZE = validateShortlistBatchSize(process.env.AI_SHORTLIST_BATCH_SIZE);
+
 /**
  * Returns token cap for a specific context, bounded by the global cap.
  * @param {number} contextLimit - Optional per-call maximum
@@ -50,6 +53,7 @@ const getMaxTokens = (contextLimit = null) => {
 
 module.exports = {
   AI_MAX_TOKENS,
+  AI_SHORTLIST_BATCH_SIZE,
   DEFAULT_SHORTLIST_BATCH_SIZE,
   MAX_SHORTLIST_BATCH_SIZE,
   getMaxTokens,

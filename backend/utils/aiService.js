@@ -1,5 +1,5 @@
 const openRouterClient = require("./openRouterClient");
-const { AI_MAX_TOKENS, validateShortlistBatchSize } = require("./aiConfig");
+const { AI_MAX_TOKENS, AI_SHORTLIST_BATCH_SIZE, validateShortlistBatchSize } = require("./aiConfig");
 const { z } = require("zod");
 
 // Max characters of extracted text to send to AI (~12,500 tokens at 4 chars/token)
@@ -34,6 +34,10 @@ function validateEvaluationResponse(response) {
 }
 
 class AIService {
+  constructor(shortlistBatchSize = AI_SHORTLIST_BATCH_SIZE) {
+    this.shortlistBatchSize = validateShortlistBatchSize(shortlistBatchSize);
+  }
+
   /**
    * Evaluates a project submission deliverable using OpenRouter.
    * @param {String} text - Extracted document text
@@ -187,8 +191,8 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
     const MAX_TITLE_CHARS = 80;
     const MAX_DESC_CHARS = 200;
     const MAX_SUMMARY_CHARS = 250;
-    // Validated positive bounded batch size (default: 5, range: 1-20) to prevent infinite loops or token exhaustion
-    const BATCH_SIZE = validateShortlistBatchSize(process.env.AI_SHORTLIST_BATCH_SIZE);
+    // Validated at startup/service construction (default: 5, range: 1-20)
+    const BATCH_SIZE = this.shortlistBatchSize;
 
     const formatSub = (sub) => ({
       id: sub._id.toString(),
@@ -277,6 +281,7 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
 }
 
 const aiService = new AIService();
+aiService.AIService = AIService;
 aiService.validateEvaluationResponse = validateEvaluationResponse;
 aiService.evaluationResponseSchema = evaluationResponseSchema;
 
