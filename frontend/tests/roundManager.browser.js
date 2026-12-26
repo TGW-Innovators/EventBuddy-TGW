@@ -65,6 +65,29 @@ async function scenario(name, run) {
 }
 
 (async () => {
+  await scenario("a late response cannot replace another event's rounds", async ({ host, root }) => {
+    let finishOldRequest;
+    api.defaults.adapter = async config => {
+      const response = rounds => ({ config, status: 200, headers: {}, data: { success: true, rounds } });
+      if (config.url === "/rounds/event/old") {
+        return new Promise(resolve => {
+          finishOldRequest = () => resolve(response([{ _id: "old", name: "Old finals", order: 1 }]));
+        });
+      }
+      return response([]);
+    };
+    const show = eventId => root.render(React.createElement(RoundManager, { eventId, isOrganizer: true }));
+    show("old");
+    await waitFor(() => finishOldRequest, "first event request");
+    show("new");
+    await waitFor(() => host.textContent.includes("No rounds defined"), "new event response");
+    finishOldRequest();
+    await wait(0);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    assert(host.textContent.includes("No rounds defined"), "new event stays empty");
+    assert(!host.textContent.includes("Old finals"), "old event data must stay hidden");
+  });
+
   await scenario("round loading distinguishes errors, empty results and cached rounds", async ({ host, root }) => {
     let request = 0;
     api.defaults.adapter = async config => {

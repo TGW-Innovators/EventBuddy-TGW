@@ -120,7 +120,7 @@ test(
       );
 
       const results = JSON.parse(decodeURIComponent(match[1]));
-      assert.equal(results.length, 3, "all RoundManager browser scenarios must run");
+      assert.equal(results.length, 4, "all RoundManager browser scenarios must run");
       for (const result of results) {
         await t.test(result.name, () =>
           assert.equal(result.passed, true, result.error)
