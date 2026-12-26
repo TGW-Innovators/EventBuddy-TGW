@@ -6,6 +6,7 @@ import {
   getSubmissionDraftKey,
   loadSubmissionDraft,
   parseSubmissionDraft,
+  isRoundOpen,
   resolveRoundIdForDraft,
   resolveRoundsLoadResult,
   saveSubmissionDraft,
@@ -158,4 +159,13 @@ describe("submission draft persistence (#174)", () => {
     const restored = loadSubmissionDraft(storage, "event-1");
     assert.equal(restored.roundId, "round-1");
   });
+});
+
+test("isRoundOpen rejects closed statuses and passed deadlines", () => {
+  const now = Date.parse("2026-01-10T00:00:00Z");
+  assert.equal(isRoundOpen({ status: "upcoming" }, now), true);
+  assert.equal(isRoundOpen({ status: "active", submissionDeadline: "2026-01-11T00:00:00Z" }, now), true);
+  assert.equal(isRoundOpen({ status: "completed" }, now), false);
+  assert.equal(isRoundOpen({ status: "cancelled" }, now), false);
+  assert.equal(isRoundOpen({ status: "active", submissionDeadline: "2026-01-09T00:00:00Z" }, now), false);
 });

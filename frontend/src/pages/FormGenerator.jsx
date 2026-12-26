@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 
 import FormActions from "./FormActions";
-import { editableFields, formUpdate, validateFieldLabels } from "./formEditing";
+import { editableFields, formUpdate, validateFieldLabels, validateChoiceFieldOptions } from "./formEditing";
 
 const FormGenerator = () => {
   const { id } = useParams();
@@ -31,7 +31,9 @@ const FormGenerator = () => {
   const [fields, setFields] = useState([]);
   const [isPublished, setIsPublished] = useState(true);
   const [showLabelErrors, setShowLabelErrors] = useState(false);
+  const [showOptionErrors, setShowOptionErrors] = useState(false);
   const labelValidation = validateFieldLabels(fields);
+  const optionValidation = validateChoiceFieldOptions(fields);
 
   // Selected Form Responses Table
   const [activeFormResponses, setActiveFormResponses] = useState(null);
@@ -125,6 +127,7 @@ const FormGenerator = () => {
     setFields([]);
     setIsPublished(true);
     setShowLabelErrors(false);
+    setShowOptionErrors(false);
   };
 
   const editForm = (form) => {
@@ -136,6 +139,7 @@ const FormGenerator = () => {
     setFields(editableFields(form));
     setIsPublished(form.isPublished);
     setShowLabelErrors(false);
+    setShowOptionErrors(false);
     document.getElementById("form-builder")?.scrollIntoView({ behavior: "smooth" });
   };
 
@@ -165,6 +169,11 @@ const FormGenerator = () => {
     }
     if (!labelValidation.valid) {
       toast.error(labelValidation.message);
+      return;
+    }
+    setShowOptionErrors(true);
+    if (!optionValidation.valid) {
+      toast.error(optionValidation.message);
       return;
     }
 
@@ -482,6 +491,8 @@ const FormGenerator = () => {
                                 type="text"
                                 id={`new-opt-${fieldIdx}`}
                                 placeholder="Add Option..."
+                                aria-invalid={showOptionErrors && Boolean(optionValidation.errors[fieldIdx])}
+                                aria-describedby={showOptionErrors && optionValidation.errors[fieldIdx] ? 'field-options-error-' + fieldIdx : undefined}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") {
                                     e.preventDefault();
@@ -503,6 +514,12 @@ const FormGenerator = () => {
                                 Add
                               </button>
                             </div>
+
+                            {showOptionErrors && optionValidation.errors[fieldIdx] && (
+                              <p id={'field-options-error-' + fieldIdx} role="alert" className="text-[11px] text-red-400">
+                                {optionValidation.errors[fieldIdx]}
+                              </p>
+                            )}
 
                             {/* Options List */}
                             <div className="flex flex-wrap gap-1.5 pt-1">

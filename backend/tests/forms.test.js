@@ -791,3 +791,118 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
     }]);
   });
 });
+
+describe("Required dropdown/radio option validation (#191)", () => {
+  let server;
+  let baseUrl;
+  const validEventId = new mongoose.Types.ObjectId();
+  const owner = { _id: "u-owner", role: "organizer", email: "owner@forms.test", isVerified: true };
+  const legacyForm = {
+    _id: "form-1",
+    __v: 3,
+    title: "Legacy",
+    event: { _id: "event-1", organizer: "u-owner" },
+    isPublished: false,
+    fields: [{ label: "Size", type: "dropdown", required: true, options: [] }],
+  };
+  const originals = { userFindById: User.findById, formFindById: Form.findById };
+
+  before(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars";
+    User.findById = (id) => makeQuery(id?.toString() === "u-owner" ? owner : null);
+    const app = express();
+    app.use(express.json());
+    app.use("/api/forms", formsRouter);
+    app.use(errorHandler);
+    await new Promise((resolve) => {
+      server = http.createServer(app);
+      server.listen(0, "127.0.0.1", () => {
+        baseUrl = "http://127.0.0.1:" + server.address().port;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    User.findById = originals.userFindById;
+    Form.findById = originals.formFindById;
+    if (server) await new Promise((resolve) => server.close(resolve));
+  });
+
+  const authHeaders = () => ({
+    Authorization: "Bearer " + jwt.sign({ id: "u-owner" }, process.env.JWT_SECRET, { expiresIn: "1h" }),
+    "Content-Type": "application/json",
+  });
+  const makeForm = (fields) => new Form({ event: validEventId, title: "Choices", fields });
+
+  test("model rejects choice fields with empty, blank or duplicate options", async () => {
+    for (const type of ["dropdown", "radio", "checkbox"]) {
+      for (const options of [[], ["", "  "], ["   "], ["A", " A "]]) {
+        const err = await makeForm([{ label: "Pick", type, required: true, options }]).validate()
+          .then(() => null, (e) => e);
+        assert.ok(err, type + " " + JSON.stringify(options));
+        assert.ok(err.errors["fields.0.options"], type + " " + JSON.stringify(options));
+      }
+    }
+  });
+
+  test("model accepts valid choice options and non-choice fields without options", async () => {
+    await makeForm([
+      { label: "Size", type: "dropdown", required: true, options: ["S", "M"] },
+      { label: "Level", type: "radio", required: true, options: ["Beginner"] },
+      { label: "Name", type: "text", required: true, options: [] },
+    ]).validate();
+  });
+
+  test("create route rejects required dropdown/radio fields without usable options", async (t) => {
+    t.mock.method(Event, "findById", () => makeQuery({ _id: "event-1", organizer: "u-owner" }));
+    const create = t.mock.method(Form, "create", async (payload) => payload);
+    const post = (fields) => fetch(baseUrl + "/api/forms/event/event-1", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ title: "Choices", isPublished: true, fields }),
+    });
+
+    for (const type of ["dropdown", "radio"]) {
+      for (const options of [[], ["", "   "], ["  "], undefined]) {
+        const res = await post([{ label: "Size", type, required: true, options }]);
+        assert.equal(res.status, 400, type + " " + JSON.stringify(options));
+      }
+    }
+    const empty = await post([{ label: "Size", type: "dropdown", required: true, options: [] }]);
+    assert.match((await empty.json()).message, /Size/);
+    assert.equal(create.mock.callCount(), 0);
+
+    const ok = await post([
+      { label: "Size", type: "dropdown", required: true, options: ["S", "M"] },
+      { label: "Level", type: "radio", required: true, options: ["Beginner"] },
+    ]);
+    assert.equal(ok.status, 201);
+    assert.equal(create.mock.callCount(), 1);
+  });
+
+  test("update route rejects replacing fields with a blank-only required radio", async (t) => {
+    t.mock.method(Form, "findById", () => makeQuery({ ...legacyForm, fields: [{ label: "Q", type: "text" }] }));
+    const update = t.mock.method(Form, "findOneAndUpdate", async () => ({}));
+    const res = await fetch(baseUrl + "/api/forms/form-1", {
+      method: "PATCH",
+      headers: authHeaders(),
+      body: JSON.stringify({ fields: [{ label: "Level", type: "radio", required: true, options: [" "] }] }),
+    });
+    assert.equal(res.status, 400);
+    assert.equal(update.mock.callCount(), 0);
+  });
+
+  test("publishing a legacy form whose required dropdown has no options is rejected", async (t) => {
+    t.mock.method(Form, "findById", () => makeQuery(legacyForm));
+    const update = t.mock.method(Form, "findOneAndUpdate", async () => ({ isPublished: true }));
+    const res = await fetch(baseUrl + "/api/forms/form-1", {
+      method: "PATCH",
+      headers: authHeaders(),
+      body: JSON.stringify({ isPublished: true, version: 3 }),
+    });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).message, /Size/);
+    assert.equal(update.mock.callCount(), 0);
+  });
+});

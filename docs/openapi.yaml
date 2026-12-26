@@ -25,6 +25,9 @@
       "name": "submissions"
     },
     {
+      "name": "rounds"
+    },
+    {
       "name": "forms"
     },
     {
@@ -345,6 +348,657 @@
           "eventEnd"
         ],
         "description": "Event start precedes end; registration start precedes registration end, which cannot follow event start; submission deadline cannot follow event end. At least one participation format must be enabled."
+      },
+      "Round": {
+        "type": "object",
+        "properties": {
+          "_id": {
+            "type": "string"
+          },
+          "event": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "_id": {
+                    "type": "string"
+                  },
+                  "organizer": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "default": ""
+          },
+          "roundType": {
+            "type": "string",
+            "enum": [
+              "online",
+              "offline",
+              "hybrid",
+              "shortlist",
+              "finals",
+              "other"
+            ],
+            "default": "online"
+          },
+          "order": {
+            "type": "number",
+            "default": 1
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "upcoming",
+              "active",
+              "completed",
+              "cancelled"
+            ],
+            "default": "upcoming"
+          },
+          "timer": {
+            "type": "object",
+            "properties": {
+              "revision": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 0
+              },
+              "pausedAt": {
+                "type": "number",
+                "nullable": true
+              },
+              "offsetMs": {
+                "type": "number",
+                "minimum": 0,
+                "default": 0
+              }
+            }
+          },
+          "schedulePaused": {
+            "type": "boolean",
+            "default": false
+          },
+          "submissionDeadline": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "maxParticipants": {
+            "type": "number",
+            "nullable": true
+          },
+          "isPublic": {
+            "type": "boolean",
+            "default": true
+          },
+          "rubrics": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "weight": {
+                  "type": "number",
+                  "default": 25
+                },
+                "description": {
+                  "type": "string",
+                  "default": ""
+                }
+              }
+            }
+          },
+          "submissionRequirements": {
+            "type": "object",
+            "properties": {
+              "requireRepoUrl": {
+                "type": "boolean",
+                "default": true
+              },
+              "requireDemoUrl": {
+                "type": "boolean",
+                "default": false
+              },
+              "requireVideoUrl": {
+                "type": "boolean",
+                "default": false
+              },
+              "requirePitchDeck": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "autoAdvanceThreshold": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 75
+          },
+          "scoringMode": {
+            "type": "string",
+            "enum": [
+              "elimination",
+              "accumulative"
+            ],
+            "default": "elimination"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "RoundCreateRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string",
+            "default": ""
+          },
+          "roundType": {
+            "type": "string",
+            "enum": [
+              "online",
+              "offline",
+              "hybrid",
+              "shortlist",
+              "finals",
+              "other"
+            ],
+            "default": "online"
+          },
+          "order": {
+            "type": "number",
+            "nullable": true,
+            "description": "Finite round order number (numeric strings are also accepted). Omit, pass null, or pass an empty string to auto-assign the next order."
+          },
+          "startDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "ISO 8601 date (YYYY-MM-DD) or date-time with explicit UTC offset (Z or +/-HH:MM). Empty string or null clears the date."
+          },
+          "endDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "ISO 8601 date or date-time with explicit UTC offset; must be after startDate when both are set."
+          },
+          "submissionDeadline": {
+            "type": "string",
+            "nullable": true,
+            "description": "ISO 8601 date or date-time with explicit UTC offset; must be at or before endDate when both are set."
+          },
+          "maxParticipants": {
+            "type": "number",
+            "nullable": true
+          },
+          "isPublic": {
+            "type": "boolean",
+            "default": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "upcoming",
+              "active",
+              "completed",
+              "cancelled"
+            ],
+            "default": "upcoming"
+          },
+          "schedulePaused": {
+            "type": "boolean",
+            "default": false
+          },
+          "scoringMode": {
+            "type": "string",
+            "enum": [
+              "elimination",
+              "accumulative"
+            ],
+            "default": "elimination"
+          },
+          "autoAdvanceThreshold": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 75,
+            "description": "Finite score threshold in [0, 100] (numeric strings are also accepted)."
+          }
+        }
+      },
+      "RoundUpdateRequest": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "description": {
+            "type": "string"
+          },
+          "roundType": {
+            "type": "string",
+            "enum": [
+              "online",
+              "offline",
+              "hybrid",
+              "shortlist",
+              "finals",
+              "other"
+            ]
+          },
+          "order": {
+            "type": "number",
+            "description": "Finite round order number (numeric strings are also accepted)."
+          },
+          "startDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "ISO 8601 date or date-time with explicit UTC offset; empty string or null clears the date."
+          },
+          "endDate": {
+            "type": "string",
+            "nullable": true,
+            "description": "ISO 8601 date or date-time with explicit UTC offset; must be after startDate when both are set."
+          },
+          "submissionDeadline": {
+            "type": "string",
+            "nullable": true,
+            "description": "ISO 8601 date or date-time with explicit UTC offset; must be at or before endDate when both are set."
+          },
+          "maxParticipants": {
+            "type": "number",
+            "nullable": true
+          },
+          "isPublic": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "upcoming",
+              "active",
+              "completed",
+              "cancelled"
+            ]
+          },
+          "schedulePaused": {
+            "type": "boolean"
+          },
+          "scoringMode": {
+            "type": "string",
+            "enum": [
+              "elimination",
+              "accumulative"
+            ]
+          },
+          "autoAdvanceThreshold": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Finite score threshold in [0, 100] (numeric strings are also accepted)."
+          }
+        }
+      },
+      "RoundListResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "rounds"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "rounds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Round"
+            }
+          }
+        }
+      },
+      "RoundMutationResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "round"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "round": {
+            "$ref": "#/components/schemas/Round"
+          }
+        }
+      },
+      "RoundScoreBreakdown": {
+        "type": "object",
+        "required": [
+          "roundId",
+          "roundOrder",
+          "score",
+          "scoreSource"
+        ],
+        "properties": {
+          "roundId": {
+            "type": "string"
+          },
+          "roundOrder": {
+            "type": "number"
+          },
+          "score": {
+            "type": "number",
+            "nullable": true
+          },
+          "scoreSource": {
+            "type": "string",
+            "enum": [
+              "ai",
+              "manual_override",
+              "none"
+            ]
+          }
+        }
+      },
+      "RoundAdvancementDecision": {
+        "type": "object",
+        "required": [
+          "submissionId",
+          "participantId",
+          "registrationId",
+          "effectiveScore",
+          "scoringMode",
+          "threshold",
+          "outcome",
+          "reason",
+          "scoreSource",
+          "scoreTimestamp",
+          "roundScores",
+          "previousStatus",
+          "nextStatus",
+          "manualOverridePreserved",
+          "decidedAt"
+        ],
+        "properties": {
+          "submissionId": {
+            "type": "string"
+          },
+          "participantId": {
+            "type": "string"
+          },
+          "registrationId": {
+            "type": "string",
+            "nullable": true
+          },
+          "effectiveScore": {
+            "type": "number",
+            "nullable": true
+          },
+          "scoringMode": {
+            "type": "string",
+            "enum": [
+              "elimination",
+              "accumulative"
+            ]
+          },
+          "threshold": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "qualified",
+              "eliminated",
+              "skipped",
+              "preserved_override"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "scoreSource": {
+            "type": "string",
+            "enum": [
+              "ai",
+              "manual_override",
+              "accumulative_mean",
+              "none"
+            ]
+          },
+          "scoreTimestamp": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "roundScores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoundScoreBreakdown"
+            }
+          },
+          "previousStatus": {
+            "type": "string",
+            "nullable": true
+          },
+          "nextStatus": {
+            "type": "string",
+            "nullable": true
+          },
+          "manualOverridePreserved": {
+            "type": "boolean"
+          },
+          "decidedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RoundAdvancementResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "advancementId",
+          "idempotentReplay",
+          "roundId",
+          "round",
+          "scoringMode",
+          "threshold",
+          "totalSubmissions",
+          "qualifiedCount",
+          "eliminatedCount",
+          "skippedCount",
+          "preservedOverrideCount",
+          "updatedCount",
+          "actor",
+          "executedAt",
+          "decisions"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": true
+          },
+          "advancementId": {
+            "type": "string"
+          },
+          "idempotentReplay": {
+            "type": "boolean"
+          },
+          "roundId": {
+            "type": "string"
+          },
+          "round": {
+            "type": "object",
+            "required": [
+              "_id",
+              "name",
+              "order",
+              "status",
+              "scoringMode",
+              "autoAdvanceThreshold"
+            ],
+            "properties": {
+              "_id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "order": {
+                "type": "number"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "upcoming",
+                  "active",
+                  "completed",
+                  "cancelled"
+                ]
+              },
+              "scoringMode": {
+                "type": "string",
+                "enum": [
+                  "elimination",
+                  "accumulative"
+                ]
+              },
+              "autoAdvanceThreshold": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              }
+            }
+          },
+          "scoringMode": {
+            "type": "string",
+            "enum": [
+              "elimination",
+              "accumulative"
+            ]
+          },
+          "threshold": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "totalSubmissions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "qualifiedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "eliminatedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skippedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "preservedOverrideCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updatedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "actor": {
+            "type": "string"
+          },
+          "executedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoundAdvancementDecision"
+            }
+          }
+        }
+      },
+      "RoundAdvancementConflictError": {
+        "type": "object",
+        "required": [
+          "success",
+          "message"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": false
+          },
+          "message": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "submissionId",
+                "message"
+              ],
+              "properties": {
+                "submissionId": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
       }
     }
   },
@@ -5687,6 +6341,488 @@
             "description": "MongoDB event ID."
           }
         ]
+      }
+    },
+    "/rounds/event/{eventId}": {
+      "get": {
+        "summary": "List rounds for an event",
+        "description": "Uses optional authentication and event access checks. Non-public rounds (isPublic=false) are returned only to admin, organizer, or judge roles. Rounds are sorted by order ascending.",
+        "tags": [
+          "rounds"
+        ],
+        "security": [
+          {},
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB event ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Returns the rounds visible to the caller sorted by order ascending.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoundListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or invalid eventId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Provided Bearer token is invalid/expired, or unauthenticated access was denied as unauthorized.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller is unverified or lacks access to this event (for example draft, cancelled, or private events).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a round for an event",
+        "description": "Creates a new round for the event, including optional scoringMode (default elimination) and autoAdvanceThreshold (default 75). Required role: event organizer or admin.",
+        "tags": [
+          "rounds"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB event ID."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoundCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Round created successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoundMutationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid round fields (status, scoringMode, autoAdvanceThreshold, dates, order, schedulePaused, or schema validation failure).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account unverified, role not organizer/admin, or caller does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate round order for this event or concurrent automatic order assignment conflict.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rounds/{roundId}": {
+      "put": {
+        "summary": "Update a round",
+        "description": "Updates round metadata, schedule, status, scoringMode, or autoAdvanceThreshold. Required role: event organizer or admin.",
+        "tags": [
+          "rounds"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "roundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB round ID."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoundUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Round updated successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoundMutationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid round fields (dates, schedulePaused, scoringMode, autoAdvanceThreshold, order, status, or CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account unverified, role not organizer/admin, or caller does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Round or associated event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A round with the requested order already exists for this event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a round",
+        "description": "Deletes an existing round. Required role: event organizer or admin.",
+        "tags": [
+          "rounds"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "roundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB round ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Round deleted successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid roundId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account unverified, role not organizer/admin, or caller does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Round or associated event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rounds/{roundId}/advance": {
+      "post": {
+        "summary": "Evaluate and apply round scoring progression",
+        "description": "Evaluates submissions for an active or completed round using its persisted scoringMode (elimination or accumulative) and autoAdvanceThreshold (0..100). Preserves manualDecision overrides, respects latest judgeOverrides timestamps (overriddenAt >= aiProcessedAt), blocks on queued/processing AI screenings, enforces per-round concurrency locking, persists a RoundAdvancement audit record, and supports idempotent replays. Required role: event organizer or admin.",
+        "tags": [
+          "rounds"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "roundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB round ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Round progression evaluated and applied (or returned via idempotentReplay=true when unchanged).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoundAdvancementResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid roundId or invalid persisted round order/scoring configuration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account unverified, role not organizer/admin, or caller does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Round or associated event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: round is not active/completed, advancement is already in progress, accumulative round ordering is duplicate/non-finite, relevant AI screenings are queued/processing (includes blocking submissionId errors), or concurrent config/submission mutation occurred.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoundAdvancementConflictError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/forms/event/{eventId}/generate": {

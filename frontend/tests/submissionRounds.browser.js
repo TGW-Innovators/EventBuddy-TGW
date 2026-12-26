@@ -128,6 +128,47 @@ async function runAll() {
     equal(savedRound(), "round-1", "valid roundId after successful rounds list");
   });
 
+  const roundSelect = (host) => [...host.querySelectorAll("select")]
+    .find((select) => select.textContent.includes("General Submission"));
+  const optionLabels = (host) => [...roundSelect(host).options].map((option) => option.textContent);
+  const mixedRounds = [
+    { _id: "round-1", name: "Old", status: "completed" },
+    { _id: "round-2", name: "Dropped", status: "cancelled" },
+    { _id: "round-3", name: "Late", status: "active", submissionDeadline: "2000-01-01T00:00:00Z" },
+    { _id: "round-4", name: "Now", status: "active" },
+    { _id: "round-5", name: "Next", status: "upcoming" },
+  ];
+
+  await scenario("only rounds that accept submissions are offered", async ({ host, root }) => {
+    serveDetails({ rounds: { success: true, rounds: mixedRounds } });
+    mountEventSubmit(root);
+    await waitFor(() => roundSelect(host), "round select");
+    equal(optionLabels(host), ["General Submission / No Specific Round", "Now", "Next"], "options");
+  });
+
+  await scenario("a draft pointing to a closed round must be resolved before submit", async ({ host, root }) => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(savedDraft));
+    serveDetails({ rounds: { success: true, rounds: mixedRounds } });
+    mountEventSubmit(root);
+    await waitFor(() => host.querySelector('[role="alert"]'), "closed round message");
+    equal(roundSelect(host).value, "closed", "nothing is preselected");
+    equal(savedRound(), "round-1", "draft keeps the choice until it is replaced");
+
+    host.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await wait(20);
+    equal(
+      globalThis.submissionTestToasts.at(-1)[0],
+      '"Old" is closed. Choose another round or General Submission.',
+      "submit is blocked"
+    );
+
+    const select = roundSelect(host);
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "");
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => !host.querySelector('[role="alert"]'), "message cleared");
+    equal(savedRound(), "", "draft after choosing General Submission");
+  });
+
   const report = document.createElement("pre");
   report.id = "submission-rounds-test-results";
   report.textContent = encodeURIComponent(JSON.stringify(results));

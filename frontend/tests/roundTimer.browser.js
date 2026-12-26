@@ -60,7 +60,8 @@ function scenario(name, run) {
     } });
     const deadline = epoch + 905000;
     const render = (id = "round-a", end = deadline) => flushSync(() => root.render(
-      React.createElement(DualLiveTimer, { activeRound: { _id: id, submissionDeadline: new Date(end).toISOString() } })
+      // Issue #197: DualLiveTimer only counts down a round whose status is "active".
+      React.createElement(DualLiveTimer, { activeRound: { _id: id, status: "active", submissionDeadline: new Date(end).toISOString() } })
     ));
     const tick = () => flushSync(() => {
       for (const { callback } of [...intervals.values()]) callback();

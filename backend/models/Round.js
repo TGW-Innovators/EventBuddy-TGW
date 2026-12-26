@@ -26,6 +26,14 @@ const roundSchema = new mongoose.Schema(
     order: {
       type: Number,
       default: 1,
+      validate: {
+        // Unchanged values are skipped so older rounds can still be saved.
+        validator(value) {
+          if (!this.isNew && !this.isModified?.("order")) return true;
+          return Number.isSafeInteger(value) && value > 0;
+        },
+        message: "Round order must be a positive integer.",
+      },
     },
     startDate: {
       type: Date,
@@ -83,6 +91,12 @@ const roundSchema = new mongoose.Schema(
     autoAdvanceThreshold: {
       type: Number,
       default: 75,
+      min: [0, "autoAdvanceThreshold must be at least 0"],
+      max: [100, "autoAdvanceThreshold must be at most 100"],
+      validate: {
+        validator: (value) => value === undefined || Number.isFinite(value),
+        message: "autoAdvanceThreshold must be a finite number between 0 and 100",
+      },
     },
     scoringMode: {
       type: String,

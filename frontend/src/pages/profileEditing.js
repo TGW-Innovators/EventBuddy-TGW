@@ -1,0 +1,26 @@
+export function profileFormValues(user = {}) {
+  return {
+    name: user.name || "",
+    phone: user.phone || "",
+    avatar: user.avatar || "",
+    bio: user.bio || "",
+    degree: user.degree || user.course || "",
+    branch: user.branch || "",
+    college: user.college || "",
+    yearOfStudy: user.yearOfStudy || user.studyYear || "",
+    graduationYear: user.graduationYear || "",
+    cgpa: user.cgpa || "",
+    organizationName: user.organizationName || user.companyName || "",
+    organizationType: user.organizationType || user.companyType || "",
+    designation: user.designation || "",
+    organizationWebsite: user.organizationWebsite || user.companyWebsite || "",
+    skills: [...(user.skills || [])],
+    domainInterests: [...(user.domainInterests || [])],
+    linkedinUrl: user.linkedinUrl || "",
+    githubUrl: user.githubUrl || "",
+    portfolioUrl: user.portfolioUrl || "",
+    city: user.city || "",
+    stateName: user.state || "",
+    country: user.country || "India",
+  };
+}
