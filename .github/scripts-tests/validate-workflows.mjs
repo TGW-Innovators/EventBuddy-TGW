@@ -330,7 +330,45 @@ export function validateWorkflows() {
     }
   }
 
-  // 8. Run actionlint if installed locally or in CI
+  // 8. Verify MAINTAINER_AUTOMATION.md CodeQL version and SHA match .github/workflows/codeql.yml
+  const maintainerDocPath = 'docs/automation/MAINTAINER_AUTOMATION.md';
+  const codeqlWorkflowPath = path.join(WORKFLOWS_DIR, 'codeql.yml');
+  if (fs.existsSync(maintainerDocPath) && fs.existsSync(codeqlWorkflowPath)) {
+    console.log('\nChecking documentation consistency...');
+    const codeqlContent = fs.readFileSync(codeqlWorkflowPath, 'utf8');
+    const docContent = fs.readFileSync(maintainerDocPath, 'utf8');
+    const codeqlRefs = [
+      ...codeqlContent.matchAll(/uses:\s*github\/codeql-action\/(?:init|analyze)@([0-9a-f]{40})\s*#\s*(v[^\s\r\n]+)/gi)
+    ];
+
+    if (codeqlRefs.length < 2) {
+      console.error('  ❌ Could not verify pinned github/codeql-action init/analyze references in codeql.yml.');
+      hasErrors = true;
+    } else {
+      const uniqueShas = [...new Set(codeqlRefs.map((m) => m[1].toLowerCase()))];
+      const uniqueVersions = [...new Set(codeqlRefs.map((m) => m[2]))];
+      const codeqlRow = docContent
+        .split(/\r?\n/)
+        .find((line) => line.includes('`.github/workflows/codeql.yml`'));
+
+      if (!codeqlRow) {
+        console.error(`  ❌ Missing .github/workflows/codeql.yml inventory row in ${maintainerDocPath}.`);
+        hasErrors = true;
+      } else if (uniqueShas.length !== 1 || uniqueVersions.length !== 1) {
+        console.error('  ❌ codeql.yml init and analyze actions must share the same pinned SHA and version tag.');
+        hasErrors = true;
+      } else if (!codeqlRow.includes(uniqueVersions[0]) || !codeqlRow.includes(uniqueShas[0])) {
+        console.error(
+          `  ❌ ${maintainerDocPath} CodeQL row is out of sync with ${codeqlWorkflowPath} (expected ${uniqueVersions[0]} @ ${uniqueShas[0]}).`
+        );
+        hasErrors = true;
+      } else {
+        console.log(`  ✔ ${maintainerDocPath} matches ${codeqlWorkflowPath} (${uniqueVersions[0]} @ ${uniqueShas[0]})`);
+      }
+    }
+  }
+
+  // 9. Run actionlint if installed locally or in CI
   console.log('\nChecking workflow syntax with actionlint (if installed)...');
   try {
     execSync('actionlint', { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
