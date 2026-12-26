@@ -32,7 +32,7 @@ async function findBrowser() {
   throw new Error("EventDetail guest auth integration tests require Chrome or Chromium (set CHROME_BIN).");
 }
 
-test("EventDetail guest Login to Register CTA redirects to login without posting registration", { timeout: 120000 }, async (t) => {
+test("EventDetail call to action matches the viewer and the event window", { timeout: 120000 }, async (t) => {
   const browser = await findBrowser();
   const directory = await mkdtemp(join(tmpdir(), "event-detail-guest-test-"));
   try {
@@ -123,7 +123,7 @@ test("EventDetail guest Login to Register CTA redirects to login without posting
         (error?.[1] ? decodeURIComponent(error[1]) : stderr.slice(-2000))
     );
     const results = JSON.parse(decodeURIComponent(match[1]));
-    assert.equal(results.length, 2, "all integration scenarios must execute");
+    assert.equal(results.length, 4, "all integration scenarios must execute");
     for (const result of results) {
       await t.test(result.name, () => assert.equal(result.passed, true, result.error));
     }
