@@ -182,3 +182,47 @@ describe("AI evaluation workflow", () => {
     );
   });
 });
+
+describe("AI shortlist batch size handling (#314)", () => {
+  test("fails fast on service initialization and module load when AI_SHORTLIST_BATCH_SIZE is negative", () => {
+    assert.throws(
+      () => new aiService.AIService("-1"),
+      /Invalid AI_SHORTLIST_BATCH_SIZE value/
+    );
+
+    const configPath = require.resolve("../utils/aiConfig");
+    const previous = process.env.AI_SHORTLIST_BATCH_SIZE;
+    const savedModule = require.cache[configPath];
+    process.env.AI_SHORTLIST_BATCH_SIZE = "-1";
+    delete require.cache[configPath];
+
+    try {
+      assert.throws(() => require("../utils/aiConfig"), /Invalid AI_SHORTLIST_BATCH_SIZE value/);
+    } finally {
+      if (previous === undefined) delete process.env.AI_SHORTLIST_BATCH_SIZE;
+      else process.env.AI_SHORTLIST_BATCH_SIZE = previous;
+      require.cache[configPath] = savedModule;
+    }
+  });
+
+  test("advances and terminates across all batches for a valid batch size", async () => {
+    let calls = 0;
+    openRouterClient.chat.completions.create = async () => {
+      calls += 1;
+      return {
+        choices: [{
+          message: {
+            content: JSON.stringify({ shortlistedIds: [`id-${calls}`], rationale: `batch ${calls}` }),
+          },
+        }],
+      };
+    };
+
+    const service = new aiService.AIService("2");
+    const subs = [1, 2, 3, 4, 5].map((n) => ({ _id: `sub-${n}`, projectTitle: `Project ${n}` }));
+    const result = await service.generateShortlistFromPrompt(subs, "pick best");
+    assert.equal(calls, 3);
+    assert.deepEqual(result.shortlistedIds, ["id-1", "id-2", "id-3"]);
+    assert.equal(result.totalCount, 3);
+  });
+});
