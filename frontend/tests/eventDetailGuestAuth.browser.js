@@ -158,6 +158,52 @@ await scenario("guest on closed event sees closed message without Login to Regis
   if (guestBtn) throw new Error("Did not expect Login to Register button when event registration is closed");
 });
 
+async function renderAsRegisteredParticipant(root, event) {
+  api.defaults.adapter = async (config) => {
+    const responses = {
+      "/events/event-123": { success: true, event },
+      "/tracks/event/event-123": { success: true, tracks: [] },
+      "/rounds/event/event-123": { success: true, rounds: [] },
+      "/registrations/check/event-123": { success: true, isRegistered: true },
+    };
+    if (!responses[config.url]) {
+      throw new Error(`Unexpected API request: ${config.method} ${config.url}`);
+    }
+    return { config, status: 200, data: responses[config.url], headers: {} };
+  };
+
+  flushSync(() => {
+    root.render(
+      React.createElement(
+        AuthContext.Provider,
+        { value: { user: { id: "user-1", role: "participant" }, isAuthenticated: true } },
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ["/events/event-123"] },
+          React.createElement(
+            Routes,
+            null,
+            React.createElement(Route, { path: "/events/:id", element: React.createElement(EventDetail) })
+          )
+        )
+      )
+    );
+  });
+}
+
+const submitLink = (host) => host.querySelector('a[href="/participant/events/event-123/submit"]');
+
+await scenario("registered participant sees Submit Project while submissions are open", async ({ host, root }) => {
+  await renderAsRegisteredParticipant(root, { ...baseEvent, submissionDeadline: "2999-01-01T00:00:00.000Z" });
+  await waitFor(() => submitLink(host), "Submit Project link");
+});
+
+await scenario("registered participant sees why submissions are closed instead of Submit Project", async ({ host, root }) => {
+  await renderAsRegisteredParticipant(root, { ...baseEvent, submissionDeadline: "2000-01-01T00:00:00.000Z" });
+  await waitFor(() => host.textContent?.includes("The submission deadline has passed."), "deadline message");
+  if (submitLink(host)) throw new Error("Did not expect a Submit Project link after the deadline");
+});
+
 } catch (err) {
   results.push({ name: "bootstrap", passed: false, error: err?.stack || String(err) });
 } finally {
