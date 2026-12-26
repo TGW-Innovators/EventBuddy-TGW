@@ -9,6 +9,8 @@ const { getMaxTokens } = require("../utils/aiConfig");
 const rateLimit = require("express-rate-limit");
 const User = require("../models/User");
 const emailService = require("../utils/emailService");
+const { promoteWaitlistedRegistrations } = require("../utils/waitlistService");
+const { MAX_TEAM_SIZE } = require("../constants/teamSize");
 const {
   promoteWaitlistedRegistrations,
   updateEventWithCapacityGuard,
@@ -155,8 +157,8 @@ const eventValidationSchema = z.object({
   visibility: z.enum(["public", "private"]).optional().default("public"),
   allowSolo: z.boolean().optional().default(true),
   allowTeam: z.boolean().optional().default(true),
-  minTeamSize: z.number().optional().default(2),
-  maxTeamSize: z.number().optional().default(4)
+  minTeamSize: z.number().int("Minimum team size must be a whole number").min(1, "Minimum team size must be at least 1").optional().default(1),
+  maxTeamSize: z.number().int("Maximum team size must be a whole number").min(1, "Maximum team size must be at least 1").max(MAX_TEAM_SIZE, `Maximum team size cannot exceed ${MAX_TEAM_SIZE}`).optional().default(4)
 }).refine(data => {
   const start = new Date(data.eventStart);
   const end = new Date(data.eventEnd);
