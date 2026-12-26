@@ -76,9 +76,10 @@ const EventSubmit = () => {
     setRoundId((current) => resolveRoundIdForDraft(current, rounds));
   }, [draftHydrated, roundsLoaded, rounds]);
 
-  // Auto-save draft on changes
+  // Auto-save draft on changes. It does not wait for rounds: roundId keeps the
+  // saved choice until the rounds load and the effect above can check it.
   useEffect(() => {
-    if (!eventId || !draftHydrated || !roundsLoaded) return;
+    if (!eventId || !draftHydrated) return;
     saveSubmissionDraft(localStorage, eventId, {
       projectTitle,
       projectDescription,
@@ -98,7 +99,6 @@ const EventSubmit = () => {
     roundId,
     eventId,
     draftHydrated,
-    roundsLoaded,
   ]);
 
   useEffect(() => {

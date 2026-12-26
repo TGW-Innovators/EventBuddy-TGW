@@ -90,6 +90,39 @@ function serveDetails({ rounds }) {
 }
 
 const savedRound = () => JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}").roundId;
+const readDraft = () => JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}");
+
+const TEXT_FIELDS = {
+  projectTitle: 'input[placeholder^="e.g. NeuralScan"]',
+  projectDescription: "textarea",
+  repoUrl: 'input[placeholder^="https://github.com"]',
+  demoUrl: 'input[placeholder^="https://app."]',
+  videoUrl: 'input[placeholder^="https://youtu.be"]',
+};
+
+// React ignores a plain .value assignment on controlled inputs.
+function type(host, field, value) {
+  const element = host.querySelector(TEXT_FIELDS[field]);
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value").set.call(element, value);
+  element.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+const edits = {
+  projectTitle: "NeuralScan v2",
+  projectDescription: "Faster diagnostics",
+  repoUrl: "https://github.com/org/repo",
+  demoUrl: "https://app.example.dev",
+  videoUrl: "https://youtu.be/demo",
+};
+
+async function mountAndEdit(host, root, rounds) {
+  localStorage.setItem(DRAFT_KEY, JSON.stringify(savedDraft));
+  serveDetails({ rounds });
+  mountEventSubmit(root);
+  await waitFor(() => host.textContent.includes("Submit Project Deliverable"), "form render");
+  for (const [field, value] of Object.entries(edits)) type(host, field, value);
+  await wait(120);
+}
 
 async function runAll() {
   await scenario("rejected rounds request preserves the saved roundId in the draft", async ({ host, root }) => {
@@ -167,6 +200,33 @@ async function runAll() {
     select.dispatchEvent(new Event("change", { bubbles: true }));
     await waitFor(() => !host.querySelector('[role="alert"]'), "message cleared");
     equal(savedRound(), "", "draft after choosing General Submission");
+  });
+
+  await scenario("edits are saved while the rounds request fails", async ({ host, root }) => {
+    await mountAndEdit(host, root, "reject");
+    equal(readDraft(), { ...savedDraft, ...edits }, "draft after editing");
+  });
+
+  await scenario("edits are saved after a successful rounds load", async ({ host, root }) => {
+    await mountAndEdit(host, root, { success: true, rounds: [{ _id: "round-1", name: "Qualifier" }] });
+    equal(readDraft(), { ...savedDraft, ...edits }, "draft after editing");
+  });
+
+  await scenario("edits and round choice come back once rounds recover", async ({ host, root }) => {
+    await mountAndEdit(host, root, "reject");
+    flushSync(() => root.unmount());
+
+    const recovered = createRoot(host);
+    try {
+      serveDetails({ rounds: { success: true, rounds: [{ _id: "round-1", name: "Qualifier" }] } });
+      mountEventSubmit(recovered);
+      await waitFor(() => roundSelect(host), "round select");
+      equal(host.querySelector(TEXT_FIELDS.projectTitle).value, edits.projectTitle, "restored title");
+      equal(roundSelect(host).value, "round-1", "restored round");
+      equal(readDraft(), { ...savedDraft, ...edits }, "draft after recovery");
+    } finally {
+      flushSync(() => recovered.unmount());
+    }
   });
 
   const report = document.createElement("pre");
