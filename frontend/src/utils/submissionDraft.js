@@ -67,6 +67,75 @@ export function resolveRoundIdForDraft(roundId, rounds = []) {
 }
 
 /**
+ * Interpret a settled event request. A rejected request or an unsuccessful/empty
+ * event payload is fatal for submission: callers must block submission and show
+ * an error state instead of rendering a form with a missing event.
+ */
+export function resolveEventLoadResult(result) {
+  if (!result || result.status !== "fulfilled") {
+    const status = result?.reason?.response?.status ?? null;
+    const serverMessage =
+      typeof result?.reason?.response?.data?.message === "string"
+        ? result.reason.response.data.message.trim()
+        : "";
+
+    if (status === 404) {
+      return {
+        loaded: false,
+        event: null,
+        error: {
+          kind: "not_found",
+          status,
+          message: serverMessage || "This event could not be found or may have been deleted.",
+        },
+      };
+    }
+
+    if (status === 401 || status === 403) {
+      return {
+        loaded: false,
+        event: null,
+        error: {
+          kind: "unauthorized",
+          status,
+          message: serverMessage || "You do not have permission to submit to this event.",
+        },
+      };
+    }
+
+    return {
+      loaded: false,
+      event: null,
+      error: {
+        kind: "network",
+        status,
+        message: serverMessage || "Unable to load event details. Check your connection and try again.",
+      },
+    };
+  }
+
+  const data = result.value?.data;
+  if (!data || data.success !== true || !data.event || typeof data.event !== "object" || Array.isArray(data.event)) {
+    const serverMessage = typeof data?.message === "string" ? data.message.trim() : "";
+    return {
+      loaded: false,
+      event: null,
+      error: {
+        kind: "invalid",
+        status: result.value?.status ?? null,
+        message: serverMessage || "Event details could not be verified.",
+      },
+    };
+  }
+
+  return {
+    loaded: true,
+    event: data.event,
+    error: null,
+  };
+}
+
+/**
  * Interpret a settled rounds request. A rejected request or an unsuccessful
  * response is not a successfully loaded empty rounds list, so callers must
  * keep round validation and draft persistence gated until loaded is true.

@@ -12,6 +12,7 @@ import {
   clearSubmissionDraft,
   loadSubmissionDraft,
   isRoundOpen,
+  resolveEventLoadResult,
   resolveRoundIdForDraft,
   resolveRoundsLoadResult,
   saveSubmissionDraft,
@@ -27,6 +28,8 @@ const EventSubmit = () => {
   const [tracks, setTracks] = useState([]);
   const [rounds, setRounds] = useState([]);
   const [isPageLoading, setIsPageLoading] = useState(true);
+  const [eventLoadError, setEventLoadError] = useState(null);
+  const [retryKey, setRetryKey] = useState(0);
   const [draftHydrated, setDraftHydrated] = useState(false);
   const [roundsLoaded, setRoundsLoaded] = useState(false);
 
@@ -102,7 +105,12 @@ const EventSubmit = () => {
   ]);
 
   useEffect(() => {
+    let active = true;
+    setIsPageLoading(true);
+    setEvent(null);
+    setEventLoadError(null);
     setRoundsLoaded(false);
+
     const fetchEventDetails = async () => {
       if (!eventId || eventId === "undefined") {
         toast.error("Invalid or missing event ID.");
@@ -118,10 +126,18 @@ const EventSubmit = () => {
           api.get(`/rounds/event/${eventId}`),
         ]);
 
-        if (evRes.status === "fulfilled" && evRes.value.data.success) {
-          setEvent(evRes.value.data.event);
+        if (!active) return;
+
+        const eventResult = resolveEventLoadResult(evRes);
+        if (!eventResult.loaded) {
+          setEventLoadError(eventResult.error);
+          return;
         }
-        if (trkRes.status === "fulfilled" && trkRes.value.data.success) {
+
+        setEvent(eventResult.event);
+
+        // Optional metadata failures stay separate from a fatal event-load failure.
+        if (trkRes.status === "fulfilled" && trkRes.value?.data?.success) {
           setTracks(trkRes.value.data.tracks || []);
         }
         const roundsResult = resolveRoundsLoadResult(rndRes);
@@ -129,16 +145,23 @@ const EventSubmit = () => {
           setRounds(roundsResult.rounds);
           setRoundsLoaded(true);
         }
-      } catch (err) {
-        toast.error("Failed to load event details for submission.");
-        navigate("/participant");
+      } catch {
+        if (!active) return;
+        setEventLoadError({
+          kind: "network",
+          status: null,
+          message: "Unable to load event details. Check your connection and try again.",
+        });
       } finally {
-        setIsPageLoading(false);
+        if (active) setIsPageLoading(false);
       }
     };
 
     fetchEventDetails();
-  }, [eventId, navigate]);
+    return () => {
+      active = false;
+    };
+  }, [eventId, navigate, retryKey]);
 
   const processFile = (file) => {
     if (!file) return;
@@ -172,6 +195,11 @@ const EventSubmit = () => {
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
+
+    if (!event) {
+      toast.error("Event details must be loaded before submitting.");
+      return;
+    }
 
     if (!projectTitle.trim() || !projectDescription.trim()) {
       toast.error("Project title and description are required.");
@@ -249,6 +277,52 @@ const EventSubmit = () => {
     return (
       <div className="min-h-screen bg-dashboard flex items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (eventLoadError || !event) {
+    const errorTitle =
+      eventLoadError?.kind === "not_found"
+        ? "Event Not Found"
+        : eventLoadError?.kind === "unauthorized"
+        ? "Access Denied"
+        : "Unable to Load Event";
+
+    return (
+      <div className="min-h-screen bg-dashboard text-slate-100 relative selection:bg-primary/30">
+        <Navbar />
+        <main className="max-w-2xl mx-auto px-4 sm:px-6 pt-28 pb-16 relative z-10">
+          <div
+            role="alert"
+            className="glass-card border border-red-500/30 p-8 rounded-3xl bg-slate-900/80 text-center space-y-5"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-red-500/15 text-red-400 flex items-center justify-center mx-auto">
+              <AlertCircle className="h-7 w-7" />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-2xl font-black text-white tracking-tight">{errorTitle}</h1>
+              <p className="text-sm text-slate-400">
+                {eventLoadError?.message || "Event details could not be loaded for submission."}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setRetryKey((current) => current + 1)}
+                className="w-full sm:w-auto btn-primary px-6 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider"
+              >
+                Try Again
+              </button>
+              <Link
+                to="/participant"
+                className="w-full sm:w-auto px-6 py-2.5 rounded-xl border border-white/10 hover:bg-white/5 text-xs font-bold uppercase tracking-wider text-slate-200 transition-colors"
+              >
+                Back to Dashboard
+              </Link>
+            </div>
+          </div>
+        </main>
       </div>
     );
   }
@@ -496,7 +570,7 @@ const EventSubmit = () => {
             <button
               type="button"
               onClick={() => setIsPreviewOpen(true)}
-              disabled={!projectTitle.trim() || !selectedFile}
+              disabled={!event || !projectTitle.trim() || !selectedFile}
               className="w-full sm:w-auto px-5 py-3 rounded-xl border border-white/10 hover:bg-white/5 text-xs font-bold uppercase transition-all flex items-center justify-center gap-2 disabled:opacity-40"
             >
               <Eye className="h-4 w-4" />
@@ -505,7 +579,7 @@ const EventSubmit = () => {
 
             <button
               type="submit"
-              disabled={isSubmitting || !projectTitle.trim() || !selectedFile}
+              disabled={!event || isSubmitting || !projectTitle.trim() || !selectedFile}
               className="w-full sm:w-auto btn-primary px-8 py-3 rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-primary/20 disabled:opacity-50"
             >
               <Sparkles className="h-4 w-4" />
