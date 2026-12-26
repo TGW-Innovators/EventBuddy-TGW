@@ -82,8 +82,8 @@ async function scenario(name, run) {
     show("new");
     await waitFor(() => host.textContent.includes("No rounds defined"), "new event response");
     finishOldRequest();
-    await wait(0);
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // Let the resolved adapter and React flush in headless tabs without a paint cycle.
+    await wait(30);
     assert(host.textContent.includes("No rounds defined"), "new event stays empty");
     assert(!host.textContent.includes("Old finals"), "old event data must stay hidden");
   });
