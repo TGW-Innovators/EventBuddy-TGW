@@ -1,3 +1,4 @@
+import EventEdit from "../src/pages/EventEdit.jsx";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -92,6 +93,43 @@ function serveDetails({ rounds }) {
 const savedRound = () => JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}").roundId;
 
 async function runAll() {
+  await scenario("organizer filters each screening and review status independently", async ({ host, root }) => {
+    const states = ["submitted", "screening_pending", "screening", "screened",
+      "under_review", "shortlisted", "rejected", "winner"];
+    const submissions = states.map(status => ({
+      _id: status, status, projectTitle: "Project " + status, fileSize: 100,
+      submittedAt: "2026-01-01T00:00:00Z", teamMembers: [],
+    }));
+    api.defaults.adapter = async config => ({
+      config, status: 200, headers: {},
+      data: { success: true, event: { title: "Demo" }, tracks: [], rounds: [],
+        submissions, currentPage: 1, totalPages: 1, totalCount: submissions.length },
+    });
+    root.render(React.createElement(MemoryRouter, { initialEntries: ["/edit/demo"] },
+      React.createElement(Routes, null, React.createElement(Route, {
+        path: "/edit/:id", element: React.createElement(EventEdit),
+      }))));
+    const buttons = () => [...host.querySelectorAll("button")];
+    const tab = () => buttons().find(b => b.textContent.trim().startsWith("Submissions ("));
+    await waitFor(tab, "submissions tab");
+    tab().click();
+    const titles = () => [...host.querySelectorAll("h3")].map(h => h.textContent)
+      .filter(title => title.startsWith("Project "));
+    await waitFor(() => titles().length === submissions.length, "all projects");
+    for (const state of [...states, "all"]) {
+      const label = state.replace("_", " ");
+      const button = buttons().find(b => b.textContent.trim().toLowerCase() === label);
+      if (!button) throw new Error("Missing filter: " + label);
+      flushSync(() => button.click());
+      equal(titles(), state === "all" ? submissions.map(s => s.projectTitle) : ["Project " + state], label);
+      if (state.startsWith("screen")) {
+        const select = host.querySelector("select[id^='evaluation-state-']");
+        equal(select.value, state, "evaluation control reflects screening state");
+        equal(select.selectedOptions[0].disabled, true, "screening is not a manual grade");
+      }
+    }
+  });
+
   await scenario("rejected rounds request preserves the saved roundId in the draft", async ({ host, root }) => {
     localStorage.setItem(DRAFT_KEY, JSON.stringify(savedDraft));
     serveDetails({ rounds: "reject" });

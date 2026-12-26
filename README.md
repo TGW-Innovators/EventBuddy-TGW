@@ -48,6 +48,7 @@ EventBuddy addresses these operational challenges by consolidating the entire ev
 ### AI-Assisted Workflows (OpenRouter / OpenAI SDK)
 - **Event Blueprint Generation**: Generate hackathon themes, tracks, problem statements, and prize suggestions on demand.
 - **Submission Pre-Screening**: Automated document parsing (PDF and PPTX) with AI-powered relevance and scoring analysis.
+- **Screening filters**: In the organizer Submissions tab, choose [Screening Pending, Screening or Screened](docs/screening-filters.png) to narrow the loaded projects. All restores the full loaded list.
 - **Candidate Shortlisting**: Natural-language prompt-guided shortlisting of project deliverables.
 
 ### Custom Form Engine
