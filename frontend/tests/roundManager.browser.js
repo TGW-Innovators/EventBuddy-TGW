@@ -185,7 +185,7 @@ async function scenario(name, run) {
       );
       await waitFor(() => putPayloads.length === 1, "PUT completes");
       equal(putPayloads[0].autoAdvanceThreshold, 0, "preserves 0 threshold boundary");
-      assert(host.textContent.includes("Threshold >= 0%"), "card reflects updated 0% threshold");
+      await waitFor(() => host.textContent.includes("Threshold >= 0%"), "card reflects updated 0% threshold");
     }
   );
 
