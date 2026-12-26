@@ -9,7 +9,9 @@ const registrationsRouter = require("../routes/registrations");
 const {
   DEFAULT_LIST_PAGE_SIZE,
   MAX_LIST_PAGE_SIZE,
+  MAX_PAGINATION_OFFSET,
   parsePaginationParam,
+  parsePaginationQuery,
 } = require("../utils/pagination");
 
 const listSubmissionsHandler = submissionsRouter.stack.find(
@@ -73,6 +75,26 @@ describe("Shared strict pagination parser (#308)", () => {
     }
     assert.match(parsePaginationParam("101", "Limit", { defaultValue: 20, max: 100 }).error, /must not exceed 100/);
   });
+
+  test("bounds computed database offset to MAX_PAGINATION_OFFSET", () => {
+    assert.deepEqual(parsePaginationQuery({ page: "501", limit: "20" }), {
+      page: 501,
+      limit: 20,
+      skip: MAX_PAGINATION_OFFSET,
+    });
+    assert.match(
+      parsePaginationQuery({ page: "502", limit: "20" }).error,
+      /offset must not exceed 10000/
+    );
+    assert.match(
+      parsePaginationQuery({ page: "1000000", limit: "100" }).error,
+      /offset must not exceed 10000/
+    );
+    assert.match(
+      parsePaginationQuery({ page: "9007199254740991", limit: "20" }).error,
+      /offset must not exceed 10000/
+    );
+  });
 });
 
 for (const [label, handler, Model] of [
@@ -114,6 +136,9 @@ for (const [label, handler, Model] of [
         { limit: "20abc" },
         { limit: "1000000" },
         { limit: "101" },
+        { page: "502", limit: "20" },
+        { page: "1000000", limit: "100" },
+        { page: "9007199254740991", limit: "20" },
       ]) {
         const res = await invokeHandler(handler, query);
         assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(query)}`);
