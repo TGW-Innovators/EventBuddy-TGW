@@ -2,9 +2,12 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import api from '../../services/api';
 import toast from 'react-hot-toast';
 import {
+  applyAnnouncementDelete,
+  applyAnnouncementUpdate,
   mergeLiveAnnouncement,
   mergeFetchedAnnouncements,
   subscribeToEventAnnouncements,
+  subscribeToEventAnnouncementChanges,
 } from '../../utils/announcementFeed';
 
 const AnnouncementsFeed = ({ eventId, isOrganizer, socket }) => {
@@ -55,6 +58,17 @@ const AnnouncementsFeed = ({ eventId, isOrganizer, socket }) => {
         liveArrivalsRef.current.push(announcement);
       }
       setAnnouncements((current) => mergeLiveAnnouncement(current, announcement));
+    });
+  }, [socket, eventId]);
+
+  useEffect(() => {
+    return subscribeToEventAnnouncementChanges(socket, eventId, {
+      onUpdated: (announcement) => {
+        setAnnouncements((current) => applyAnnouncementUpdate(current, announcement));
+      },
+      onDeleted: (payload) => {
+        setAnnouncements((current) => applyAnnouncementDelete(current, payload));
+      },
     });
   }, [socket, eventId]);
 

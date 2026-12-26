@@ -169,6 +169,13 @@ const getAnnouncementEmailRecipients = async (
   return Array.from(recipientMap.values());
 };
 
+const getAnnouncementRoom = (eventId, visibleTo) =>
+  visibleTo === "registered"
+    ? `event_${eventId}_registered`
+    : visibleTo === "shortlisted"
+    ? `event_${eventId}_shortlisted`
+    : `event_${eventId}_public`;
+
 // @route   GET /api/announcements/event/:eventId
 // @desc    Get announcements for an event, strictly filtered by user's audience qualification
 router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
@@ -486,6 +493,7 @@ router.put(
         );
       }
 
+      const previousVisibility = announcement.visibleTo;
       const { title, body, priority, isPinned, visibleTo } = req.body;
       if (title !== undefined) announcement.title = title.trim();
       if (body !== undefined) announcement.body = body.trim();
@@ -505,6 +513,27 @@ router.put(
 
       await announcement.save();
       await announcement.populate("author", "name avatar role");
+
+      try {
+        const { getIO } = require("../socket");
+        const io = getIO();
+        if (io) {
+          const eventId = String(announcement.event?._id || announcement.event);
+          const oldRoom = getAnnouncementRoom(eventId, previousVisibility);
+          const newRoom = getAnnouncementRoom(eventId, announcement.visibleTo);
+
+          if (oldRoom !== newRoom) {
+            io.to(oldRoom).except(newRoom).emit("announcement_deleted", {
+              _id: String(announcement._id),
+              event: eventId,
+            });
+          }
+          io.to(newRoom).emit("announcement_updated", announcement);
+        }
+      } catch (sErr) {
+        console.error("Socket update announcement error:", sErr);
+      }
+
       res.status(200).json({ success: true, announcement });
     } catch (err) {
       next(err);
@@ -532,7 +561,25 @@ router.delete(
         );
       }
 
+      const eventId = String(announcement.event?._id || announcement.event);
+      const announcementId = String(announcement._id);
+      const targetRoom = getAnnouncementRoom(eventId, announcement.visibleTo);
+
       await announcement.deleteOne();
+
+      try {
+        const { getIO } = require("../socket");
+        const io = getIO();
+        if (io) {
+          io.to(targetRoom).emit("announcement_deleted", {
+            _id: announcementId,
+            event: eventId,
+          });
+        }
+      } catch (sErr) {
+        console.error("Socket delete announcement error:", sErr);
+      }
+
       res.status(200).json({ success: true, message: "Announcement deleted." });
     } catch (err) {
       next(err);
