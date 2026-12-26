@@ -2,6 +2,12 @@ import React, { useState, useEffect } from "react";
 import { Megaphone, X, Send, AlertTriangle, Info, Bell, Sparkles } from "lucide-react";
 import api from "../../services/api";
 import { toast } from "react-hot-toast";
+import {
+  ANNOUNCEMENT_LIVE_EVENT,
+  ANNOUNCEMENT_UPDATED_EVENT,
+  ANNOUNCEMENT_DELETED_EVENT,
+  isPersistedAnnouncementForEvent,
+} from "../../utils/announcementFeed";
 
 const PRESET_TEMPLATES = [
   { label: "15m Left in Round", title: "15 Minutes Left in Round!", priority: "warning" },
@@ -40,11 +46,25 @@ const LiveAnnouncementBanner = ({ eventId, isOrganizer, socket }) => {
   const [visibleTo, setVisibleTo] = useState("all");
   const [isPosting, setIsPosting] = useState(false);
 
-  // Listen for live announcements emitted from Socket
+  // Reset dismiss state whenever the active banner is cleared.
+  useEffect(() => {
+    if (!activeAnnouncement) {
+      setIsDismissed(false);
+    }
+  }, [activeAnnouncement]);
+
+  // Listen for live announcements, updates, and deletions emitted from Socket
   useEffect(() => {
     if (!socket) return;
 
     const handleLiveAnnouncement = (announcement) => {
+      if (
+        eventId &&
+        announcement?.event != null &&
+        !isPersistedAnnouncementForEvent(announcement, eventId)
+      ) {
+        return;
+      }
       setActiveAnnouncement(announcement);
       setIsDismissed(false);
       if (announcement.priority === "urgent") {
@@ -70,11 +90,29 @@ const LiveAnnouncementBanner = ({ eventId, isOrganizer, socket }) => {
       );
     };
 
-    socket.on("announcement_live", handleLiveAnnouncement);
-    return () => {
-      socket.off("announcement_live", handleLiveAnnouncement);
+    const handleAnnouncementUpdated = (announcement) => {
+      if (!isPersistedAnnouncementForEvent(announcement, eventId)) return;
+      setActiveAnnouncement((current) =>
+        current && String(current._id) === String(announcement._id) ? announcement : current
+      );
     };
-  }, [socket]);
+
+    const handleAnnouncementDeleted = (payload) => {
+      if (!isPersistedAnnouncementForEvent(payload, eventId)) return;
+      setActiveAnnouncement((current) =>
+        current && String(current._id) === String(payload._id) ? null : current
+      );
+    };
+
+    socket.on(ANNOUNCEMENT_LIVE_EVENT, handleLiveAnnouncement);
+    socket.on(ANNOUNCEMENT_UPDATED_EVENT, handleAnnouncementUpdated);
+    socket.on(ANNOUNCEMENT_DELETED_EVENT, handleAnnouncementDeleted);
+    return () => {
+      socket.off(ANNOUNCEMENT_LIVE_EVENT, handleLiveAnnouncement);
+      socket.off(ANNOUNCEMENT_UPDATED_EVENT, handleAnnouncementUpdated);
+      socket.off(ANNOUNCEMENT_DELETED_EVENT, handleAnnouncementDeleted);
+    };
+  }, [socket, eventId]);
 
   const handleApplyTemplate = (tpl) => {
     setTitle(tpl.title);

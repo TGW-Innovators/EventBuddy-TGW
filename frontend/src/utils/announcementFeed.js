@@ -13,6 +13,8 @@
  */
 
 export const ANNOUNCEMENT_LIVE_EVENT = "announcement_live";
+export const ANNOUNCEMENT_UPDATED_EVENT = "announcement_updated";
+export const ANNOUNCEMENT_DELETED_EVENT = "announcement_deleted";
 
 function idOf(value) {
   if (value == null) return null;
@@ -78,6 +80,62 @@ export function mergeFetchedAnnouncements(fetched = [], liveArrivals = []) {
     result = mergeLiveAnnouncement(result, announcement);
   }
   return result;
+}
+
+/**
+ * Applies a live update to the feed, replacing an existing announcement or
+ * inserting it if the viewer just became eligible via an audience change.
+ */
+export function applyAnnouncementUpdate(current = [], updated) {
+  const key = idOf(updated);
+  if (key === null) return current;
+  const list = Array.isArray(current) ? current : [];
+  const exists = list.some((item) => idOf(item) === key);
+  const next = exists
+    ? list.map((item) => (idOf(item) === key ? updated : item))
+    : [...list, updated];
+  return next.sort(compareAnnouncements);
+}
+
+/**
+ * Removes a deleted or newly unauthorized announcement from the feed.
+ */
+export function applyAnnouncementDelete(current = [], deleted) {
+  const key = idOf(deleted);
+  if (key === null) return current;
+  const list = Array.isArray(current) ? current : [];
+  const next = list.filter((item) => idOf(item) !== key);
+  return next.length === list.length ? list : next;
+}
+
+/**
+ * Subscribes to live announcement update and delete notifications for one event.
+ */
+export function subscribeToEventAnnouncementChanges(
+  socket,
+  eventId,
+  { onUpdated, onDeleted } = {}
+) {
+  if (!socket || !eventId || eventId === "undefined") return () => {};
+
+  const handleUpdated = (announcement) => {
+    if (typeof onUpdated === "function" && isPersistedAnnouncementForEvent(announcement, eventId)) {
+      onUpdated(announcement);
+    }
+  };
+
+  const handleDeleted = (payload) => {
+    if (typeof onDeleted === "function" && isPersistedAnnouncementForEvent(payload, eventId)) {
+      onDeleted(payload);
+    }
+  };
+
+  socket.on(ANNOUNCEMENT_UPDATED_EVENT, handleUpdated);
+  socket.on(ANNOUNCEMENT_DELETED_EVENT, handleDeleted);
+  return () => {
+    socket.off(ANNOUNCEMENT_UPDATED_EVENT, handleUpdated);
+    socket.off(ANNOUNCEMENT_DELETED_EVENT, handleDeleted);
+  };
 }
 
 /**

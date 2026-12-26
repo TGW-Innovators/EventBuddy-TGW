@@ -2,10 +2,15 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
   ANNOUNCEMENT_LIVE_EVENT,
+  ANNOUNCEMENT_UPDATED_EVENT,
+  ANNOUNCEMENT_DELETED_EVENT,
+  applyAnnouncementDelete,
+  applyAnnouncementUpdate,
   isPersistedAnnouncementForEvent,
   mergeLiveAnnouncement,
   mergeFetchedAnnouncements,
   subscribeToEventAnnouncements,
+  subscribeToEventAnnouncementChanges,
 } from "../src/utils/announcementFeed.js";
 
 function createFakeSocket() {
@@ -130,5 +135,59 @@ describe("Announcement feed live updates (#196)", () => {
     assert.doesNotThrow(() => subscribeToEventAnnouncements(null, EVENT_ID, () => {})());
     subscribeToEventAnnouncements(socket, "undefined", () => {});
     assert.equal(socket.listenerCount(ANNOUNCEMENT_LIVE_EVENT), 0);
+  });
+
+  test("applyAnnouncementUpdate replaces existing items, re-sorts on pin changes, and inserts widened announcements", () => {
+    const current = [
+      announcement("a1", { isPinned: false, createdAt: "2026-01-01T08:00:00Z" }),
+      announcement("a2", { isPinned: false, createdAt: "2026-01-01T09:00:00Z" }),
+    ];
+
+    const updated = applyAnnouncementUpdate(current, {
+      ...current[0],
+      title: "Pinned now",
+      isPinned: true,
+    });
+    assert.deepEqual(updated.map((a) => a._id), ["a1", "a2"]);
+    assert.equal(updated[0].title, "Pinned now");
+
+    const widened = applyAnnouncementUpdate(
+      updated,
+      announcement("a3", { isPinned: false, createdAt: "2026-01-01T10:00:00Z" })
+    );
+    assert.deepEqual(widened.map((a) => a._id), ["a1", "a3", "a2"]);
+  });
+
+  test("applyAnnouncementDelete removes matching items and leaves array unchanged when missing", () => {
+    const current = [
+      announcement("a1", { createdAt: "2026-01-01T08:00:00Z" }),
+      announcement("a2", { createdAt: "2026-01-01T09:00:00Z" }),
+    ];
+
+    assert.strictEqual(applyAnnouncementDelete(current, { _id: "missing", event: EVENT_ID }), current);
+    const remaining = applyAnnouncementDelete(current, { _id: "a1", event: EVENT_ID });
+    assert.deepEqual(remaining.map((a) => a._id), ["a2"]);
+  });
+
+  test("subscribeToEventAnnouncementChanges filters by event and cleans up listeners", () => {
+    const socket = createFakeSocket();
+    const updates = [];
+    const deletes = [];
+    const unsubscribe = subscribeToEventAnnouncementChanges(socket, EVENT_ID, {
+      onUpdated: (a) => updates.push(a._id),
+      onDeleted: (d) => deletes.push(d._id),
+    });
+
+    socket.emit(ANNOUNCEMENT_UPDATED_EVENT, announcement("u1"));
+    socket.emit(ANNOUNCEMENT_UPDATED_EVENT, announcement("other", { event: "event-2" }));
+    socket.emit(ANNOUNCEMENT_DELETED_EVENT, { _id: "d1", event: EVENT_ID });
+    socket.emit(ANNOUNCEMENT_DELETED_EVENT, { _id: "other-d", event: "event-2" });
+
+    assert.deepEqual(updates, ["u1"]);
+    assert.deepEqual(deletes, ["d1"]);
+
+    unsubscribe();
+    assert.equal(socket.listenerCount(ANNOUNCEMENT_UPDATED_EVENT), 0);
+    assert.equal(socket.listenerCount(ANNOUNCEMENT_DELETED_EVENT), 0);
   });
 });
