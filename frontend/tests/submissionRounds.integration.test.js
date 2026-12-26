@@ -44,7 +44,7 @@ test("EventSubmit rounds loading keeps drafts safe on failure and validates on s
         },
         load(id) {
           if (id === "\0submission-toast-spy") {
-            return "const push = (...args) => globalThis.submissionTestToasts.push(args); export const toast = Object.assign(push, { success: push, error: push, custom: push });";
+            return "const push = (...args) => globalThis.submissionTestToasts.push(args); export const toast = Object.assign(push, { success: push, error: push, custom: push }); export default toast;";
           }
           if (id === "\0submission-navbar-stub") return "export default function Navbar() { return null; }";
         },
@@ -80,7 +80,7 @@ test("EventSubmit rounds loading keeps drafts safe on failure and validates on s
     const error = stdout.match(/<pre id="submission-rounds-test-error">([^<]*)<\/pre>/);
     assert.ok(match, "browser did not complete integration scenarios: " + (error?.[1] ? decodeURIComponent(error[1]) : stderr.slice(-2000)));
     const results = JSON.parse(decodeURIComponent(match[1]));
-    assert.equal(results.length, 6, "all integration scenarios must execute");
+    assert.equal(results.length, 7, "all integration scenarios must execute");
     for (const result of results) {
       await t.test(result.name, () => assert.equal(result.passed, true, result.error));
     }
