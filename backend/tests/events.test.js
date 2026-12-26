@@ -289,3 +289,34 @@ describe("Event maxParticipants capacity validation", () => {
     }
   });
 });
+
+describe("Event team-size validation", () => {
+  function eventWithTeamSizes(overrides = {}) {
+    return new Event({
+      organizer: "507f1f77bcf86cd799439011",
+      title: "Team Size Check Event",
+      description: "Event used to validate team size rules.",
+      eventStart: new Date("2026-12-01T09:00:00.000Z"),
+      eventEnd: new Date("2026-12-03T18:00:00.000Z"),
+      ...overrides,
+    });
+  }
+
+  test("accepts one-member teams and the maximum of eight members", async () => {
+    await eventWithTeamSizes({ minTeamSize: 1, maxTeamSize: 8 }).validate();
+  });
+
+  test("rejects a maximum team size above eight", async () => {
+    const error = await eventWithTeamSizes({ maxTeamSize: 9 }).validate().then(
+      () => null,
+      (err) => err
+    );
+    assert.ok(error);
+    assert.ok(error.errors.maxTeamSize);
+    assert.match(error.errors.maxTeamSize.message, /cannot exceed 8/);
+  });
+
+  test("allows disabled team participation without team-size configuration", async () => {
+    await eventWithTeamSizes({ allowTeam: false, minTeamSize: undefined, maxTeamSize: undefined }).validate();
+  });
+});

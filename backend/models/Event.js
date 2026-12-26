@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { MAX_TEAM_SIZE } = require("../constants/teamSize");
 
 const eventSchema = new mongoose.Schema(
   {
@@ -104,8 +105,8 @@ const eventSchema = new mongoose.Schema(
     },
     minTeamSize: {
   type: Number,
-  default: 2,
-  min: [2, "Minimum team size must be at least 2"],
+  default: 1,
+  min: [1, "Minimum team size must be at least 1"],
   validate: {
     validator: Number.isInteger,
     message: "Minimum team size must be a whole number",
@@ -114,7 +115,8 @@ const eventSchema = new mongoose.Schema(
 maxTeamSize: {
   type: Number,
   default: 4,
-  min: [2, "Maximum team size must be at least 2"],
+  min: [1, "Maximum team size must be at least 1"],
+  max: [MAX_TEAM_SIZE, `Maximum team size cannot exceed ${MAX_TEAM_SIZE}`],
   validate: {
     validator: Number.isInteger,
     message: "Maximum team size must be a whole number",
