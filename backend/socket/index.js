@@ -9,6 +9,7 @@ const Community = require("../models/Community");
 const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
 
+const { createRoomReliability } = require("./roomReliability");
 let io = null;
 
 const getSocketUser = (socket) => socket?.user || socket?.data?.user || null;
@@ -50,6 +51,7 @@ const configureRedisAdapter = async (socketServer, redisUrl) => {
     await Promise.all([pubClient.connect(), subClient.connect()]);
     socketServer.adapter(createRedisAdapter(pubClient, subClient));
     socketServer.redisClients = [pubClient, subClient];
+    socketServer.roomReliability = createRoomReliability(pubClient);
     console.log("[Socket.io] Redis adapter connected; cross-instance sync enabled.");
     return true;
   } catch (error) {
@@ -1220,6 +1222,77 @@ const initSocket = (httpServer) => {
   });
 
   io.on("connection", (socket) => {
+    const trackedRooms = new Set();
+    let heartbeatRunning = false;
+    const refreshPresence = async () => {
+      if (heartbeatRunning || !io.roomReliability || !socket.connected) return;
+      heartbeatRunning = true;
+      try {
+        const rooms = new Set([...socket.rooms].filter(room => room.startsWith("channel_")));
+        for (const room of trackedRooms) {
+          if (!rooms.has(room)) {
+            await io.roomReliability.leave(room, socket.id);
+            trackedRooms.delete(room);
+          }
+        }
+        for (const room of rooms) {
+          if (!socket.connected || !socket.rooms.has(room)) continue;
+          trackedRooms.add(room);
+          await io.roomReliability.presence(room, socket.id);
+          if (!socket.connected || !socket.rooms.has(room)) {
+            await io.roomReliability.leave(room, socket.id);
+            trackedRooms.delete(room);
+          }
+        }
+      } catch (error) {
+        console.error("[Socket.io] Presence refresh failed:", error.message);
+      } finally {
+        heartbeatRunning = false;
+      }
+    };
+    const presenceTimer = setInterval(refreshPresence, 30000);
+    presenceTimer.unref();
+    socket.use(async (packet, next) => {
+      if (!io.roomReliability || !["typing", "stop_typing", "announcement_push"].includes(packet[0]) || !socket.user) return next();
+      let result;
+      try {
+        result = await io.roomReliability.limit(String(socket.user._id));
+      } catch {
+        result = { success: false, code: "SERVICE_UNAVAILABLE" };
+      }
+      if (result.success) return next();
+      const ack = packet[packet.length - 1];
+      if (typeof ack === "function") ack(result);
+      else socket.emit("socket_error", result);
+    });
+    socket.on("channel_replay", async (data, ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const access = await verifyCommunityChannelAccess(data?.communityId, data?.channelId, socket.user);
+        if (!access.allowed) return ack({ success: false, code: "FORBIDDEN" });
+        if (!io.roomReliability) return ack({ success: false, code: "SERVICE_UNAVAILABLE" });
+        const limit = await io.roomReliability.limit(String(socket.user._id));
+        if (!limit.success) return ack(limit);
+        const room = `channel_${data.communityId}_${data.channelId}`;
+        const result = await io.roomReliability.replay(room, data.cursor);
+        ack({ success: true, ...result });
+      } catch {
+        ack({ success: false, code: "REPLAY_UNAVAILABLE" });
+      }
+    });
+    socket.on("channel_presence", async (data, ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const access = await verifyCommunityChannelAccess(data?.communityId, data?.channelId, socket.user);
+        if (!access.allowed) return ack({ success: false, code: "FORBIDDEN" });
+        if (!io.roomReliability) return ack({ success: false, code: "SERVICE_UNAVAILABLE" });
+        const room = `channel_${data.communityId}_${data.channelId}`;
+        await refreshPresence();
+        ack({ success: true, connections: await io.roomReliability.presence(room) });
+      } catch {
+        ack({ success: false, code: "SERVICE_UNAVAILABLE" });
+      }
+    });
     // Register a private room so any replica can locate this verified user socket.
     socket.userRoomReady = socket.data.user?._id
       ? Promise.resolve(socket.join(userRoom(socket.data.user._id)))
@@ -1355,8 +1428,9 @@ const initSocket = (httpServer) => {
         }
 
         const roomName = `channel_${communityId}_${channelId}`;
-        socket.join(roomName);
-        socket.join(`community_${communityId}`);
+        await socket.join(roomName);
+        await socket.join(`community_${communityId}`);
+        await refreshPresence();
 
         // Bind verified channel room to socket authorization state
         socket.authorizedChannels.add(roomName);
@@ -1619,6 +1693,10 @@ const initSocket = (httpServer) => {
     });
 
     socket.on("disconnect", () => {
+      clearInterval(presenceTimer);
+      for (const room of trackedRooms) {
+        io.roomReliability?.leave(room, socket.id).catch(() => {});
+      }
       // Clean up authorized channel subscriptions on disconnect
       if (socket.authorizedChannels) {
         socket.authorizedChannels.clear();
@@ -1636,6 +1714,20 @@ const initSocket = (httpServer) => {
   return io;
 };
 
+async function emitReplayable(room, event, payload) {
+  if (!io) return;
+  let cursor = null;
+  if (io.roomReliability) {
+    try {
+      cursor = await io.roomReliability.append(room, event, payload);
+    } catch (error) {
+      console.error("[Socket.io] Replay persistence failed:", error.message);
+    }
+  }
+  io.to(room).emit(event, payload);
+  if (cursor) io.to(room).emit("channel_replay_event", { room, cursor, event, payload });
+}
+
 const getIO = () => {
   return io;
 };
@@ -1643,6 +1735,7 @@ const getIO = () => {
 module.exports = {
   initSocket,
   getIO,
+  emitReplayable,
   verifyEventOwnership,
   verifyEventAccess,
   verifyCommunityChannelAccess,

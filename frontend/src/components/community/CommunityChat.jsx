@@ -8,6 +8,7 @@ import api from "../../services/api";
 import { getPollAvailability } from "../../utils/pollStatus.js";
 import { AuthContext } from "../../context/AuthContext";
 import { getSocket } from "../../services/socket";
+import { createChannelReplay } from "../../utils/channelReplay.js";
 import { toast } from "react-hot-toast";
 import {
   DEFAULT_CHAT_PAGE_SIZE,
@@ -108,17 +109,6 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     const socket = getSocket();
     socketRef.current = socket;
 
-    const joinChannelRoom = () => {
-      socket.emit("join_channel", {
-        communityId: community._id,
-        channelId: activeChannel,
-      });
-    };
-    joinChannelRoom();
-
-    // Fetch latest messages & polls for this channel
-    fetchChannelData(community._id, activeChannel, requestId);
-
     // Socket Event Handlers
     const handleSocketError = (err) => {
       console.warn("[CommunityChat] Socket error:", err?.message);
@@ -159,8 +149,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
 
     const handlePollCreated = (poll) => {
       if (poll.channel === activeChannel) {
-        setPolls((prev) => [poll, ...prev]);
-        toast("📊 New interactive poll created in channel!");
+        setPolls((prev) => prev.some((p) => p._id === poll._id) ? prev.map((p) => p._id === poll._id ? poll : p) : [poll, ...prev]);
       }
     };
 
@@ -184,7 +173,23 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       }
     };
 
-    socket.on("connect", joinChannelRoom);
+    const stopReplay = createChannelReplay({
+      socket,
+      channel: { communityId: community._id, channelId: activeChannel },
+      storage: window.localStorage,
+      key: `eventbuddy:cursor:${user?.id}:${community._id}:${activeChannel}`,
+      refresh: () => fetchChannelData(community._id, activeChannel, requestId),
+      apply: ({ event, payload }) => {
+        if (event === "chat_message") handleNewMessage(payload);
+        if (event === "message_reaction") handleReaction(payload);
+        if (event === "poll_created") handlePollCreated(payload);
+        if (event === "poll_voted") handlePollVoted(payload);
+      },
+      onError: () => {
+        void fetchChannelData(community._id, activeChannel, requestId);
+      },
+    });
+    if (!socket.connected) void fetchChannelData(community._id, activeChannel, requestId);
     socket.on("socket_error", handleSocketError);
     socket.on("access_revoked", handleAccessRevoked);
     socket.on("chat_message", handleNewMessage);
@@ -204,7 +209,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         communityId: community._id,
         channelId: activeChannel,
       });
-      socket.off("connect", joinChannelRoom);
+      stopReplay();
       socket.off("socket_error", handleSocketError);
       socket.off("access_revoked", handleAccessRevoked);
       socket.off("chat_message", handleNewMessage);
