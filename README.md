@@ -37,6 +37,7 @@ EventBuddy addresses these operational challenges by consolidating the entire ev
 - **Event Lifecycle Tracking**: Support for `draft`, `published`, `ongoing`, `completed`, and `cancelled` states.
 - **Multi-Track Competitions**: Create specialized tracks (e.g., AI/ML, Web3, FinTech) with custom problem statements.
 - **Multi-Stage Rounds**: Configure sequential rounds (e.g., Idea Submission, Prototype, Grand Finale) with individual deadlines. Participants and teams can submit once per round; submissions not tied to a round are limited to one per event.
+- **Live Team Monitoring**: [Load registrations and submissions separately](docs/monitoring-pages.png). Load all pages of both lists to filter confirmed teams without submissions.
 - **Banner Customization**: Organizer banner uploads with server-side magic-byte image validation.
 
 ### Registration & Team Formation
