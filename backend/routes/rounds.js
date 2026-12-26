@@ -1167,6 +1167,16 @@ router.delete(
         return next(new AppError("Not authorized to delete this round.", 403));
       }
 
+      const linkedSubmissions = await Submission.countDocuments({ round: round._id });
+      if (linkedSubmissions > 0) {
+        return next(
+          new AppError(
+            `Cannot delete round "${round.name || round._id}" because ${linkedSubmissions} submission(s) reference it.`,
+            409
+          )
+        );
+      }
+
       await round.deleteOne();
       notifyRoundsChanged(round.event._id);
       res.status(200).json({ success: true, message: "Round deleted successfully." });
