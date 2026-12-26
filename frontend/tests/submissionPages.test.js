@@ -103,3 +103,17 @@ test("a failed registration continuation can be retried without duplicating team
   assert.equal(retry.teams.length, 21);
   assert.equal(retry.submissionFailed, false);
 });
+
+test("zero totals count as complete only after both requests succeed", async () => {
+  const initial = { currentPage: 0, totalPages: 0, totalCount: 0 };
+  const api = { get: async url => ({ data: {
+    success: true, currentPage: 1, totalPages: 0, totalCount: 0,
+    [url.split("/")[1]]: [],
+  } }) };
+  const empty = await loadMonitoringPage(api, "event");
+  assert.equal(monitoringComplete(initial, empty.pagination), false);
+  assert.equal(monitoringComplete(empty.registrationPagination, initial), false);
+  assert.equal(monitoringComplete(empty.registrationPagination, empty.pagination), true);
+  assert.deepEqual(empty.teams, []);
+  assert.deepEqual(empty.rows, []);
+});
