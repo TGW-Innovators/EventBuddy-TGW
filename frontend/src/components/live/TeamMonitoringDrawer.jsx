@@ -9,7 +9,7 @@ import api from "../../services/api";
 import { toast } from "react-hot-toast";
 
 import SubmissionLoadMore from "../features/SubmissionLoadMore";
-import { loadMonitoringPage } from "../../utils/submissionPages.js";
+import { loadMonitoringPage, monitoringComplete } from "../../utils/submissionPages.js";
 
 const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose }) => {
   const [teams, setTeams] = useState([]);
@@ -18,7 +18,8 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
   const [pagination, setPagination] = useState({ currentPage: 0, totalPages: 0, totalCount: 0 });
   const [loadingMore, setLoadingMore] = useState(false);
   const requestRef = useRef(0);
-  const complete = pagination.currentPage > 0 && pagination.currentPage >= pagination.totalPages;
+  const [roster, setRoster] = useState({ currentPage: 0, totalPages: 0, totalCount: 0 });
+  const complete = monitoringComplete(roster, pagination);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -36,6 +37,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
   useEffect(() => {
     if (isOpen && eventId) {
       setTeams([]);
+      setRoster({ currentPage: 0, totalPages: 0, totalCount: 0 });
       setRegistrationFailed(false);
       setStatusFilter("all");
       setSubmissions([]);
@@ -47,14 +49,15 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
     return () => { requestRef.current++; };
   }, [isOpen, eventId]);
 
-  const fetchTeamsAndSubmissions = async (page = 1) => {
+  const fetchTeamsAndSubmissions = async (registrationPage = 1, submissionPage = 1) => {
     const request = ++requestRef.current;
     setLoadingMore(true);
-    if (page === 1) setIsLoading(true);
+    if (registrationPage === 1 && submissionPage === 1) setIsLoading(true);
     try {
-      const result = await loadMonitoringPage(api, eventId, page, submissions);
+      const result = await loadMonitoringPage(api, eventId, { registrationPage, submissionPage, teams, submissions });
       if (request !== requestRef.current) return;
-      if (page === 1) setRegistrationFailed(result.registrationFailed);
+      if (registrationPage === 1) setRegistrationFailed(result.registrationFailed);
+      if (result.registrationPagination) setRoster(result.registrationPagination);
       if (result.teams) setTeams(result.teams);
       if (result.rows) {
         setSubmissions(result.rows);
@@ -138,11 +141,16 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
               </button>
             </div>
 
+            {roster.currentPage > 0 && (
+              <SubmissionLoadMore label="registrations" page={roster.currentPage} totalPages={roster.totalPages}
+                totalCount={roster.totalCount} count={teams.length} loading={loadingMore}
+                onLoadMore={() => fetchTeamsAndSubmissions(roster.currentPage + 1, null)} />
+            )}
             <SubmissionLoadMore page={pagination.currentPage} totalPages={pagination.totalPages}
               totalCount={pagination.totalCount} count={submissions.length} loading={loadingMore}
-              onLoadMore={() => fetchTeamsAndSubmissions(pagination.currentPage + 1)} />
-            {!complete && <p role="status" className="text-xs text-slate-400">Submission status is incomplete until all pages are loaded. Confirmed-without-submission filtering is available after loading all pages.</p>}
-            {!loadingMore && pagination.currentPage === 0 && <button type="button" onClick={() => fetchTeamsAndSubmissions()}>Retry loading teams and submissions</button>}
+              onLoadMore={() => fetchTeamsAndSubmissions(null, pagination.currentPage + 1)} />
+            {!complete && <p role="status" className="text-xs text-slate-400">Load all registration and submission pages to filter confirmed teams without submissions.</p>}
+            {!loadingMore && pagination.currentPage === 0 && <button type="button" onClick={() => fetchTeamsAndSubmissions(null, 1)}>Retry submissions</button>}
             {/* Search & Filter bar */}
             <div className="flex flex-col sm:flex-row items-center gap-2">
               <div className="relative flex-1 w-full">
@@ -184,7 +192,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
             ) : registrationFailed ? (
               <div className="space-y-3">
                 <p role="status">Registrations unavailable. Showing loaded submissions instead.</p>
-                <button type="button" disabled={loadingMore} onClick={() => fetchTeamsAndSubmissions(1)}>Retry registrations and submissions</button>
+                <button type="button" disabled={loadingMore} onClick={() => fetchTeamsAndSubmissions(1, null)}>Retry registrations</button>
                 {submissions.map(sub => (
                   <button key={sub._id} type="button" className="block w-full text-left p-3 border border-white/10 rounded-xl" onClick={() => setPreviewSubmission(sub)}>
                     {sub.projectName || sub.title || sub.teamName || "Submission"} — Preview deliverable
@@ -284,7 +292,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
 
           {/* Footer stats */}
           <div className="border-t border-white/10 pt-4 flex items-center justify-between text-xs text-slate-400 font-mono">
-            <span>Total Teams: {teams.length}</span>
+            <span>Total Teams: {roster.currentPage ? roster.totalCount : "—"}</span>
             <span>Submissions: {pagination.totalCount}</span>
           </div>
 
