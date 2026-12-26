@@ -69,7 +69,7 @@ export function resolveRoundIdForDraft(roundId, rounds = []) {
 /**
  * Interpret a settled rounds request. A rejected request or an unsuccessful
  * response is not a successfully loaded empty rounds list, so callers must
- * keep round validation and draft persistence gated until loaded is true.
+ * not validate a saved round choice until loaded is true.
  */
 export function resolveRoundsLoadResult(result) {
   if (!result || result.status !== "fulfilled") {
