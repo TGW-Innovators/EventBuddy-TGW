@@ -8,11 +8,32 @@ import Modal from "../components/ui/Modal";
 import api from "../services/api";
 import { toast } from "react-hot-toast";
 import { Users, Calendar, FolderOpen, Shield, Settings, UserCheck } from "lucide-react";
+import {
+  buildAdminUsersQuery,
+  mergeAdminUserPage,
+} from "../utils/adminUsers";
+
+const ROLE_FILTERS = [
+  { value: "", label: "All roles" },
+  { value: "participant", label: "Participant" },
+  { value: "organizer", label: "Organizer" },
+  { value: "judge", label: "Judge" },
+  { value: "admin", label: "Admin" },
+];
 
 const AdminDashboard = () => {
   const [stats, setStats] = useState(null);
   const [usersList, setUsersList] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
+  const [roleInput, setRoleInput] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
+  const [appliedRole, setAppliedRole] = useState("");
+  const [usersPage, setUsersPage] = useState(1);
+  const [usersTotalCount, setUsersTotalCount] = useState(0);
+  const [usersHasMore, setUsersHasMore] = useState(false);
 
   // Role Edit States
   const [selectedUser, setSelectedUser] = useState(null);
@@ -23,20 +44,52 @@ const AdminDashboard = () => {
     fetchAdminData();
   }, []);
 
+  const fetchUsers = async ({ page = 1, append = false, search = appliedSearch, role = appliedRole } = {}) => {
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      setUsersLoading(true);
+    }
+    try {
+      const usersRes = await api.get("/admin/users", {
+        params: buildAdminUsersQuery({ page, search, role }),
+      });
+      const incoming = usersRes.data.users || [];
+      setUsersList((prev) => (append ? mergeAdminUserPage(prev, incoming) : incoming));
+      setUsersPage(usersRes.data.currentPage || page);
+      setUsersTotalCount(usersRes.data.totalCount ?? incoming.length);
+      setUsersHasMore(Boolean(usersRes.data.hasMore));
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to retrieve administrator user directory.");
+    } finally {
+      setUsersLoading(false);
+      setLoadingMore(false);
+    }
+  };
+
   const fetchAdminData = async () => {
     setLoading(true);
     try {
-      const [statsRes, usersRes] = await Promise.all([
-        api.get("/admin/stats"),
-        api.get("/admin/users")
-      ]);
+      const statsRes = await api.get("/admin/stats");
       setStats(statsRes.data.stats);
-      setUsersList(usersRes.data.users);
+      await fetchUsers({ page: 1, search: "", role: "" });
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to retrieve administrator dashboard data.");
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleApplyFilters = (e) => {
+    e.preventDefault();
+    setAppliedSearch(searchInput);
+    setAppliedRole(roleInput);
+    fetchUsers({ page: 1, search: searchInput, role: roleInput });
+  };
+
+  const handleLoadMoreUsers = () => {
+    if (loadingMore || !usersHasMore) return;
+    fetchUsers({ page: usersPage + 1, append: true });
   };
 
   const handleRoleUpdateSubmit = async (e) => {
@@ -51,6 +104,9 @@ const AdminDashboard = () => {
         
         // Update local list
         setUsersList(prev => prev.map(u => u._id === selectedUser._id ? { ...u, role: selectedRole } : u));
+        if (appliedRole && appliedRole !== selectedRole) {
+          fetchUsers({ page: 1 });
+        }
         
         // Refetch stats in case admin count changed
         const statsRes = await api.get("/admin/stats");
@@ -130,8 +186,41 @@ const AdminDashboard = () => {
             <span>Platform User Registry</span>
           </h3>
 
-          {usersList.length === 0 ? (
-            <EmptyState title="No users registered" description="There are currently no accounts on the platform." />
+          <form onSubmit={handleApplyFilters} className="grid grid-cols-1 md:grid-cols-[1fr_180px_auto] gap-3">
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search by name or email"
+              className="w-full rounded-xl bg-slate-900 border border-white/15 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-primary/50"
+            />
+            <select
+              value={roleInput}
+              onChange={(e) => setRoleInput(e.target.value)}
+              className="w-full rounded-xl bg-slate-900 border border-white/15 px-4 py-2.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary/50"
+            >
+              {ROLE_FILTERS.map((option) => (
+                <option key={option.value || "all"} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <button type="submit" className="btn-primary px-4 py-2.5 text-xs font-bold">
+              Apply filters
+            </button>
+          </form>
+
+          {usersLoading ? (
+            <LoadingSpinner label="Loading user directory..." />
+          ) : usersList.length === 0 ? (
+            <EmptyState
+              title={appliedSearch || appliedRole ? "No matching users" : "No users registered"}
+              description={
+                appliedSearch || appliedRole
+                  ? "No accounts match the current search or role filter."
+                  : "There are currently no accounts on the platform."
+              }
+            />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
@@ -175,6 +264,23 @@ const AdminDashboard = () => {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+          {!usersLoading && usersList.length > 0 && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+              <span className="text-xs text-slate-400">
+                Showing {usersList.length} of {usersTotalCount} accounts
+              </span>
+              {usersHasMore && (
+                <button
+                  type="button"
+                  onClick={handleLoadMoreUsers}
+                  disabled={loadingMore}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white transition-all disabled:opacity-50"
+                >
+                  {loadingMore ? "Loading..." : "Load more users"}
+                </button>
+              )}
             </div>
           )}
         </div>
