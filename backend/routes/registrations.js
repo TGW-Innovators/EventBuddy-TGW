@@ -678,30 +678,88 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
   }
 });
 
+const DEFAULT_REGISTRATIONS_PAGE_SIZE = 10;
+const MAX_REGISTRATIONS_PAGE_SIZE = 50;
+
+function parsePaginationParam(raw, name, { defaultValue, max } = {}) {
+  if (raw === undefined || raw === "") return { value: defaultValue };
+  if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) {
+    return { error: `${name} must be a positive integer.` };
+  }
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    return { error: `${name} must be at least 1.` };
+  }
+  if (max !== undefined && parsed > max) {
+    return { error: `${name} must not exceed ${max}.` };
+  }
+  return { value: parsed };
+}
+
+function myRegistrationsFilter(user) {
+  const userId = user.id || user._id;
+  const email = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
+  return {
+    $or: [
+      { participant: userId },
+      {
+        teamMembers: {
+          $elemMatch: {
+            status: "accepted",
+            $or: [{ user: userId }, ...(email ? [{ email }] : [])],
+          },
+        },
+      },
+    ],
+    status: { $ne: "cancelled" },
+  };
+}
+
 // @route   GET /api/registrations/my-registrations
-// @desc    List all events the logged-in participant is registered for
+// @desc    List paginated events the logged-in participant leads or joined as an accepted team member
 router.get(
   "/my-registrations",
   protect,
   authorize("participant"),
   async (req, res, next) => {
     try {
-      const registrations = await Registration.find({
-        $or: [
-          { participant: req.user.id },
-          { "teamMembers.email": req.user.email }
-        ],
-        status: { $ne: "cancelled" },
-      })
-        .populate({
-          path: "event",
-          populate: { path: "organizer", select: "name email" },
-        })
-        .sort({ registeredAt: -1 });
+      const pageParam = parsePaginationParam(req.query.page, "Page", { defaultValue: 1 });
+      if (pageParam.error) return next(new AppError(pageParam.error, 400));
+
+      const limitParam = parsePaginationParam(req.query.limit, "Limit", {
+        defaultValue: DEFAULT_REGISTRATIONS_PAGE_SIZE,
+        max: MAX_REGISTRATIONS_PAGE_SIZE,
+      });
+      if (limitParam.error) return next(new AppError(limitParam.error, 400));
+
+      const page = pageParam.value;
+      const limit = limitParam.value;
+      const skip = (page - 1) * limit;
+      const filter = myRegistrationsFilter(req.user);
+
+      const [totalCount, registrations] = await Promise.all([
+        Registration.countDocuments(filter),
+        Registration.find(filter)
+          .populate({
+            path: "event",
+            populate: { path: "organizer", select: "name email" },
+          })
+          .sort({ registeredAt: -1, _id: -1 })
+          .skip(skip)
+          .limit(limit),
+      ]);
+
+      const totalPages = totalCount === 0 ? 0 : Math.ceil(totalCount / limit);
+      const hasMore = page < totalPages;
 
       res.status(200).json({
         success: true,
         registrations,
+        totalCount,
+        totalPages,
+        currentPage: page,
+        limit,
+        hasMore,
       });
     } catch (err) {
       next(err);
@@ -917,3 +975,5 @@ router.get(
 );
 
 module.exports = router;
+module.exports.DEFAULT_REGISTRATIONS_PAGE_SIZE = DEFAULT_REGISTRATIONS_PAGE_SIZE;
+module.exports.MAX_REGISTRATIONS_PAGE_SIZE = MAX_REGISTRATIONS_PAGE_SIZE;

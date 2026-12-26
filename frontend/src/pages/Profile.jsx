@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import Navbar from "../components/layout/Navbar";
 import { AuthContext } from "../context/AuthContext";
 import api from "../services/api";
+import { profileFormValues } from "./profileEditing";
 import { toast } from "react-hot-toast";
 import {
   User, Mail, Phone, Shield, Edit2, Save, X, Calendar,
@@ -59,31 +60,42 @@ const Profile = () => {
   const [createdEvents, setCreatedEvents] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
 
-  // Populate from user state
+  const applyProfileValues = () => {
+    const values = profileFormValues(user);
+    setName(values.name);
+    setPhone(values.phone);
+    setAvatar(values.avatar);
+    setBio(values.bio);
+    setDegree(values.degree);
+    setBranch(values.branch);
+    setCollege(values.college);
+    setYearOfStudy(values.yearOfStudy);
+    setGraduationYear(values.graduationYear);
+    setCgpa(values.cgpa);
+    setOrganizationName(values.organizationName);
+    setOrganizationType(values.organizationType);
+    setDesignation(values.designation);
+    setOrganizationWebsite(values.organizationWebsite);
+    setSkills(values.skills);
+    setDomainInterests(values.domainInterests);
+    setLinkedinUrl(values.linkedinUrl);
+    setGithubUrl(values.githubUrl);
+    setPortfolioUrl(values.portfolioUrl);
+    setCity(values.city);
+    setStateName(values.stateName);
+    setCountry(values.country);
+  };
+
+  const handleCancel = () => {
+    applyProfileValues();
+    setNewSkill("");
+    setNewDomain("");
+    setIsEditing(false);
+  };
+
   useEffect(() => {
     if (user) {
-      setName(user.name || "");
-      setPhone(user.phone || "");
-      setAvatar(user.avatar || "");
-      setBio(user.bio || "");
-      setDegree(user.degree || user.course || "");
-      setBranch(user.branch || "");
-      setCollege(user.college || "");
-      setYearOfStudy(user.yearOfStudy || user.studyYear || "");
-      setGraduationYear(user.graduationYear || "");
-      setCgpa(user.cgpa || "");
-      setOrganizationName(user.organizationName || user.companyName || "");
-      setOrganizationType(user.organizationType || user.companyType || "");
-      setDesignation(user.designation || "");
-      setOrganizationWebsite(user.organizationWebsite || user.companyWebsite || "");
-      setSkills(user.skills || []);
-      setDomainInterests(user.domainInterests || []);
-      setLinkedinUrl(user.linkedinUrl || "");
-      setGithubUrl(user.githubUrl || "");
-      setPortfolioUrl(user.portfolioUrl || "");
-      setCity(user.city || "");
-      setStateName(user.state || "");
-      setCountry(user.country || "India");
+      applyProfileValues();
       fetchHistory();
     }
   }, [user]);
@@ -137,6 +149,8 @@ const Profile = () => {
 
   const handleAvatarChange = (e) => {
     const file = e.target.files?.[0];
+    // Allow selecting the same file again after a cancel.
+    e.target.value = "";
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
@@ -145,18 +159,14 @@ const Profile = () => {
     }
 
     const reader = new FileReader();
-    reader.onload = async () => {
-      const base64Avatar = reader.result;
-      setAvatar(base64Avatar);
-      try {
-        const res = await api.put("/auth/profile", { avatar: base64Avatar });
-        if (res.data?.success) {
-          toast.success("Profile photo updated!");
-          if (fetchCurrentUser) fetchCurrentUser();
-        }
-      } catch (err) {
-        toast.error("Failed to upload profile photo.");
-      }
+    reader.onload = () => {
+      // Preview only. The avatar is persisted by handleSave, so Cancel can
+      // still restore the previously saved avatar with no update request.
+      setAvatar(reader.result);
+      setIsEditing(true);
+    };
+    reader.onerror = () => {
+      toast.error("Failed to read profile photo.");
     };
     reader.readAsDataURL(file);
   };
@@ -270,7 +280,7 @@ const Profile = () => {
               {isEditing ? (
                 <>
                   <button
-                    onClick={() => setIsEditing(false)}
+                    onClick={handleCancel}
                     className="px-4 py-2.5 rounded-xl border border-white/10 hover:bg-white/5 text-xs font-bold uppercase transition-all"
                   >
                     Cancel

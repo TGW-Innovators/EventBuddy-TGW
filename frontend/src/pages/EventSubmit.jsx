@@ -11,6 +11,7 @@ import { validateSubmissionFile, submissionUploadPolicy } from "../utils/submiss
 import {
   clearSubmissionDraft,
   loadSubmissionDraft,
+  isRoundOpen,
   resolveRoundIdForDraft,
   resolveRoundsLoadResult,
   saveSubmissionDraft,
@@ -43,6 +44,13 @@ const EventSubmit = () => {
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+
+  const openRounds = rounds.filter((round) => isRoundOpen(round));
+  // A restored draft can point to a round that has closed since it was saved.
+  const closedRound = rounds.find((round) => String(round._id) === roundId && !isRoundOpen(round));
+  const closedRoundMessage = closedRound
+    ? `"${closedRound.name}" is closed. Choose another round or General Submission.`
+    : "";
 
   // Restore draft from localStorage
   useEffect(() => {
@@ -167,6 +175,11 @@ const EventSubmit = () => {
 
     if (!projectTitle.trim() || !projectDescription.trim()) {
       toast.error("Project title and description are required.");
+      return;
+    }
+
+    if (closedRound) {
+      toast.error(closedRoundMessage);
       return;
     }
 
@@ -327,19 +340,23 @@ const EventSubmit = () => {
                 </div>
               )}
 
-              {rounds.length > 0 && (
+              {(openRounds.length > 0 || closedRound) && (
                 <div>
                   <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Submission Round (Optional)</label>
                   <select
-                    value={roundId}
+                    value={closedRound ? "closed" : roundId}
                     onChange={(e) => setRoundId(e.target.value)}
                     className="w-full mt-1 bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white focus:outline-none"
                   >
+                    {closedRound && <option value="closed" disabled>Choose a round</option>}
                     <option value="">General Submission / No Specific Round</option>
-                    {rounds.map((round) => (
+                    {openRounds.map((round) => (
                       <option key={round._id} value={round._id}>{round.name}</option>
                     ))}
                   </select>
+                  {closedRound && (
+                    <p role="alert" className="mt-1 text-[11px] text-amber-400">{closedRoundMessage}</p>
+                  )}
                 </div>
               )}
             </div>

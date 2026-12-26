@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useContext } from "react";
+import React, { useState, useEffect, useContext, useRef, useCallback } from "react";
 import { useParams, Link } from "react-router-dom";
 import api from "../services/api";
+import { loadTeamMatchingData } from "../services/matchingService";
 import { AuthContext } from "../context/AuthContext";
 import { toast } from "react-hot-toast";
 import {
@@ -23,8 +24,11 @@ const TeamMatching = () => {
   const [loading, setLoading] = useState(true);
   const [myRequest, setMyRequest] = useState(null);
   const [seekers, setSeekers] = useState([]);
+  const [requestError, setRequestError] = useState(null);
+  const [seekersError, setSeekersError] = useState(null);
   const [suggestions, setSuggestions] = useState(null);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const activeControllerRef = useRef(null);
 
   // Profile form
   const [showProfileForm, setShowProfileForm] = useState(false);
@@ -39,37 +43,67 @@ const TeamMatching = () => {
   const [skillInput, setSkillInput] = useState("");
   const [lookingInput, setLookingInput] = useState("");
 
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const [myReqRes, seekersRes] = await Promise.all([
-        api.get(`/matching/event/${eventId}/my-request`),
-        api.get(`/matching/event/${eventId}/seekers`)
-      ]);
+  const resetEventState = useCallback(() => {
+    setMyRequest(null);
+    setSeekers([]);
+    setSuggestions(null);
+    setShowProfileForm(false);
+    setSkills([]);
+    setLookingFor([]);
+    setExperience("intermediate");
+    setBio("");
+    setPreferredTrack("");
+    setRequestError(null);
+    setSeekersError(null);
+  }, []);
 
-      if (myReqRes.data?.success && myReqRes.data.teamRequest) {
-        const r = myReqRes.data.teamRequest;
-        setMyRequest(r);
-        setSkills(r.skills || []);
-        setLookingFor(r.lookingFor || []);
-        setExperience(r.experience || "intermediate");
-        setBio(r.bio || "");
-        setPreferredTrack(r.preferredTrack || "");
-      }
+  const fetchData = useCallback(async ({ reset = false } = {}) => {
+    activeControllerRef.current?.abort();
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
 
-      if (seekersRes.data?.success) {
-        setSeekers(seekersRes.data.seekers);
-      }
-    } catch (err) {
-      // Silent fail on first load
-    } finally {
-      setLoading(false);
+    if (reset) {
+      resetEventState();
+    } else {
+      setRequestError(null);
+      setSeekersError(null);
     }
-  };
+    setLoading(true);
+
+    try {
+      await loadTeamMatchingData(eventId, {
+        signal: controller.signal,
+        onMyRequest: (r) => {
+          setMyRequest(r);
+          setSkills(r?.skills || []);
+          setLookingFor(r?.lookingFor || []);
+          setExperience(r?.experience || "intermediate");
+          setBio(r?.bio || "");
+          setPreferredTrack(r?.preferredTrack || "");
+        },
+        onMyRequestError: (err) => {
+          setRequestError(err?.response?.data?.message || err?.message || "Failed to load your team-seeking profile.");
+        },
+        onSeekers: (list) => {
+          setSeekers(list);
+        },
+        onSeekersError: (err) => {
+          setSeekersError(err?.response?.data?.message || err?.message || "Failed to load active team seekers.");
+        },
+      });
+    } finally {
+      if (!controller.signal.aborted && activeControllerRef.current === controller) {
+        setLoading(false);
+      }
+    }
+  }, [eventId, resetEventState]);
 
   useEffect(() => {
-    fetchData();
-  }, [eventId]);
+    fetchData({ reset: true });
+    return () => {
+      activeControllerRef.current?.abort();
+    };
+  }, [fetchData]);
 
   const handleAddSkill = (val, type) => {
     const trimmed = val.trim();
@@ -391,16 +425,41 @@ const TeamMatching = () => {
           </div>
         )}
 
+        {/* Load Errors */}
+        {(requestError || seekersError) && (
+          <div
+            role="alert"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-200"
+          >
+            <div className="space-y-1">
+              {requestError && <p>{requestError}</p>}
+              {seekersError && <p>{seekersError}</p>}
+            </div>
+            <button
+              type="button"
+              onClick={() => fetchData()}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-red-400/30 bg-red-500/20 px-3 py-1.5 font-bold uppercase tracking-wider text-red-100 hover:bg-red-500/30"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </button>
+          </div>
+        )}
+
         {/* All Seekers Directory */}
         <div className="glass-card p-6 border border-white/5 bg-white/[0.01] space-y-4">
           <div className="flex justify-between items-center">
             <h3 className="font-bold text-sm text-slate-200">Active Team Seekers ({seekers.length})</h3>
-            <button onClick={fetchData} className="p-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg text-slate-400 hover:text-white">
+            <button onClick={() => fetchData()} className="p-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg text-slate-400 hover:text-white">
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          {seekers.length === 0 ? (
+          {seekersError && seekers.length === 0 ? (
+            <div className="text-center py-12 border border-dashed border-red-500/20 rounded-2xl">
+              <p className="text-xs text-red-300">Unable to load active team seekers for this event.</p>
+            </div>
+          ) : seekers.length === 0 ? (
             <div className="text-center py-12 border border-dashed border-white/10 rounded-2xl">
               <Users className="h-10 w-10 text-slate-700 mx-auto mb-3" />
               <p className="text-xs text-slate-500">No participants are currently seeking teammates for this event.</p>

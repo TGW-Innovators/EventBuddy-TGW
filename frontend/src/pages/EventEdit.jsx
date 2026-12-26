@@ -452,7 +452,7 @@ const EventEdit = () => {
               />
             </div>
             <div className="glass-card p-6 sm:p-8">
-              <RoundManager eventId={id} />
+              <RoundManager eventId={id} isOrganizer />
             </div>
           </div>
         ) : activeTab === "settings" ? (

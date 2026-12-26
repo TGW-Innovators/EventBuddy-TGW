@@ -365,6 +365,10 @@ Discard older revisions and other rounds. Remaining milliseconds equal
 Only submissionDeadline sets the countdown. Rounds without one have no timer. Timestamp
 numbers are Unix milliseconds. Running clocks assume synchronized device time.
 
+### rounds_updated
+
+Delivered to `event_<eventId>` after a round is created, updated, or deleted through `/api/rounds`, and after a scheduled status change. The payload is `{ eventId }`. It carries no round data: refetch `GET /api/rounds/event/:eventId`, which applies the access rules.
+
 ### announcement_live
 
 Delivered to sockets in the selected event audience room. The common consumer-facing fields are `title`, `body`, `priority`, `visibleTo`, and `author`.
