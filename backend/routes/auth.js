@@ -6,6 +6,10 @@ const { AppError } = require("../utils/errorHandler");
 const passport = require("../utils/passport");
 const { sendOtpEmail, sendWelcomeEmail, sendPasswordResetEmail } = require("../utils/emailService");
 const { getDashboardPathForRole } = require("../utils/authRedirects");
+const {
+  applyCanonicalProfileFields,
+  serializeProfileContract,
+} = require("../utils/profileFields");
 const { z } = require("zod");
 const rateLimit = require("express-rate-limit");
 
@@ -789,9 +793,11 @@ router.get("/me", protect, async (req, res, next) => {
         college: req.user.college,
         yearOfStudy: req.user.yearOfStudy,
         graduationYear: req.user.graduationYear,
+        cgpa: req.user.cgpa,
         organizationName: req.user.organizationName,
         organizationType: req.user.organizationType,
         organizationWebsite: req.user.organizationWebsite,
+        ...serializeProfileContract(req.user),
         designation: req.user.designation,
         skills: req.user.skills || [],
         domainInterests: req.user.domainInterests || [],
@@ -818,8 +824,9 @@ router.put("/profile", protect, async (req, res, next) => {
   try {
     const {
       name, phone, avatar, bio,
-      course, branch, college, studyYear, graduationYear, cgpa,
+      course, degree, branch, college, studyYear, yearOfStudy, graduationYear, cgpa,
       companyName, companyType, designation, companyWebsite,
+      organizationName, organizationType, organizationWebsite,
       skills, domainInterests,
       linkedinUrl, githubUrl, portfolioUrl,
       lookingForTeam, city, state, country
@@ -835,19 +842,19 @@ router.put("/profile", protect, async (req, res, next) => {
     if (avatar !== undefined) user.avatar = avatar;
     if (bio !== undefined) user.bio = bio;
 
-    // Participant academic
-    if (course !== undefined) user.course = course;
+    // Participant academic and organizer details. Canonical schema names win;
+    // legacy Profile.jsx aliases are still accepted.
+    applyCanonicalProfileFields(user, {
+      course, degree, studyYear, yearOfStudy, cgpa,
+      companyName, companyType, companyWebsite,
+      organizationName, organizationType, organizationWebsite,
+    });
     if (branch !== undefined) user.branch = branch;
     if (college !== undefined) user.college = college;
-    if (studyYear !== undefined) user.studyYear = studyYear;
     if (graduationYear !== undefined) user.graduationYear = graduationYear;
-    if (cgpa !== undefined) user.cgpa = cgpa;
 
     // Organizer details
-    if (companyName !== undefined) user.companyName = companyName;
-    if (companyType !== undefined) user.companyType = companyType;
     if (designation !== undefined) user.designation = designation;
-    if (companyWebsite !== undefined) user.companyWebsite = companyWebsite;
 
     // Skills & domain
     if (Array.isArray(skills)) user.skills = skills;
@@ -883,15 +890,10 @@ router.put("/profile", protect, async (req, res, next) => {
         avatar: user.avatar,
         bio: user.bio,
         college: user.college,
-        course: user.course,
         branch: user.branch,
-        studyYear: user.studyYear,
         graduationYear: user.graduationYear,
-        cgpa: user.cgpa,
-        companyName: user.companyName,
-        companyType: user.companyType,
         designation: user.designation,
-        companyWebsite: user.companyWebsite,
+        ...serializeProfileContract(user),
         skills: user.skills,
         domainInterests: user.domainInterests,
         linkedinUrl: user.linkedinUrl,

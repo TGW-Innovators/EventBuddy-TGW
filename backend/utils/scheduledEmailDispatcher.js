@@ -8,6 +8,14 @@ const { sendMailHelper } = require("./emailService");
 const DEFAULT_LEASE_MS = 5 * 60 * 1000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 60 * 1000;
 
+const MAX_ATTEMPTS = 5;
+function retryDelay(attempt) {
+  return Math.min(60 * 60 * 1000, 60 * 1000 * 2 ** Math.max(0, attempt - 1));
+}
+function permanentFailure(error) {
+  return Number(error.responseCode) >= 500 && Number(error.responseCode) < 600;
+}
+
 class ClaimLostError extends Error {
   constructor() {
     super("The scheduled email processing claim is no longer owned by this worker.");
@@ -145,6 +153,7 @@ function createScheduledEmailDispatcher(options = {}) {
           ]
         : [
             { status: "scheduled", scheduledAt: { $lte: now } },
+            { status: "failed", nextAttemptAt: { $ne: null, $lte: now } },
             staleSending,
           ];
 
@@ -223,6 +232,9 @@ function createScheduledEmailDispatcher(options = {}) {
           {
             $set: {
               "deliveryRecipients.$[recipient].status": status,
+              "deliveryRecipients.$[recipient].attempts": recipient.attempts || 0,
+              "deliveryRecipients.$[recipient].terminal": Boolean(recipient.terminal),
+              "deliveryRecipients.$[recipient].nextAttemptAt": recipient.nextAttemptAt || null,
               "deliveryRecipients.$[recipient].lastError": details.lastError || "",
               "deliveryRecipients.$[recipient].sentAt": details.sentAt || null,
               sentCount: counts.sentCount,
@@ -259,6 +271,9 @@ function createScheduledEmailDispatcher(options = {}) {
         email: String(recipient.email || "").trim().toLowerCase(),
         name: recipient.name || "",
         status: recipient.status || "pending",
+        attempts: recipient.attempts || 0,
+        terminal: Boolean(recipient.terminal),
+        nextAttemptAt: recipient.nextAttemptAt || null,
         lastError: recipient.lastError || "",
         sentAt: recipient.sentAt || null,
       }));
@@ -273,6 +288,7 @@ function createScheduledEmailDispatcher(options = {}) {
             $set: {
               // Zero resolved recipients is not a successful delivery.
               status: "no_recipients",
+              nextAttemptAt: null,
               sentAt: null,
               sentCount: 0,
               failedCount: 0,
@@ -306,7 +322,18 @@ function createScheduledEmailDispatcher(options = {}) {
 
       for (let index = 0; index < recipients.length; index += 1) {
         const recipient = recipients[index];
-        if (recipient.status === "sent") continue;
+        if (recipient.status === "sent" || recipient.terminal) continue;
+        if (source !== "manual" && recipient.nextAttemptAt && new Date(recipient.nextAttemptAt) > clock()) continue;
+        if (recipient.status === "sending") {
+          // A crashed worker may already have submitted this message to SMTP.
+          recipient.terminal = true;
+          recipient.nextAttemptAt = null;
+          counts.failedCount += 1;
+          await updateRecipient(recipient, "failed", { lastError: "Delivery outcome unknown; reconcile before resending." }, counts);
+          continue;
+        }
+        recipient.attempts = (recipient.attempts || 0) + 1;
+        recipient.nextAttemptAt = null;
 
         await renewLease();
 
@@ -333,9 +360,9 @@ function createScheduledEmailDispatcher(options = {}) {
 
         if (deliveryError) {
           counts.failedCount += 1;
-          const reason = String(
-            deliveryError.message || "Unknown delivery failure"
-          ).slice(0, 1000);
+          recipient.terminal = permanentFailure(deliveryError) || recipient.attempts >= MAX_ATTEMPTS;
+          recipient.nextAttemptAt = recipient.terminal ? null : new Date(clock().getTime() + retryDelay(recipient.attempts));
+          const reason = "Delivery failed (" + (Number(deliveryError.responseCode) || "provider error") + ")";
           await updateRecipient(
             recipient,
             "failed",
@@ -368,9 +395,12 @@ function createScheduledEmailDispatcher(options = {}) {
         .slice(0, 10);
       const completedAt = clock();
       const finalStatus = finalCounts.failedCount > 0 ? "failed" : "sent";
+      const retryTimes = recipients.filter(r => !r.terminal && r.nextAttemptAt).map(r => new Date(r.nextAttemptAt).getTime());
+      const nextAttemptAt = retryTimes.length ? new Date(Math.min(...retryTimes)) : null;
       const result = await Model.updateOne(lockFilter, {
         $set: {
           status: finalStatus,
+          nextAttemptAt,
           sentAt: completedAt,
           sentCount: finalCounts.sentCount,
           failedCount: finalCounts.failedCount,
@@ -456,6 +486,8 @@ module.exports = {
   resolveRecipients,
   normalizeRecipients,
   countRecipientStates,
+  retryDelay,
+  permanentFailure,
   DEFAULT_LEASE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
 };

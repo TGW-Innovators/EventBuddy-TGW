@@ -11,6 +11,10 @@ const User = require("../models/User");
 const emailService = require("../utils/emailService");
 const { promoteWaitlistedRegistrations } = require("../utils/waitlistService");
 const { MAX_TEAM_SIZE } = require("../constants/teamSize");
+const {
+  promoteWaitlistedRegistrations,
+  updateEventWithCapacityGuard,
+} = require("../utils/waitlistService");
 
 const NEARBY_RESULTS_LIMIT = 100;
 const DEFAULT_DISCOVERY_PAGE_SIZE = 10;
@@ -658,11 +662,27 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       submissionDeadline: parseResult.data.submissionDeadline ? new Date(parseResult.data.submissionDeadline) : null,
     };
 
-    const updatedEvent = await Event.findByIdAndUpdate(
-      req.params.id,
-      { $set: updatedData },
-      { new: true, runValidators: true }
-    ).populate("organizer", "name email avatar");
+    const updateResult = await updateEventWithCapacityGuard({
+      event,
+      updatedData,
+      populate: { path: "organizer", select: "name email avatar" },
+    });
+
+    if (updateResult.conflict) {
+      const minCap = updateResult.minimumAllowedCapacity;
+      const msg = `Cannot reduce maxParticipants below occupied seats (${minCap} currently registered). Minimum allowed capacity is ${minCap}.`;
+      return next(
+        new AppError(msg, 409, [
+          {
+            field: "maxParticipants",
+            message: msg,
+            minimumAllowedCapacity: minCap,
+          },
+        ])
+      );
+    }
+
+    const updatedEvent = updateResult.event;
 
     // Capacity increases may make queued solo or team registrations eligible.
     try {

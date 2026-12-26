@@ -5,13 +5,14 @@ const {
   resolveRecipients,
 } = require("./scheduledEmailDispatcher");
 
-async function runDueScheduledEmails(now = new Date()) {
-  const dueEmails = await ScheduledEmail.find({
+async function runDueScheduledEmails(now = new Date(), { model = ScheduledEmail, dispatch = dispatchScheduledEmail } = {}) {
+  const dueEmails = await model.find({
     $or: [
       {
         status: "scheduled",
         scheduledAt: { $lte: now },
       },
+      { status: "failed", nextAttemptAt: { $ne: null, $lte: now } },
       {
         status: "sending",
         $or: [
@@ -28,7 +29,7 @@ async function runDueScheduledEmails(now = new Date()) {
   const results = [];
 
   for (const email of dueEmails) {
-    const result = await dispatchScheduledEmail(email._id, { source: "cron", now });
+    const result = await dispatch(email._id, { source: "cron", now });
     results.push(result);
     if (result.claimed && result.completed && result.scheduledEmail) {
       console.log(

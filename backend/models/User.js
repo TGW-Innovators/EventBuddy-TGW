@@ -129,6 +129,11 @@ const userSchema = new mongoose.Schema(
       default: "",
       trim: true,
     },
+    cgpa: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     graduationYear: {
       type: Number,
       default: null,
