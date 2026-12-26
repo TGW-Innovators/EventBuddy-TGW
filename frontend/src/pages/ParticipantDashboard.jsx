@@ -34,6 +34,7 @@ const ParticipantDashboard = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "registrations" | "submissions" | "teams"
   const [searchQuery, setSearchQuery] = useState("");
+  const [confirmingOffer, setConfirmingOffer] = useState(null);
 
   useEffect(() => {
     fetchAll();
@@ -61,6 +62,23 @@ const ParticipantDashboard = () => {
       toast.error("Failed to load participant dashboard data.");
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const confirmOffer = async (eventId) => {
+    if (confirmingOffer) return;
+    setConfirmingOffer(eventId);
+    try {
+      const { data } = await api.get(`/registrations/event/${eventId}/promotion-offer`);
+      if (!data.success || !data.token) throw new Error("Offer unavailable");
+      const result = await api.post(`/registrations/event/${eventId}/confirm-promotion`, { token: data.token });
+      if (!result.data.success) throw new Error("Confirmation failed");
+      toast.success("Your reserved seat is confirmed.");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Unable to confirm offer. Please refresh and try again.");
+    } finally {
+      await fetchAll();
+      setConfirmingOffer(null);
     }
   };
 
@@ -118,6 +136,17 @@ const ParticipantDashboard = () => {
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-24 pb-16 relative z-10">
         
+        {registrations.filter(r => r.status === "offered" && r.event?._id).map(r => (
+          <section key={r._id} className="glass-card border border-amber-400/40 rounded-xl p-4 mb-4" aria-label="Waitlist promotion offer">
+            <h2 className="font-bold text-amber-300">Reserved seat offer: {r.event.title || r.event.name || "Event"}</h2>
+            <p className="text-sm text-slate-200">Confirm your reservation before {r.promotionExpiresAt ? new Date(r.promotionExpiresAt).toLocaleString() : "the offer expires"}.</p>
+            <button type="button" disabled={confirmingOffer !== null || (r.promotionExpiresAt && new Date(r.promotionExpiresAt).getTime() <= Date.now())}
+              onClick={() => confirmOffer(r.event._id)}
+              className="mt-3 rounded-lg bg-secondary px-4 py-2 font-semibold text-slate-950 disabled:opacity-50">
+              {confirmingOffer === r.event._id ? "Confirming…" : "Confirm reserved seat"}
+            </button>
+          </section>
+        ))}
         {/* 3-Column Command Center Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           

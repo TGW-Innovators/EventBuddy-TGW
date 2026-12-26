@@ -223,10 +223,10 @@ describe("Event registration capacity", { skip: !mongoUri && "Set TEST_MONGO_URI
     assert.equal(second.status, 201);
     assert.equal(second.body.registration.status, "waitlisted");
 
-    // Cancel first registered solo -> promotes second from waitlisted to registered
+    // Cancel first registered solo -> promotes second from waitlisted to an offer
     assert.equal((await request(event, participants[0], { method: "DELETE" })).status, 200);
     assert.equal((await Registration.findById(first.body.registration._id)).status, "cancelled");
-    assert.equal((await Registration.findById(second.body.registration._id)).status, "registered");
+    assert.equal((await Registration.findById(second.body.registration._id)).status, "offered");
     assert.equal((await Event.findById(event._id)).registeredParticipantCount, 1);
 
     // Cancel remaining solo with empty waitlist -> occupied seats drop to 0
@@ -252,7 +252,7 @@ describe("Event registration capacity", { skip: !mongoUri && "Set TEST_MONGO_URI
     // Cancel confirmed 2-person team -> releases 2 seats, promotes 1 waitlisted solo -> 1 seat occupied
     assert.equal((await request(event, participants[0], { method: "DELETE" })).status, 200);
     assert.equal((await Registration.findById(teamRegId)).status, "cancelled");
-    assert.equal((await Registration.findById(soloOverflow.body.registration._id)).status, "registered");
+    assert.equal((await Registration.findById(soloOverflow.body.registration._id)).status, "offered");
     assert.equal((await Event.findById(event._id)).registeredParticipantCount, 1);
   });
 

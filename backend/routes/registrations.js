@@ -9,6 +9,7 @@ const emailService = require("../utils/emailService");
 const { withdrawIneligibleSeekers } = require("../utils/matchingEligibility");
 const {
   getRegistrationSeatCount,
+  confirmPromotion,
   reserveSeatsInSession,
   releaseSeatsInSession,
   promoteWaitlistedInSession,
@@ -81,7 +82,7 @@ async function notifyRegistrationStatus(registration, eventTitle, promoted = fal
 
 async function notifyPromotedRegistrations(registrations, eventTitle) {
   for (const registration of registrations) {
-    await notifyRegistrationStatus(registration, eventTitle, true);
+    await require("../utils/waitlistNotifications").notifyOffer(registration);
   }
 }
 
@@ -118,7 +119,7 @@ router.post(
       const activeTeamMembership = await Registration.findOne({
         event: event._id,
         "teamMembers.email": String(req.user.email || "").toLowerCase(),
-        status: { $in: ["pending", "registered", "waitlisted"] },
+        status: { $in: ["pending", "registered", "waitlisted", "offered"] },
       });
       if (
         activeTeamMembership &&
@@ -152,7 +153,7 @@ router.post(
             event: event._id,
             "teamMembers.email": String(req.user.email || "").toLowerCase(),
             participant: { $ne: req.user.id },
-            status: { $in: ["pending", "registered", "waitlisted"] },
+            status: { $in: ["pending", "registered", "waitlisted", "offered"] },
           }).session(session);
 
           if (currentTeamMembership) {
@@ -244,11 +245,11 @@ router.post(
 
         return res.status(201).json({
           success: true,
-          status: "registered",
+          status: outcome.status,
           message: outcome.promoted.some(
             (entry) => entry._id.toString() === outcome.registration._id.toString()
           )
-            ? "A seat became available and your waitlist entry has been promoted. Your registration is confirmed."
+            ? "A seat became available and your waitlist entry has been promoted. Confirm your promotion offer before it expires."
             : "Registered successfully as a Solo competitor!",
           registration: outcome.registration,
         });
@@ -312,7 +313,7 @@ router.post(
           const dbUser = await User.findOne({ email: normalizedEmail });
           const activeMembership = await Registration.findOne({
             event: event._id,
-            status: { $in: ["pending", "registered", "waitlisted"] },
+            status: { $in: ["pending", "registered", "waitlisted", "offered"] },
             $or: [
               { "teamMembers.email": normalizedEmail },
               ...(dbUser ? [{ participant: dbUser._id }] : []),
@@ -360,7 +361,7 @@ router.post(
             event: event._id,
             "teamMembers.email": req.user.email.toLowerCase(),
             participant: { $ne: req.user.id },
-            status: { $in: ["pending", "registered", "waitlisted"] },
+            status: { $in: ["pending", "registered", "waitlisted", "offered"] },
           }).session(session);
 
           if (currentLeaderMembership) {
@@ -377,7 +378,7 @@ router.post(
 
             const activeMembership = await Registration.findOne({
               event: event._id,
-              status: { $in: ["pending", "registered", "waitlisted"] },
+              status: { $in: ["pending", "registered", "waitlisted", "offered"] },
               $or: [
                 { "teamMembers.email": normalizedEmail },
                 ...(dbUser ? [{ participant: dbUser._id }] : []),
@@ -602,7 +603,7 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
         await notifyRegistrationStatus(finalRegistration, event.title);
       }
 
-      const responseStatus =
+      const responseStatus = finalRegistration.status === "offered" ? "waitlisted" :
         outcome.allAccepted && finalRegistration.status === "waitlisted"
           ? "waitlisted"
           : outcome.allAccepted && finalRegistration.status === "registered"
@@ -704,6 +705,25 @@ router.get(
   }
 );
 
+router.post("/event/:eventId/confirm-promotion", protect, authorize("participant"), async (req, res, next) => {
+  try {
+    const registration = await confirmPromotion(req.params.eventId, req.user.id, req.body?.token);
+    if (!registration) return next(new AppError("Promotion offer is invalid or expired.", 409));
+    res.json({ success: true, registration });
+  } catch (err) { next(err); }
+});
+
+router.get("/event/:eventId/promotion-offer", protect, authorize("participant"), async (req, res, next) => {
+  try {
+    const offer = await Registration.findOne({
+      event: req.params.eventId, participant: req.user.id, status: "offered",
+      promotionExpiresAt: { $gt: new Date() },
+    }).select("+promotionToken");
+    if (!offer) return next(new AppError("No active promotion offer.", 404));
+    res.json({ success: true, token: offer.promotionToken, expiresAt: offer.promotionExpiresAt });
+  } catch (err) { next(err); }
+});
+
 // @route   DELETE /api/registrations/event/:eventId
 // @desc    Cancel registration for an event
 router.delete(
@@ -722,7 +742,7 @@ router.delete(
           throw new AppError("No registration found for this event.", 404);
         }
 
-        const wasRegistered = registration.status === "registered";
+        const wasRegistered = ["registered", "offered"].includes(registration.status);
         if (wasRegistered) {
           await releaseSeatsInSession(
             registration.event,
@@ -733,6 +753,8 @@ router.delete(
 
         registration.status = "cancelled";
         registration.waitlistedAt = null;
+        registration.promotionExpiresAt = null;
+        registration.promotionToken = null;
         await registration.save({ session });
 
         const promoted = wasRegistered
@@ -816,6 +838,8 @@ router.get(
       res.status(200).json({
         success: true,
         count: waitlist.length,
+        pendingOffers: await Registration.find({ event: event._id, status: "offered" })
+          .populate("participant", "name email").sort({ promotionExpiresAt: 1 }),
         waitlist: waitlist.map((registration, index) => ({
           ...registration.toObject(),
           queuePosition: index + 1,
@@ -883,13 +907,14 @@ router.get(
           { participant: req.user.id },
           { "teamMembers.email": req.user.email }
         ],
-        status: { $in: ["pending", "registered", "waitlisted"] },
+        status: { $in: ["pending", "registered", "waitlisted", "offered"] },
       });
 
       res.status(200).json({
         success: true,
         isRegistered: !!registration && registration.status === "registered",
-        isPending: !!registration && registration.status === "pending",
+        isPending: !!registration && ["pending", "offered"].includes(registration.status),
+        isOffered: !!registration && registration.status === "offered",
         isWaitlisted: !!registration && registration.status === "waitlisted",
         registration: registration || null,
       });

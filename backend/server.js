@@ -172,6 +172,7 @@ function startServer() {
         console.log(`[Startup] Replaced legacy one-submission-per-event indexes (${droppedLegacyIndexes.join(", ")}) with round-scoped indexes.`);
       }
       startRoundLifecycle(socketServer);
+      require("./utils/waitlistSweeper").startWaitlistSweeper();
       console.log("Connected successfully to MongoDB Atlas.");
       server.listen(PORT, () => {
         console.log(`Server listening on port ${PORT} [Mode: ${process.env.NODE_ENV || 'development'}]`);

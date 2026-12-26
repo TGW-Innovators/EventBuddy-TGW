@@ -348,16 +348,16 @@ const sendWaitlistPromotionEmail = async (email, name, eventTitle, teamName = ""
     "<h2>Your waitlist place has been promoted!</h2>" +
     "<p>Hello " + safeName + ",</p>" +
     "<p>" + (safeTeamName ? "Your team <strong>" + safeTeamName + "</strong> has" : "Your registration has") +
-    " been promoted from the waitlist and is now <strong>confirmed</strong> for <strong>" + safeEventTitle + "</strong>.</p>" +
-    "<p>You can now open EventBuddy to view your event workspace and participant information.</p>";
+    " received a time-limited seat offer for <strong>" + safeEventTitle + "</strong>.</p>" +
+    "<p>Open EventBuddy to confirm the offer within 24 hours.</p>";
   const text =
     "Your waitlist place has been promoted!\n\nHello " + name + ",\n\n" +
     (teamName ? "Your team " + teamName + " has" : "Your registration has") +
-    " been promoted from the waitlist and is now confirmed for " + eventTitle + ".";
+    " received a time-limited seat offer for " + eventTitle + ".";
 
   await sendMailHelper({
     to: email,
-    subject: "Registration confirmed: " + eventTitle,
+    subject: "Waitlist offer: " + eventTitle,
     html: getBaseTemplate(content, email),
     text,
   });

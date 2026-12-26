@@ -143,7 +143,7 @@ describe("Registration lifecycle integration tests", () => {
     registrations.find((registration) => {
       if (filter.event && idOf(registration.event) !== idOf(filter.event)) return false;
       if (filter.participant && idOf(registration.participant) !== idOf(filter.participant)) return false;
-      if (filter.status && registration.status !== filter.status) return false;
+      if (filter.status && !(filter.status.$in ? filter.status.$in.includes(registration.status) : registration.status === filter.status)) return false;
 
       if (filter.$or) {
         const matchesAny = filter.$or.some((clause) => {
@@ -200,11 +200,11 @@ describe("Registration lifecycle integration tests", () => {
 
     Registration.findOne = (filter) => makeQuery(findRegistration(filter));
     Registration.find = (filter) => makeQuery(registrations.filter((registration) =>
-      idOf(registration.event) === idOf(filter.event) && registration.status === filter.status
+      idOf(registration.event) === idOf(filter.event) && (filter.status?.$in ? filter.status.$in.includes(registration.status) : registration.status === filter.status)
     ));
     Registration.exists = (filter) => makeQuery(
       registrations.some((registration) =>
-        idOf(registration.event) === idOf(filter.event) && registration.status === filter.status
+        idOf(registration.event) === idOf(filter.event) && (filter.status?.$in ? filter.status.$in.includes(registration.status) : registration.status === filter.status)
       ) ? { _id: "existing" } : null
     );
     Registration.findOneAndUpdate = async (filter, update) => {
