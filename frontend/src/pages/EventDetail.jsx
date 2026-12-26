@@ -254,6 +254,10 @@ const EventDetail = () => {
   const handleRegisterEvent = async () => {
     const reason = getRegistrationClosedReason(event);
     if (reason) { toast.error(reason); return; }
+    if (!isAuthenticated) {
+      navigate(`/login?redirect=/events/${id}`);
+      return;
+    }
     // Validate inputs
     if (regType === "team") {
       if (!teamName.trim()) {

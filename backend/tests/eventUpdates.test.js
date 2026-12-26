@@ -36,7 +36,7 @@ for (const status of ["published", "ongoing"]) {
   test(`editing event details without a status preserves ${status}`, async (t) => {
     const event = { _id: "event", organizer: "owner", status };
     t.mock.method(Event, "findById", async () => event);
-    const write = t.mock.method(Event, "findByIdAndUpdate", (id, { $set }) => ({
+    const write = t.mock.method(Event, "findOneAndUpdate", (_filter, { $set }) => ({
       populate: async () => ({ ...event, ...$set }),
     }));
 
@@ -51,7 +51,7 @@ for (const status of ["published", "ongoing"]) {
 test("the details route still accepts an explicit status", async (t) => {
   const event = { _id: "event", organizer: "owner", status: "draft" };
   t.mock.method(Event, "findById", async () => event);
-  t.mock.method(Event, "findByIdAndUpdate", (id, { $set }) => ({
+  t.mock.method(Event, "findOneAndUpdate", (_filter, { $set }) => ({
     populate: async () => ({ ...event, ...$set }),
   }));
 
@@ -104,7 +104,7 @@ for (const maxParticipants of [-1, -100, 2.5]) {
   test(`update route rejects maxParticipants=${maxParticipants}`, async (t) => {
     const event = { _id: "event", organizer: "owner", status: "draft" };
     t.mock.method(Event, "findById", async () => event);
-    const write = t.mock.method(Event, "findByIdAndUpdate", (id, { $set }) => ({
+    const write = t.mock.method(Event, "findOneAndUpdate", (_filter, { $set }) => ({
       populate: async () => ({ ...event, ...$set }),
     }));
     const { response, error } = await invokeEventRoute("/:id", "put", {
@@ -133,9 +133,9 @@ for (const maxParticipants of [null, 0, 1, 500]) {
   });
 
   test(`update route accepts maxParticipants=${maxParticipants}`, async (t) => {
-    const event = { _id: "event", organizer: "owner", status: "draft" };
+    const event = { _id: "event", organizer: "owner", status: "draft", registeredParticipantCount: 0 };
     t.mock.method(Event, "findById", async () => event);
-    const write = t.mock.method(Event, "findByIdAndUpdate", (id, { $set }) => ({
+    const write = t.mock.method(Event, "findOneAndUpdate", (_filter, { $set }) => ({
       populate: async () => ({ ...event, ...$set }),
     }));
     const { response, error } = await invokeEventRoute("/:id", "put", {
@@ -227,7 +227,7 @@ for (const [index, [eventType, location, virtualLink, valid]] of destinationCase
       const create = t.mock.method(Event, "create", async data => data);
       const event = { _id: "event", organizer: "owner", status: "draft" };
       t.mock.method(Event, "findById", async () => event);
-      const write = t.mock.method(Event, "findByIdAndUpdate", (id, { $set }) => ({
+      const write = t.mock.method(Event, "findOneAndUpdate", (_filter, { $set }) => ({
         populate: async () => ({ ...event, ...$set }),
       }));
       const user = { role: "organizer", _id: "owner" };
@@ -259,7 +259,7 @@ for (const [index, [eventType, location, virtualLink, valid]] of destinationCase
 
 test("omitting status cannot bypass destination validation on a published event", async (t) => {
   t.mock.method(Event, "findById", async () => ({ _id: "event", organizer: "owner", status: "published" }));
-  const write = t.mock.method(Event, "findByIdAndUpdate", () => { throw new Error("Unexpected write"); });
+  const write = t.mock.method(Event, "findOneAndUpdate", () => { throw new Error("Unexpected write"); });
   const { error } = await invokeEventRoute("/:id", "put", {
     user: { role: "organizer", _id: "owner" }, params: { id: "event" }, body: { ...details, virtualLink: "" },
   });
