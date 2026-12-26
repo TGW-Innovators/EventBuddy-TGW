@@ -6,11 +6,12 @@ const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const Event = require("../models/Event");
 const Track = require("../models/Track");
+const Submission = require("../models/Submission");
 const { errorHandler } = require("../utils/errorHandler");
 
 describe("Track mutation authorization", () => {
-  let server, base, writes, track;
-  const originals = [User.findById, Event.findById, Track.findById, Track.create, Track.findByIdAndDelete];
+  let server, base, writes, track, referenced;
+  const originals = [User.findById, Event.findById, Track.findById, Track.create, Track.findByIdAndDelete, Submission.exists];
   before(async () => {
     process.env.JWT_SECRET ||= "test-jwt-secret-key-minimum-32-chars";
     User.findById = id => ({ select: async () => ({
@@ -21,6 +22,7 @@ describe("Track mutation authorization", () => {
     Track.findById = async id => id === "track" ? track : null;
     Track.create = async data => { writes++; return data; };
     Track.findByIdAndDelete = async () => { writes++; };
+    Submission.exists = async query => referenced && query.track === "track" ? { _id: "submission" } : null;
     const app = express();
     app.use(express.json());
     app.use("/api/tracks", require("../routes/tracks"));
@@ -30,10 +32,11 @@ describe("Track mutation authorization", () => {
   });
   beforeEach(() => {
     writes = 0;
-    track = { event: "event", name: "Original", save: async () => { writes++; } };
+    referenced = false;
+    track = { _id: "track", event: "event", name: "Original", save: async () => { writes++; } };
   });
   after(async () => {
-    [User.findById, Event.findById, Track.findById, Track.create, Track.findByIdAndDelete] = originals;
+    [User.findById, Event.findById, Track.findById, Track.create, Track.findByIdAndDelete, Submission.exists] = originals;
     if (server) await new Promise(resolve => server.close(resolve));
   });
   async function request(method, user, eventId = "event", trackId = "track") {
@@ -69,4 +72,11 @@ describe("Track mutation authorization", () => {
       assert.equal(writes, 0);
     });
   }
+  test("DELETE keeps a track that submissions use", async () => {
+    referenced = true;
+    const response = await request("DELETE", "owner");
+    assert.equal(response.status, 409);
+    assert.match((await response.json()).message, /has submissions/);
+    assert.equal(writes, 0);
+  });
 });

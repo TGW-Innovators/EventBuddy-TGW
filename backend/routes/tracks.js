@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const Track = require("../models/Track");
 const Event = require("../models/Event");
+const Submission = require("../models/Submission");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
@@ -123,6 +124,11 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
     const canManage = await checkEventOwnership(track.event, req.user);
     if (!canManage) {
       return next(new AppError("You do not have permission to delete tracks on this event.", 403));
+    }
+
+    // Submissions read the track name from this document, so it must outlive them.
+    if (await Submission.exists({ track: track._id })) {
+      return next(new AppError("This track has submissions, so it cannot be deleted.", 409));
     }
 
     await Track.findByIdAndDelete(req.params.id);
