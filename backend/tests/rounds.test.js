@@ -118,6 +118,7 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
 
     User.findById = (id) => makeQuery(safeGet(mockUsers, id));
     Event.findById = (id) => makeQuery(safeGet(mockEvents, id));
+    Submission.countDocuments = async () => 0;
     Registration.findOne = (filter) => {
       const found = mockRegistrations.find((r) => {
         if (filter.event && r.event !== filter.event.toString()) return false;
@@ -632,6 +633,7 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     RoundFindOne: Round.findOne,
     RoundFindById: Round.findById,
     RoundCreate: Round.create,
+    SubmissionCountDocuments: Submission.countDocuments,
   };
 
   const signToken = (id) =>
@@ -722,6 +724,7 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
 
     User.findById = (id) => makeQuery(safeGet(mockUsers, id));
     Event.findById = (id) => makeQuery(safeGet(mockEvents, id));
+    Submission.countDocuments = async () => 0;
     Round.find = (filter = {}) =>
       makeSortableQuery(() =>
         roundsStore.filter((r) => !filter.event || r.event === filter.event.toString())
@@ -794,6 +797,7 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     Round.findOne = orig.RoundFindOne;
     Round.findById = orig.RoundFindById;
     Round.create = orig.RoundCreate;
+    Submission.countDocuments = orig.SubmissionCountDocuments;
     if (server) {
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
