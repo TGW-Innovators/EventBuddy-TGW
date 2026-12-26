@@ -951,23 +951,28 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
   const [advancementResults, setAdvancementResults] = useState({});
   const [advancementErrors, setAdvancementErrors] = useState({});
 
-  const fetchRounds = async () => {
-    if (!eventId || eventId === "undefined") {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await api.get(`/rounds/event/${eventId}`);
-      if (res.data?.success) setRounds(res.data.rounds);
-    } catch (_) {}
-    setLoading(false);
-  };
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const reload = () => setRevision(value => value + 1);
 
   useEffect(() => {
-    if (eventId && eventId !== "undefined") fetchRounds();
-    else setLoading(false);
-  }, [eventId]);
+    let active = true;
+    async function load() {
+      setLoading(true);
+      setLoadFailed(false);
+      try {
+        const { data } = await api.get(`/rounds/event/${eventId}`);
+        if (!data?.success || !Array.isArray(data.rounds)) throw new Error("Invalid round list");
+        if (active) setRounds(data.rounds);
+      } catch {
+        if (active) setLoadFailed(true);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, [eventId, revision]);
 
   const handleSave = async (formData, preResolvedDates = null) => {
     if (!isOrganizer) return;
@@ -1113,7 +1118,11 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
             Structure your event into multiple phases (Online → Shortlist → Finals)
           </p>
         </div>
-        {!showForm && isOrganizer && (
+        {!showForm && !loadFailed && (
+          <button type="button" onClick={reload} disabled={loading || saving}
+            className="text-xs text-slate-300 disabled:opacity-50">Refresh</button>
+        )}
+        {!showForm && isOrganizer && !loadFailed && !loading && (
           <button
             type="button"
             onClick={() => {
@@ -1141,11 +1150,18 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
         />
       )}
 
-      {loading ? (
+      {loadFailed && (
+        <div role="alert" className="flex items-center gap-3 text-sm text-rose-300">
+          Could not load rounds.{rounds.length > 0 && " Showing the last loaded rounds."}
+          <button type="button" onClick={reload} className="font-bold underline">Retry</button>
+        </div>
+      )}
+
+      {loading && rounds.length === 0 ? (
         <div className="flex justify-center py-8">
           <div className="h-6 w-6 animate-spin rounded-full border-4 border-primary border-t-transparent" />
         </div>
-      ) : rounds.length === 0 ? (
+      ) : rounds.length === 0 && !loadFailed ? (
         <div className="border border-dashed border-white/10 rounded-xl p-8 text-center bg-white/[0.01]">
           <p className="text-xs text-slate-500">
             No rounds defined yet.
@@ -1181,4 +1197,8 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
   );
 };
 
-export default RoundManager;
+// Reset cached rounds and forms when navigating between events.
+export default function EventRounds(props) {
+  if (!props.eventId || props.eventId === "undefined") return null;
+  return <RoundManager key={props.eventId} {...props} />;
+}

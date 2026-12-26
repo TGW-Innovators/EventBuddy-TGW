@@ -65,6 +65,30 @@ async function scenario(name, run) {
 }
 
 (async () => {
+  await scenario("round loading distinguishes errors, empty results and cached rounds", async ({ host, root }) => {
+    let request = 0;
+    api.defaults.adapter = async config => {
+      request++;
+      if (request === 1) throw new Error("offline");
+      const rounds = request === 2 ? [] : [{ _id: "r1", name: "Regional finals", order: 1, status: "upcoming", roundType: "online" }];
+      return { config, status: 200, headers: {}, data: { success: request !== 4, rounds } };
+    };
+    const click = text => [...host.querySelectorAll("button")].find(b => b.textContent.trim() === text).click();
+    const failed = () => host.textContent.includes("Could not load rounds");
+    root.render(React.createElement(RoundManager, { eventId: "evt-1", isOrganizer: true }));
+    await waitFor(failed, "load failure");
+    assert(!host.textContent.includes("No rounds defined"), "failure must not imply an empty event");
+    click("Retry");
+    await waitFor(() => host.textContent.includes("No rounds defined"), "successful empty response");
+    assert(!failed(), "retry clears error");
+    click("Refresh");
+    await waitFor(() => host.textContent.includes("Regional finals"), "loaded round");
+    click("Refresh");
+    await waitFor(failed, "failed refresh");
+    assert(host.textContent.includes("Regional finals"), "refresh preserves existing rounds");
+    click("Retry");
+    await waitFor(() => request === 5 && !failed(), "recovery");
+  });
   await scenario(
     "creates round with auto-order, validates invalid threshold, and edits round cleanly",
     async ({ host, root }) => {
