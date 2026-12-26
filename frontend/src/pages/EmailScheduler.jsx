@@ -3,6 +3,10 @@ import { useParams, Link } from "react-router-dom";
 import api from "../services/api";
 import { toast } from "react-hot-toast";
 import {
+  mergeScheduledEmailPage,
+  SCHEDULED_EMAIL_PAGE_SIZE,
+} from "../utils/scheduledEmailHistory";
+import {
   Mail,
   Clock,
   Send,
@@ -71,22 +75,42 @@ const EmailScheduler = () => {
   // List state
   const [emails, setEmails] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyTotalCount, setHistoryTotalCount] = useState(0);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const [sendingNow, setSendingNow] = useState(false);
   const [actionLoading, setActionLoading] = useState(null);
 
-  const fetchEmails = async () => {
+  const fetchEmails = async ({ page = 1, append = false } = {}) => {
     try {
-      setLoading(true);
-      const res = await api.get(`/email-scheduler/event/${id}`);
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoading(true);
+      }
+      const res = await api.get(`/email-scheduler/event/${id}`, {
+        params: { page, limit: SCHEDULED_EMAIL_PAGE_SIZE },
+      });
       if (res.data && res.data.success) {
-        setEmails(res.data.scheduledEmails);
+        const incoming = res.data.scheduledEmails || [];
+        setEmails((prev) => (append ? mergeScheduledEmailPage(prev, incoming) : incoming));
+        setHistoryPage(res.data.currentPage || page);
+        setHistoryTotalCount(res.data.totalCount ?? incoming.length);
+        setHistoryHasMore(Boolean(res.data.hasMore));
       }
     } catch (err) {
       // Error handled by interceptor
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
+  };
+
+  const handleLoadMoreEmails = () => {
+    if (loadingMore || !historyHasMore) return;
+    fetchEmails({ page: historyPage + 1, append: true });
   };
 
   useEffect(() => {
@@ -412,11 +436,11 @@ const EmailScheduler = () => {
             <div className="flex items-center gap-2">
               <Inbox className="h-5 w-5 text-emerald-400" />
               <h3 className="font-bold text-sm">
-                Email Campaign History ({emails.length})
+                Email Campaign History ({historyTotalCount})
               </h3>
             </div>
             <button
-              onClick={fetchEmails}
+              onClick={() => fetchEmails()}
               className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[10px] font-bold uppercase flex items-center gap-1 transition-colors"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -536,6 +560,23 @@ const EmailScheduler = () => {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+          {!loading && emails.length > 0 && (historyHasMore || historyTotalCount > emails.length) && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+              <span className="text-xs text-slate-400">
+                Showing {emails.length} of {historyTotalCount} campaigns
+              </span>
+              {historyHasMore && (
+                <button
+                  type="button"
+                  onClick={handleLoadMoreEmails}
+                  disabled={loadingMore}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white transition-all disabled:opacity-50"
+                >
+                  {loadingMore ? "Loading..." : "Load more history"}
+                </button>
+              )}
             </div>
           )}
         </div>
