@@ -13,6 +13,8 @@ import { formatEventDateInputs, resolveEventDateInputs } from "../utils/eventDat
 
 import SubmissionLoadMore from "../components/features/SubmissionLoadMore";
 import { mergeSubmissionPage, SUBMISSION_PAGE_SIZE } from "../utils/submissionPages.js";
+import AiQuotaBadge from "../components/features/AiQuotaBadge";
+import { extractAiUsage, formatAiQuotaError } from "../utils/aiUsage";
 
 const EventEdit = () => {
   const { id } = useParams();
@@ -66,6 +68,7 @@ const EventEdit = () => {
   // Shortlisting & Screening State
   const [shortlistPrompt, setShortlistPrompt] = useState("");
   const [aiShortlisting, setAiShortlisting] = useState(false);
+  const [shortlistAiUsage, setShortlistAiUsage] = useState(null);
   const [shortlistRationale, setShortlistRationale] = useState("");
   const [autoMarkShortlisted, setAutoMarkShortlisted] = useState(false);
   const [screeningMap, setScreeningMap] = useState({});
@@ -336,6 +339,9 @@ const EventEdit = () => {
         updateStatus: autoMarkShortlisted
       });
 
+      const usage = extractAiUsage(res);
+      if (usage) setShortlistAiUsage(usage);
+
       if (res.data && res.data.success) {
         toast.success(`AI shortlisting completed! Matched ${res.data.matchedCount} deliverables.`);
         setShortlistRationale(res.data.rationale);
@@ -344,7 +350,11 @@ const EventEdit = () => {
         fetchSubmissions();
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to run AI shortlisting query.");
+      const usage = extractAiUsage(err);
+      if (usage) setShortlistAiUsage(usage);
+      if (err.response?.status !== 429) {
+        toast.error(formatAiQuotaError(err, "Failed to run AI shortlisting query."));
+      }
     } finally {
       setAiShortlisting(false);
     }
@@ -920,6 +930,8 @@ const EventEdit = () => {
                   </label>
                 </div>
               </form>
+
+              <AiQuotaBadge aiUsage={shortlistAiUsage} />
 
               {shortlistRationale && (
                 <div className="p-3.5 rounded-xl bg-slate-950/60 border border-white/5 text-xs text-slate-300 font-mono space-y-1">

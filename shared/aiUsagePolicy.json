@@ -1,0 +1,75 @@
+{
+  "policyId": "shared_ai_usage_v1",
+  "windowMs": 3600000,
+  "windowLabel": "1 hour",
+  "userAggregate": {
+    "maxRequests": 40,
+    "maxTokens": 80000
+  },
+  "eventAggregate": {
+    "maxRequests": 100,
+    "maxTokens": 200000
+  },
+  "anonymousIpAggregate": {
+    "maxRequests": 10,
+    "maxTokens": 20000
+  },
+  "endpoints": {
+    "idea_generation": {
+      "label": "Event idea generation",
+      "route": "POST /api/events/ai-generate-idea",
+      "scopes": {
+        "user": {
+          "maxRequests": 15,
+          "maxTokens": 30000
+        },
+        "anonymousIp": {
+          "maxRequests": 10,
+          "maxTokens": 20000
+        }
+      }
+    },
+    "form_generation": {
+      "label": "AI form generation",
+      "route": "POST /api/forms/event/:eventId/generate",
+      "scopes": {
+        "user": {
+          "maxRequests": 10,
+          "maxTokens": 25000
+        },
+        "event": {
+          "maxRequests": 25,
+          "maxTokens": 60000
+        }
+      }
+    },
+    "teammate_suggestions": {
+      "label": "AI teammate suggestions",
+      "route": "POST /api/matching/event/:eventId/ai-suggest",
+      "scopes": {
+        "user": {
+          "maxRequests": 10,
+          "maxTokens": 20000
+        },
+        "event": {
+          "maxRequests": 60,
+          "maxTokens": 120000
+        }
+      }
+    },
+    "ai_shortlisting": {
+      "label": "AI shortlisting",
+      "route": "POST /api/submissions/event/:eventId/ai-shortlist",
+      "scopes": {
+        "user": {
+          "maxRequests": 10,
+          "maxTokens": 40000
+        },
+        "event": {
+          "maxRequests": 20,
+          "maxTokens": 80000
+        }
+      }
+    }
+  }
+}

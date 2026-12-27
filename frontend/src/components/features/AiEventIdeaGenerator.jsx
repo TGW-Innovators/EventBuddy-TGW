@@ -6,6 +6,8 @@ import {
   Sparkles, Zap, Bot, RefreshCw, ChevronRight, Award, Lightbulb,
   CheckCircle2, Code2, Layers, Cpu, Compass
 } from "lucide-react";
+import AiQuotaBadge from "./AiQuotaBadge";
+import { extractAiUsage, formatAiQuotaError } from "../../utils/aiUsage";
 
 const PRESET_THEMES = [
   { topic: "AI Healthcare & Diagnostics", category: "AI/ML" },
@@ -43,6 +45,7 @@ const AiEventIdeaGenerator = () => {
   const [category, setCategory] = useState("AI/ML");
   const [isGenerating, setIsGenerating] = useState(false);
   const [blueprint, setBlueprint] = useState(null);
+  const [aiUsage, setAiUsage] = useState(null);
 
   const handleGenerate = async (presetTopic = null, presetCategory = null) => {
     const finalTopic = presetTopic || topic;
@@ -61,12 +64,19 @@ const AiEventIdeaGenerator = () => {
         category: finalCategory
       });
 
+      const usage = extractAiUsage(res);
+      if (usage) setAiUsage(usage);
+
       if (res.data?.success && res.data.idea) {
         setBlueprint(res.data.idea);
         toast.success("Hackathon blueprint generated!", { style: { background: '#12121A', color: '#fff', border: '1px solid rgba(255,255,255,0.1)' } });
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "AI Blueprint generation failed.", { style: { background: '#12121A', color: '#fff', border: '1px solid rgba(255,255,255,0.1)' } });
+      const usage = extractAiUsage(err);
+      if (usage) setAiUsage(usage);
+      if (err.response?.status !== 429) {
+        toast.error(formatAiQuotaError(err, "AI Blueprint generation failed."), { style: { background: '#12121A', color: '#fff', border: '1px solid rgba(255,255,255,0.1)' } });
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -174,6 +184,8 @@ const AiEventIdeaGenerator = () => {
               </button>
             ))}
           </div>
+
+          <AiQuotaBadge aiUsage={aiUsage} />
         </motion.div>
 
         {/* Blueprint Output Area */}

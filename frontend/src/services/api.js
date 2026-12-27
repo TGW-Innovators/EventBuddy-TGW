@@ -1,5 +1,6 @@
 import axios from "axios";
 import { toast } from "react-hot-toast";
+import { formatAiQuotaError } from "../utils/aiUsage.js";
 
 const api = axios.create({
   baseURL: "/api",
@@ -36,7 +37,7 @@ api.interceptors.response.use(
     if (status === 429) {
       if (!isShowingRateLimitToast) {
         isShowingRateLimitToast = true;
-        toast.error("Too many requests. Please wait a few moments.");
+        toast.error(formatAiQuotaError(error, "Too many requests. Please wait a few moments."));
         setTimeout(() => {
           isShowingRateLimitToast = false;
         }, 5000);

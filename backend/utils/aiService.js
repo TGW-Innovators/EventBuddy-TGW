@@ -175,22 +175,13 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
   }
 
   /**
-   * Generates a shortlist of submissions for an event based on an organizer's text prompt.
-   * Sends the prompt and submission summaries to OpenRouter for criteria extraction and filtering.
-   * Processes submissions in batches to avoid context window overflow.
-   * @param {Array} submissions - List of submissions with populated scores and tracks
-   * @param {String} prompt - Natural language prompt (e.g., "shortlist ML projects with score > 8")
-   * @returns {Object} List of shortlisted IDs and selection rationale
+   * Formats a submission for prompt-based shortlisting with strict truncation limits.
    */
-  async generateShortlistFromPrompt(submissions, prompt) {
-    // Per-field truncation limits to keep each submission payload small
+  _formatShortlistSubmission(sub) {
     const MAX_TITLE_CHARS = 80;
     const MAX_DESC_CHARS = 200;
     const MAX_SUMMARY_CHARS = 250;
-    // Batch size — max 5 submissions per LLM call to prevent token exhaustion and rate limits
-    const BATCH_SIZE = parseInt(process.env.AI_SHORTLIST_BATCH_SIZE, 10) || 5;
-
-    const formatSub = (sub) => ({
+    return {
       id: sub._id.toString(),
       title: (sub.projectTitle || "").substring(0, MAX_TITLE_CHARS),
       description: (sub.projectDescription || "").substring(0, MAX_DESC_CHARS),
@@ -200,27 +191,79 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
       overallScore: sub.aiAnalysis?.overallScore ?? (Number.isFinite(sub.aiScore) ? sub.aiScore / 10 : 5),
       domain: (sub.aiAnalysis?.domain || "General").substring(0, 50),
       summary: (sub.aiAnalysis?.summary || sub.projectDescription || "").substring(0, MAX_SUMMARY_CHARS)
-    });
+    };
+  }
 
-    const systemPrompt = `You are an expert hackathon administrator. You are given a list of project submissions and a natural language criteria prompt.
+  _getShortlistSystemPrompt() {
+    return `You are an expert hackathon administrator. You are given a list of project submissions and a natural language criteria prompt.
 Your task is to filter, rank, and select the projects that match the criteria.
 Return a raw JSON object (no markdown, no code blocks) matching this exact format:
 {
   "shortlistedIds": ["<id 1>", "<id 2>"],
   "rationale": "<general selection rationale explanation string>"
 }`;
+  }
+
+  /**
+   * Estimates total input + output tokens across all batches for shortlisting quota reservation.
+   */
+  estimateShortlistTokens(submissions, prompt) {
+    if (!Array.isArray(submissions) || submissions.length === 0) {
+      return { batchCount: 0, estimatedInputTokens: 0, estimatedOutputTokens: 0, estimatedTotalTokens: 0 };
+    }
+    const BATCH_SIZE = parseInt(process.env.AI_SHORTLIST_BATCH_SIZE, 10) || 5;
+    const systemPrompt = this._getShortlistSystemPrompt();
+    const maxOutputPerBatch = Math.min(AI_MAX_TOKENS, 512);
+    let batchCount = 0;
+    let estimatedInputTokens = 0;
+
+    for (let batchStart = 0; batchStart < submissions.length; batchStart += BATCH_SIZE) {
+      batchCount += 1;
+      const batch = submissions.slice(batchStart, batchStart + BATCH_SIZE);
+      const formattedBatch = batch.map((sub) => this._formatShortlistSubmission(sub));
+      const userPrompt = `Organizer criteria prompt: "${prompt}"\n\nProject Submissions (batch ${batchCount}):\n${JSON.stringify(formattedBatch)}`;
+      estimatedInputTokens += Math.max(1, Math.ceil((systemPrompt.length + userPrompt.length) / 4));
+    }
+
+    const estimatedOutputTokens = batchCount * maxOutputPerBatch;
+    return {
+      batchCount,
+      estimatedInputTokens,
+      estimatedOutputTokens,
+      estimatedTotalTokens: estimatedInputTokens + estimatedOutputTokens,
+    };
+  }
+
+  /**
+   * Generates a shortlist of submissions for an event based on an organizer's text prompt.
+   * Sends the prompt and submission summaries to OpenRouter for criteria extraction and filtering.
+   * Processes submissions in batches to avoid context window overflow.
+   * @param {Array} submissions - List of submissions with populated scores and tracks
+   * @param {String} prompt - Natural language prompt (e.g., "shortlist ML projects with score > 8")
+   * @param {Object} options - Optional hooks ({ onProviderResponse })
+   * @returns {Object} List of shortlisted IDs and selection rationale
+   */
+  async generateShortlistFromPrompt(submissions, prompt, options = {}) {
+    // Batch size — max 5 submissions per LLM call to prevent token exhaustion and rate limits
+    const BATCH_SIZE = parseInt(process.env.AI_SHORTLIST_BATCH_SIZE, 10) || 5;
+    const systemPrompt = this._getShortlistSystemPrompt();
+    const onProviderResponse = typeof options.onProviderResponse === "function"
+      ? options.onProviderResponse
+      : null;
 
     const allShortlistedIds = [];
     const rationaleLines = [];
 
     // Split into batches
     for (let batchStart = 0; batchStart < submissions.length; batchStart += BATCH_SIZE) {
+      const batchNumber = Math.floor(batchStart / BATCH_SIZE) + 1;
       const batch = submissions.slice(batchStart, batchStart + BATCH_SIZE);
-      const formattedBatch = batch.map(formatSub);
+      const formattedBatch = batch.map((sub) => this._formatShortlistSubmission(sub));
 
-      const userPrompt = `Organizer criteria prompt: "${prompt}"\n\nProject Submissions (batch ${Math.floor(batchStart / BATCH_SIZE) + 1}):\n${JSON.stringify(formattedBatch)}`;
+      const userPrompt = `Organizer criteria prompt: "${prompt}"\n\nProject Submissions (batch ${batchNumber}):\n${JSON.stringify(formattedBatch)}`;
+      const fallbackInputTokens = Math.max(1, Math.ceil((systemPrompt.length + userPrompt.length) / 4));
 
-      console.log(`[AI Shortlist] Processing batch ${Math.floor(batchStart / BATCH_SIZE) + 1} — ${batch.length} submissions, prompt chars: ${userPrompt.length}`);
+      console.log(`[AI Shortlist] Processing batch ${batchNumber} — ${batch.length} submissions, prompt chars: ${userPrompt.length}`);
 
       let response;
       try {
@@ -244,7 +287,7 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
         if (status === 429) {
           throw Object.assign(
             new Error("AI rate limit reached. Please wait a moment and try the shortlist again with a smaller set of submissions."),
-            { code: "RATE_LIMIT", statusCode: 429 }
+            { code: "AI_PROVIDER_RATE_LIMIT", statusCode: 429 }
           );
         }
         if (aiErr.code === "ECONNABORTED" || aiErr.code === "ETIMEDOUT") {
@@ -254,6 +297,10 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
           );
         }
         throw aiErr;
+      }
+
+      if (onProviderResponse) {
+        onProviderResponse(response, fallbackInputTokens);
       }
 
       const content = response.choices[0].message.content;

@@ -14,6 +14,13 @@ const storageService = require("../utils/storageService");
 const screeningQueue = require("../utils/screeningQueue");
 const aiService = require("../utils/aiService");
 const {
+  AI_FEATURES,
+  normalizeIp,
+  applyAiUsageHeaders,
+  getAiUsageStatus,
+  executeWithAiQuota,
+} = require("../utils/aiUsagePolicy");
+const {
   isSubmissionShortlisted,
   applySubmissionStatusTransition,
   isEligibleForAiShortlist,
@@ -596,7 +603,41 @@ router.post(
       // Only successfully screened submissions with valid scores are eligible.
       const submissions = allSubmissions.filter(isEligibleForAiShortlist);
 
-      const shortlistResult = await aiService.generateShortlistFromPrompt(submissions, prompt);
+      if (submissions.length === 0) {
+        const aiUsage = await getAiUsageStatus({
+          feature: AI_FEATURES.AI_SHORTLISTING,
+          user: req.user,
+          eventId: event._id,
+          ip: normalizeIp(req),
+        });
+        applyAiUsageHeaders(res, aiUsage);
+        return res.status(200).json({
+          success: true,
+          matchedCount: 0,
+          rationale: "No eligible screened submissions available for AI shortlisting.",
+          shortlisted: [],
+          aiUsage,
+        });
+      }
+
+      const { estimatedInputTokens, estimatedOutputTokens } = aiService.estimateShortlistTokens(submissions, prompt);
+      const { result: shortlistResult, aiUsage } = await executeWithAiQuota(
+        {
+          feature: AI_FEATURES.AI_SHORTLISTING,
+          user: req.user,
+          eventId: event._id,
+          ip: normalizeIp(req),
+          estimatedInputTokens,
+          estimatedOutputTokens,
+          res,
+        },
+        (ctx) =>
+          aiService.generateShortlistFromPrompt(submissions, prompt, {
+            onProviderResponse: (providerResponse, fallbackInputTokens) => {
+              ctx.recordUsage(providerResponse, fallbackInputTokens);
+            },
+          })
+      );
 
       // Accept only IDs returned by the AI that belong to eligible submissions.
       const eligibleIdSet = new Set(
@@ -665,6 +706,7 @@ router.post(
         matchedCount: eligibleMatchedIds.length,
         rationale: shortlistResult.rationale,
         shortlisted: matchedSubmissions,
+        aiUsage,
       });
     } catch (err) {
       next(err);

@@ -45,6 +45,13 @@ This document provides a comprehensive reference for all environment variables u
 | `AI_SCREENING_SCAN_INTERVAL_MS` | Interval between periodic screening queue scans, in milliseconds | Optional | `30000` (30 seconds) | `utils/screeningQueue.js` | Must be a positive integer (milliseconds). Each backend instance runs a one-time startup scan 5 seconds after the queue loads, then scans at this interval for due queued jobs and expired leases. The worker does not start automatically when `NODE_ENV=test`. |
 | `AI_SCREENING_MAX_ATTEMPTS` | Maximum number of worker claims for one screening job | Optional | `3` | `utils/screeningQueue.js` | Must be a positive integer (count of claims, not milliseconds). Each claim, including a reclaim after an expired lease, increments the attempt counter. Once this limit is reached, a failed or expired job is marked `failed` for organizer review instead of being retried. |
 | `AI_SCREENING_RETRY_BASE_DELAY_MS` | Base delay before a failed screening job is retried, in milliseconds | Optional | `30000` (30 seconds) | `utils/screeningQueue.js` | Must be a positive integer (milliseconds). The delay grows exponentially with the attempt number: `base × 2^(attempt − 1)`. With the default, a failure on attempt 1 is retried after 30 seconds and a failure on attempt 2 after 60 seconds. |
+| `AI_USAGE_POLICY_ENABLED` | Enables the shared synchronous AI usage policy | Optional | `true` | `utils/aiUsagePolicy.js` | Set to `false` only to disable request/token quota enforcement for synchronous AI endpoints. Does not affect queued screening or the global API rate limiter. |
+| `AI_USAGE_WINDOW_MS` | Fixed quota window duration in milliseconds | Optional | `3600000` (1 hour) | `utils/aiUsagePolicy.js` | Must be a positive integer. Usage counters reset automatically at each aligned window boundary and expire via MongoDB TTL index. |
+| `AI_USAGE_ADMIN_BYPASS` | Allows `admin` users to bypass synchronous AI limits globally | Optional | `false` | `utils/aiUsagePolicy.js` | Defaults to `false` so even admin accounts stay bounded unless explicitly opted in or granted an audited override via `/api/admin/ai-usage/overrides`. |
+| `AI_USAGE_USER_MAX_REQUESTS` / `AI_USAGE_USER_MAX_TOKENS` | Aggregate per-user caps across synchronous AI endpoints | Optional | `40` / `80000` | `utils/aiUsagePolicy.js` | Must be non-negative integers. Overrides `shared/aiUsagePolicy.json`. |
+| `AI_USAGE_EVENT_MAX_REQUESTS` / `AI_USAGE_EVENT_MAX_TOKENS` | Aggregate per-event caps across event-scoped synchronous AI endpoints | Optional | `100` / `200000` | `utils/aiUsagePolicy.js` | Applies across form generation, teammate suggestions, and AI shortlisting for each event. |
+| `AI_USAGE_ANON_MAX_REQUESTS` / `AI_USAGE_ANON_MAX_TOKENS` | Aggregate per-IP caps for unauthenticated synchronous AI calls | Optional | `10` / `20000` | `utils/aiUsagePolicy.js` | Applies to anonymous `POST /api/events/ai-generate-idea` traffic. |
+| `AI_USAGE_<FEATURE>_<SCOPE>_MAX_<METRIC>` | Per-endpoint request/token overrides | Optional | See `shared/aiUsagePolicy.json` | `utils/aiUsagePolicy.js` | `<FEATURE>` is `IDEA`, `FORM`, `MATCH`, or `SHORTLIST`; `<SCOPE>` is `USER`, `EVENT`, or `ANON` (idea generation only); `<METRIC>` is `REQUESTS` or `TOKENS`. |
 | `STORAGE_PROVIDER` | Selects the file storage backend for banner and submission uploads | Optional | `cloudinary` | `utils/storageService.js` | Allowed values: `cloudinary` or `local` (trimmed and case-insensitive). `local` is permitted only when `NODE_ENV` is explicitly `development` or `test`; any other `NODE_ENV`, including `production` or an unset value, makes startup fail. Any other value is rejected as unsupported. See [File Storage Provider Selection](#file-storage-provider-selection). |
 | `CLOUDINARY_CLOUD_NAME`| Cloudinary Cloud Name | Optional in dev/test (Required in production) | *None* | `utils/storageService.js` | Target cloud account for event banner and document uploads. |
 | `CLOUDINARY_API_KEY` | Cloudinary API Key | Optional in dev/test (Required in production) | *None* | `utils/storageService.js` | Public API credential. |
@@ -81,6 +88,19 @@ The AI screening queue (`backend/utils/screeningQueue.js`) stores job state in M
 - **Retry delay (`AI_SCREENING_RETRY_BASE_DELAY_MS`)**: when screening throws an error and the attempt limit has not been reached, the job returns to the queue with a retry time of `now + base × 2^(attempt − 1)`. With the defaults, the retry after attempt 1 waits 30 seconds and the retry after attempt 2 waits 60 seconds. When the failing attempt reaches the limit, the job is marked `failed`, the submission returns to `submitted`, and the error is recorded so an organizer can retry screening from the event dashboard.
 
 Keep the lease long enough for normal text extraction and AI evaluation, so that slow but healthy jobs are not reclaimed. These settings apply in development and production alike; in `NODE_ENV=test` the queue does not start its timers automatically.
+
+### Synchronous AI Usage Policy
+
+The four synchronous AI endpoints share a MongoDB-backed fixed-window request and token usage policy (`backend/utils/aiUsagePolicy.js` + `shared/aiUsagePolicy.json`):
+
+- `POST /api/events/ai-generate-idea` (`idea_generation`) — per-user (or hashed client-IP when unauthenticated)
+- `POST /api/forms/event/:eventId/generate` (`form_generation`) — per-user and per-event
+- `POST /api/matching/event/:eventId/ai-suggest` (`teammate_suggestions`) — per-user and per-event
+- `POST /api/submissions/event/:eventId/ai-shortlist` (`ai_shortlisting`) — per-user and per-event
+
+This policy is intentionally separate from both the global Express IP rate limiter (`globalLimiter` in `backend/server.js`) and the background screening queue (`backend/utils/screeningQueue.js`). Every synchronous AI response includes `aiUsage` metadata and `X-AI-Quota-*` headers (`Retry-After` on `429`). Exhausted budgets return HTTP `429` with `code: "AI_QUOTA_EXCEEDED"` (distinct from upstream provider `429` errors, which use `code: "AI_PROVIDER_RATE_LIMIT"`).
+
+See [AI_EVALUATION_GUIDE.md](./AI_EVALUATION_GUIDE.md#10-synchronous-ai-usage-policy--quotas) for default limits, metadata fields, and admin override endpoints.
 
 ---
 

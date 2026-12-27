@@ -1,8 +1,19 @@
 const express = require("express");
+const { isObjectIdOrHexString } = require("mongoose");
+const { z } = require("zod");
 const router = express.Router();
 const User = require("../models/User");
 const Event = require("../models/Event");
 const Submission = require("../models/Submission");
+const AiUsageOverride = require("../models/AiUsageOverride");
+const { AI_USAGE_FEATURES } = require("../models/AiUsageBucket");
+const {
+  AI_FEATURES,
+  getPolicyConfig,
+  getWindowBounds,
+  getAiUsageStatus,
+  getStore,
+} = require("../utils/aiUsagePolicy");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 
@@ -83,6 +94,199 @@ router.put("/users/:id/role", async (req, res, next) => {
         email: user.email,
         role: user.role
       }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const aiOverrideSchema = z.object({
+  scopeType: z.enum(["user", "event"]),
+  scopeId: z.string().trim().refine((val) => isObjectIdOrHexString(val), "scopeId must be a valid ObjectId."),
+  feature: z.enum(AI_USAGE_FEATURES).default("all"),
+  maxRequests: z.number().int().min(0).nullable().optional(),
+  maxTokens: z.number().int().min(0).nullable().optional(),
+  bypass: z.boolean().optional().default(false),
+  reason: z.string().trim().min(3, "Override reason must be at least 3 characters.").max(500),
+  expiresAt: z.string().datetime({ offset: true }).nullable().optional(),
+}).refine(
+  (data) => data.bypass === true || data.maxRequests !== undefined || data.maxTokens !== undefined,
+  "Specify bypass: true, maxRequests, or maxTokens."
+);
+
+const aiResetSchema = z.object({
+  scopeType: z.enum(["user", "event"]),
+  scopeId: z.string().trim().refine((val) => isObjectIdOrHexString(val), "scopeId must be a valid ObjectId."),
+  feature: z.enum(AI_USAGE_FEATURES).optional().default("all"),
+});
+
+// @route   GET /api/admin/ai-usage/status
+// @desc    Inspect synchronous AI usage metadata for a user and/or event
+router.get("/ai-usage/status", async (req, res, next) => {
+  try {
+    const { userId, eventId, feature = AI_FEATURES.FORM_GENERATION } = req.query;
+    if (userId && !isObjectIdOrHexString(userId)) {
+      return next(new AppError("Invalid userId.", 400));
+    }
+    if (eventId && !isObjectIdOrHexString(eventId)) {
+      return next(new AppError("Invalid eventId.", 400));
+    }
+
+    const aiUsage = await getAiUsageStatus({
+      feature,
+      user: userId ? { _id: userId } : null,
+      eventId: eventId || null,
+    });
+
+    res.status(200).json({
+      success: true,
+      aiUsage,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   GET /api/admin/ai-usage/overrides
+// @desc    List AI usage quota overrides
+router.get("/ai-usage/overrides", async (req, res, next) => {
+  try {
+    const { scopeType, scopeId, feature, includeExpired } = req.query;
+    const filter = {};
+    if (scopeType) {
+      if (!["user", "event"].includes(scopeType)) {
+        return next(new AppError("Invalid scopeType.", 400));
+      }
+      filter.scopeType = scopeType;
+    }
+    if (scopeId) {
+      if (!isObjectIdOrHexString(scopeId)) {
+        return next(new AppError("Invalid scopeId.", 400));
+      }
+      filter.scopeId = scopeId;
+    }
+    if (feature) {
+      if (!AI_USAGE_FEATURES.includes(feature)) {
+        return next(new AppError("Invalid feature.", 400));
+      }
+      filter.feature = feature;
+    }
+    if (String(includeExpired).toLowerCase() !== "true") {
+      filter.$or = [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }];
+    }
+
+    const overrides = await AiUsageOverride.find(filter)
+      .populate("createdBy", "name email")
+      .populate("updatedBy", "name email")
+      .sort({ updatedAt: -1 });
+
+    res.status(200).json({
+      success: true,
+      overrides,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   PUT /api/admin/ai-usage/overrides
+// @desc    Create or update an audited AI usage quota override
+router.put("/ai-usage/overrides", async (req, res, next) => {
+  try {
+    const parsed = aiOverrideSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return next(new AppError(parsed.error.issues[0].message, 400));
+    }
+
+    const { scopeType, scopeId, feature, maxRequests, maxTokens, bypass, reason, expiresAt } = parsed.data;
+    const parsedExpiry = expiresAt ? new Date(expiresAt) : null;
+    if (parsedExpiry && parsedExpiry <= new Date()) {
+      return next(new AppError("expiresAt must be in the future.", 400));
+    }
+
+    const targetExists = scopeType === "user"
+      ? await User.exists({ _id: scopeId })
+      : await Event.exists({ _id: scopeId });
+    if (!targetExists) {
+      return next(new AppError(`${scopeType === "user" ? "User" : "Event"} not found.`, 404));
+    }
+
+    const update = {
+      scopeType,
+      scopeId,
+      feature,
+      maxRequests: maxRequests === undefined ? null : maxRequests,
+      maxTokens: maxTokens === undefined ? null : maxTokens,
+      bypass,
+      reason,
+      expiresAt: parsedExpiry,
+      updatedBy: req.user._id,
+    };
+
+    const override = await AiUsageOverride.findOneAndUpdate(
+      { scopeType, scopeId, feature },
+      {
+        $set: update,
+        $setOnInsert: { createdBy: req.user._id },
+      },
+      { new: true, upsert: true, runValidators: true }
+    );
+
+    res.status(200).json({
+      success: true,
+      message: "AI usage override saved.",
+      override,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   DELETE /api/admin/ai-usage/overrides/:id
+// @desc    Remove an AI usage quota override
+router.delete("/ai-usage/overrides/:id", async (req, res, next) => {
+  try {
+    if (!isObjectIdOrHexString(req.params.id)) {
+      return next(new AppError("Invalid override ID.", 400));
+    }
+    const deleted = await AiUsageOverride.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return next(new AppError("AI usage override not found.", 404));
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "AI usage override removed.",
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   POST /api/admin/ai-usage/reset
+// @desc    Reset current-window synchronous AI usage counters for a user or event
+router.post("/ai-usage/reset", async (req, res, next) => {
+  try {
+    const parsed = aiResetSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return next(new AppError(parsed.error.issues[0].message, 400));
+    }
+
+    const { scopeType, scopeId, feature } = parsed.data;
+    const policy = getPolicyConfig();
+    const bounds = getWindowBounds(Date.now(), policy.windowMs);
+    const { deletedCount } = await getStore().resetBuckets({
+      scopeType,
+      scopeId,
+      feature,
+      windowStart: bounds.windowStart,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Reset ${deletedCount} AI usage bucket(s) for ${scopeType} ${scopeId}.`,
+      deletedCount,
+      windowStart: bounds.windowStart.toISOString(),
     });
   } catch (err) {
     next(err);

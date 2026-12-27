@@ -215,10 +215,52 @@ The endpoint enforces the following rules and safeguards:
 6. **Concurrency locking, renewable leases & atomic write guards (`409`):** Concurrent runs on the same round are blocked by an in-process lock set and a MongoDB `RoundAdvancement` claim document enforced by a unique partial index (`{ round: 1 }` where `status: "in_progress"`). Each claim stores a unique `leaseOwnerToken`, `leaseExpiresAt`, and `lastHeartbeatAt`, and periodically renews `leaseExpiresAt` while actively executing (`ROUND_ADVANCEMENT_LEASE_MS`, default `60000` ms). Stale claims are only recovered (transitioned to `"failed"` via an atomic conditional update matching both `leaseOwnerToken` and expiration) after `leaseExpiresAt` expires. Before mutating submissions and upon finalization, the worker verifies it still owns the active lease (`409` on lease loss), re-verifies round status/config, and guards `Submission.updateMany` against mid-flight re-screening or manual status overrides (`409` on mismatch).
 7. **Idempotent replay & `RoundAdvancement` audit persistence:** Each evaluation computes a deterministic SHA-256 `fingerprint` over the round configuration, applicable round IDs, and sorted canonical decisions. If the latest `"completed"` `RoundAdvancement` audit for the round already has the same `fingerprint` and the current plan requires zero submission updates (`updatedCount === 0`), the endpoint returns `200` with `idempotentReplay: true` and the stored audit summary/decisions without rewriting submissions or appending a duplicate completed audit record. Otherwise, submission updates are applied and the `RoundAdvancement` document is persisted with `status: "completed"`, `summary`, per-submission `decisions` (including per-round `roundScores`), `actor`, and `executedAt`.
 
-## 10. Related implementation
+## 10. Synchronous AI usage policy & quotas
+
+EventBuddy enforces a shared fixed-window request and token budget across all four synchronous AI provider endpoints. Default limits live in [`shared/aiUsagePolicy.json`](../shared/aiUsagePolicy.json) (1-hour aligned window, `3600000` ms) and can be overridden with `AI_USAGE_*` environment variables documented in [ENVIRONMENT.md](./ENVIRONMENT.md#synchronous-ai-usage-policy).
+
+| Feature key | Endpoint | User limit (per hour) | Event limit (per hour) | Anonymous IP limit (per hour) |
+| --- | --- | --- | --- | --- |
+| `idea_generation` | `POST /api/events/ai-generate-idea` | 15 requests / 30,000 tokens | — | 10 requests / 20,000 tokens |
+| `form_generation` | `POST /api/forms/event/:eventId/generate` | 10 requests / 25,000 tokens | 25 requests / 60,000 tokens | — |
+| `teammate_suggestions` | `POST /api/matching/event/:eventId/ai-suggest` | 10 requests / 20,000 tokens | 60 requests / 120,000 tokens | — |
+| `ai_shortlisting` | `POST /api/submissions/event/:eventId/ai-shortlist` | 10 requests / 40,000 tokens | 20 requests / 80,000 tokens | — |
+| Aggregate (`all`) | Shared across synchronous AI endpoints | 40 requests / 80,000 tokens | 100 requests / 200,000 tokens | 10 requests / 20,000 tokens |
+
+### Separation of concerns
+
+- **Non-AI API traffic** continues to use only the global Express IP rate limiter (`globalLimiter` in `backend/server.js`).
+- **Queued submission screening** (`POST /api/submissions/:id/screen`, `/re-screen`, `/batch-screen`, and `backend/utils/screeningQueue.js`) retains its own lease, attempt cap, and exponential retry semantics and does **not** consume synchronous AI quota.
+- **Validation and empty-input short-circuits** run before quota reservation, so malformed requests, unauthorized callers, zero-seeker matching calls, and zero-eligible-submission shortlisting calls consume `0` requests and `0` tokens.
+- **Token reservation and reconciliation:** Requests reserve an estimated prompt + max-completion token budget atomically in MongoDB (`AiUsageBucket`) before calling OpenRouter and reconcile to actual reported token usage (`usage.total_tokens`, or `prompt_tokens + completion_tokens`, or estimated input + output length fallback) afterward. Pre-response provider errors release reserved tokens while retaining the request count.
+
+### Response metadata and error contract
+
+Every synchronous AI response (both `200` and `429`) and `GET /api/ai/usage?feature=<key>&eventId=<id>` exposes:
+
+- JSON field `aiUsage`: `feature`, `policy`, `windowMs`, `windowStart`, `resetAt`, `retryAfterSeconds`, `exceeded`, `exceededScope`, `exceededMetric`, `bindingScope`, `consumed`, `limits` (`requests` and `tokens` for the tightest/exceeded scope), and per-scope `scopes[]`.
+- HTTP headers: `X-AI-Quota-Feature`, `X-AI-Quota-Policy`, `X-AI-Quota-Scope`, `X-AI-Quota-Limit-Requests`, `X-AI-Quota-Remaining-Requests`, `X-AI-Quota-Limit-Tokens`, `X-AI-Quota-Remaining-Tokens`, `X-AI-Quota-Window-Ms`, `X-AI-Quota-Reset`, and `Retry-After` on `429`.
+- Error codes distinguish EventBuddy quota enforcement (`429`, `code: "AI_QUOTA_EXCEEDED"`) from upstream OpenRouter throttling (`429`, `code: "AI_PROVIDER_RATE_LIMIT"`).
+
+### Admin overrides & inspection
+
+Admin accounts obey the same quotas by default (`AI_USAGE_ADMIN_BYPASS=false`). Admins can inspect usage and manage audited overrides with required reasons and optional expiry dates:
+
+- `GET /api/admin/ai-usage/status?userId=<id>&eventId=<id>&feature=<key>`
+- `GET /api/admin/ai-usage/overrides`
+- `PUT /api/admin/ai-usage/overrides` (`scopeType`, `scopeId`, `feature`, `maxRequests`, `maxTokens`, `bypass`, `reason`, optional `expiresAt`)
+- `DELETE /api/admin/ai-usage/overrides/:id`
+- `POST /api/admin/ai-usage/reset` (clears current-window buckets for a user or event)
+
+## 11. Related implementation
 
 This guide is based on the current implementation in:
 
+- `shared/aiUsagePolicy.json` — default limits and window settings shared across backend and frontend;
+- `backend/utils/aiUsagePolicy.js` — atomic reservation, rollback, reconciliation, headers, and error mapping;
+- `backend/models/AiUsageBucket.js` and `backend/models/AiUsageOverride.js` — persistent usage windows and audited overrides;
+- `backend/routes/aiUsage.js` and `backend/routes/admin.js` — usage status inspection and admin override management;
+- `backend/routes/events.js`, `backend/routes/forms.js`, `backend/routes/matching.js`, and `backend/routes/submissions.js` — synchronous AI endpoints using the shared policy;
 - `backend/routes/submissions.js` — submission, screening, shortlist, status, and override endpoints;
 - `backend/routes/rounds.js` — round configuration and `POST /api/rounds/:roundId/advance` endpoint;
 - `backend/utils/roundProgression.js` — effective score resolution, elimination/accumulative evaluation, and decision fingerprinting;
