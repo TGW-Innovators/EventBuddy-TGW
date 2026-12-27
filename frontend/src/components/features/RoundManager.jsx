@@ -18,8 +18,10 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import StatusBadge from "../ui/StatusBadge";
+import { RoundSettingsBadges, RoundSettingsFields } from "./RoundSettings";
 import { manageModalFocus } from "../ui/modalFocus";
 import { formatRoundDateInputs } from "../../utils/roundDateInputs";
+import { normalizeRoundSettings } from "../../utils/roundSettings";
 import {
   SCORING_MODE_OPTIONS,
   getScoringModeOption,
@@ -380,6 +382,8 @@ const RoundCard = ({
         </p>
       )}
 
+      {isOrganizer && <RoundSettingsBadges round={round} />}
+
       <div className="flex flex-wrap gap-4 text-[10px] text-slate-500 font-mono mb-4 border-t border-white/5 pt-3">
         <span className="flex items-center gap-1">
           <Clock className="h-3 w-3" /> Start: {formatDate(round.startDate)}
@@ -516,21 +520,24 @@ const RoundCard = ({
   );
 };
 
+const roundFormValues = (round) => ({
+  ...round,
+  name: round.name ?? "",
+  description: round.description ?? "",
+  order: round.order ?? "",
+  scoringMode: round.scoringMode || "elimination",
+  autoAdvanceThreshold: round.autoAdvanceThreshold ?? 75,
+  ...normalizeRoundSettings(round),
+  ...formatRoundDateInputs(round),
+});
+
 const RoundForm = ({ initial, onSave, onCancel, saving }) => {
   const idPrefix = useId();
   const fieldId = (name) => `${idPrefix}-${name}`;
 
   const [form, setForm] = useState(() =>
     initial
-      ? {
-          ...initial,
-          name: initial.name ?? "",
-          description: initial.description ?? "",
-          order: initial.order ?? "",
-          scoringMode: initial.scoringMode || "elimination",
-          autoAdvanceThreshold: initial.autoAdvanceThreshold ?? 75,
-          ...formatRoundDateInputs(initial),
-        }
+      ? roundFormValues(initial)
       : {
           name: "",
           description: "",
@@ -543,7 +550,7 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
           status: "upcoming",
           scoringMode: "elimination",
           autoAdvanceThreshold: 75,
-          isPublic: true,
+          ...normalizeRoundSettings(),
         }
   );
   const [fieldErrors, setFieldErrors] = useState({});
@@ -917,6 +924,8 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
         />
       </div>
 
+      <RoundSettingsFields values={form} onChange={handleChange} disabled={saving} />
+
       <div className="flex gap-3 pt-2">
         <button
           type="submit"
@@ -977,12 +986,22 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
       return;
     }
 
-    const payload = buildRoundPayload(
-      formData,
-      editingRound || {},
-      preResolvedDates || validation.resolvedDates
-    );
-
+    const payload = {
+      ...buildRoundPayload(
+        formData,
+        editingRound || {},
+        preResolvedDates || validation.resolvedDates
+      ),
+      ...normalizeRoundSettings(formData),
+    };
+    // The scheduler or another editor may have changed the round since it was
+    // loaded. Only send fields changed in this form so stale values cannot undo that.
+    if (editingRound) {
+      const initial = roundFormValues(editingRound);
+      for (const field of Object.keys(payload)) {
+        if (formData[field] === initial[field]) delete payload[field];
+      }
+    }
     setSaving(true);
     try {
       if (editingRound) {
@@ -1105,7 +1124,7 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
   };
 
   return (
-    <div className="space-y-4">
+    <fieldset aria-label="Event rounds" disabled={saving} className="min-w-0 space-y-4">
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-sm font-extrabold text-white">Event Rounds</h3>
@@ -1177,7 +1196,7 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
           ))}
         </div>
       )}
-    </div>
+    </fieldset>
   );
 };
 

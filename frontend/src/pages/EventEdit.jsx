@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useContext } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import api from "../services/api";
+import { AuthContext } from "../context/AuthContext";
 import { toast } from "react-hot-toast";
 import {
   Calendar, MapPin, Link as LinkIcon, Users, ArrowLeft, Tag,
@@ -9,6 +10,7 @@ import {
 } from "lucide-react";
 import EvaluationRubricEditor from "../components/features/EvaluationRubricEditor";
 import RoundManager from "../components/features/RoundManager";
+import { canManageEvent } from "../utils/eventPermissions";
 import { formatEventDateInputs, resolveEventDateInputs } from "../utils/eventDateInputs";
 
 import SubmissionLoadMore from "../components/features/SubmissionLoadMore";
@@ -19,6 +21,7 @@ import { extractAiUsage, formatAiQuotaError } from "../utils/aiUsage";
 const EventEdit = () => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user } = useContext(AuthContext);
 
   // Tab State
   const [activeTab, setActiveTab] = useState("settings"); // "settings" | "submissions"
@@ -30,6 +33,7 @@ const EventEdit = () => {
 
   // Event Details State
   const savedEvent = useRef({});
+  const [organizer, setOrganizer] = useState(null);
   const [formData, setFormData] = useState({
     title: "",
     description: "",
@@ -81,6 +85,7 @@ const EventEdit = () => {
       if (eventRes.data && eventRes.data.success) {
         const ev = eventRes.data.event;
         savedEvent.current = ev;
+        setOrganizer(ev.organizer);
 
         setFormData({
           title: ev.title || "",
@@ -462,7 +467,7 @@ const EventEdit = () => {
               />
             </div>
             <div className="glass-card p-6 sm:p-8">
-              <RoundManager eventId={id} isOrganizer />
+              <RoundManager eventId={id} isOrganizer={canManageEvent(user, { organizer })} />
             </div>
           </div>
         ) : activeTab === "settings" ? (
