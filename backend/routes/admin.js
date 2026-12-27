@@ -1,5 +1,6 @@
 const express = require("express");
-const { isObjectIdOrHexString } = require("mongoose");
+const mongoose = require("mongoose");
+const { isObjectIdOrHexString } = mongoose;
 const { z } = require("zod");
 const router = express.Router();
 const User = require("../models/User");
@@ -100,9 +101,25 @@ router.put("/users/:id/role", async (req, res, next) => {
   }
 });
 
+const AI_OVERRIDE_SCOPE_MAP = new Map([
+  ["user", "user"],
+  ["event", "event"],
+]);
+const AI_USAGE_FEATURE_MAP = new Map(
+  AI_USAGE_FEATURES.map((feature) => [feature, feature])
+);
+const OBJECT_ID_HEX_PATTERN = /^[0-9a-fA-F]{24}$/;
+
+function toCanonicalObjectIdHex(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!OBJECT_ID_HEX_PATTERN.test(trimmed)) return null;
+  return new mongoose.Types.ObjectId(trimmed).toHexString();
+}
+
 const aiOverrideSchema = z.object({
   scopeType: z.enum(["user", "event"]),
-  scopeId: z.string().trim().refine((val) => isObjectIdOrHexString(val), "scopeId must be a valid ObjectId."),
+  scopeId: z.string().trim().regex(OBJECT_ID_HEX_PATTERN, "scopeId must be a valid ObjectId."),
   feature: z.enum(AI_USAGE_FEATURES).default("all"),
   maxRequests: z.number().int().min(0).nullable().optional(),
   maxTokens: z.number().int().min(0).nullable().optional(),
@@ -116,7 +133,7 @@ const aiOverrideSchema = z.object({
 
 const aiResetSchema = z.object({
   scopeType: z.enum(["user", "event"]),
-  scopeId: z.string().trim().refine((val) => isObjectIdOrHexString(val), "scopeId must be a valid ObjectId."),
+  scopeId: z.string().trim().regex(OBJECT_ID_HEX_PATTERN, "scopeId must be a valid ObjectId."),
   feature: z.enum(AI_USAGE_FEATURES).optional().default("all"),
 });
 
@@ -153,23 +170,26 @@ router.get("/ai-usage/overrides", async (req, res, next) => {
   try {
     const { scopeType, scopeId, feature, includeExpired } = req.query;
     const filter = {};
-    if (scopeType) {
-      if (!["user", "event"].includes(scopeType)) {
+    if (scopeType !== undefined) {
+      const safeScopeType = typeof scopeType === "string" ? AI_OVERRIDE_SCOPE_MAP.get(scopeType) : null;
+      if (!safeScopeType) {
         return next(new AppError("Invalid scopeType.", 400));
       }
-      filter.scopeType = scopeType;
+      filter.scopeType = { $eq: safeScopeType };
     }
-    if (scopeId) {
-      if (!isObjectIdOrHexString(scopeId)) {
+    if (scopeId !== undefined) {
+      const safeScopeId = toCanonicalObjectIdHex(scopeId);
+      if (!safeScopeId) {
         return next(new AppError("Invalid scopeId.", 400));
       }
-      filter.scopeId = scopeId;
+      filter.scopeId = { $eq: safeScopeId };
     }
-    if (feature) {
-      if (!AI_USAGE_FEATURES.includes(feature)) {
+    if (feature !== undefined) {
+      const safeFeature = typeof feature === "string" ? AI_USAGE_FEATURE_MAP.get(feature) : null;
+      if (!safeFeature) {
         return next(new AppError("Invalid feature.", 400));
       }
-      filter.feature = feature;
+      filter.feature = { $eq: safeFeature };
     }
     if (String(includeExpired).toLowerCase() !== "true") {
       filter.$or = [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }];
@@ -198,38 +218,50 @@ router.put("/ai-usage/overrides", async (req, res, next) => {
       return next(new AppError(parsed.error.issues[0].message, 400));
     }
 
-    const { scopeType, scopeId, feature, maxRequests, maxTokens, bypass, reason, expiresAt } = parsed.data;
+    const { maxRequests, maxTokens, bypass, reason, expiresAt } = parsed.data;
+    const safeScopeType = AI_OVERRIDE_SCOPE_MAP.get(parsed.data.scopeType);
+    const safeScopeId = toCanonicalObjectIdHex(parsed.data.scopeId);
+    const safeFeature = AI_USAGE_FEATURE_MAP.get(parsed.data.feature);
+    if (!safeScopeType || !safeScopeId || !safeFeature) {
+      return next(new AppError("Invalid override scope parameters.", 400));
+    }
+
     const parsedExpiry = expiresAt ? new Date(expiresAt) : null;
     if (parsedExpiry && parsedExpiry <= new Date()) {
       return next(new AppError("expiresAt must be in the future.", 400));
     }
 
-    const targetExists = scopeType === "user"
-      ? await User.exists({ _id: scopeId })
-      : await Event.exists({ _id: scopeId });
+    const targetObjectId = new mongoose.Types.ObjectId(safeScopeId);
+    const targetExists = safeScopeType === "user"
+      ? await User.exists({ _id: { $eq: targetObjectId } })
+      : await Event.exists({ _id: { $eq: targetObjectId } });
     if (!targetExists) {
-      return next(new AppError(`${scopeType === "user" ? "User" : "Event"} not found.`, 404));
+      return next(new AppError(`${safeScopeType === "user" ? "User" : "Event"} not found.`, 404));
     }
 
     const update = {
-      scopeType,
-      scopeId,
-      feature,
+      scopeType: safeScopeType,
+      scopeId: safeScopeId,
+      feature: safeFeature,
       maxRequests: maxRequests === undefined ? null : maxRequests,
       maxTokens: maxTokens === undefined ? null : maxTokens,
-      bypass,
-      reason,
+      bypass: Boolean(bypass),
+      reason: String(reason),
       expiresAt: parsedExpiry,
       updatedBy: req.user._id,
     };
 
     const override = await AiUsageOverride.findOneAndUpdate(
-      { scopeType, scopeId, feature },
+      {
+        scopeType: { $eq: safeScopeType },
+        scopeId: { $eq: safeScopeId },
+        feature: { $eq: safeFeature },
+      },
       {
         $set: update,
         $setOnInsert: { createdBy: req.user._id },
       },
-      { new: true, upsert: true, runValidators: true }
+      { returnDocument: "after", upsert: true, runValidators: true }
     );
 
     res.status(200).json({

@@ -13,6 +13,14 @@ const AI_FEATURES = Object.freeze({
 });
 
 const VALID_FEATURES = new Set(Object.values(AI_FEATURES));
+const RESET_SCOPE_MAP = new Map([
+  ["user", "user"],
+  ["event", "event"],
+]);
+const RESET_FEATURE_MAP = new Map(
+  Object.values(AI_FEATURES).map((feature) => [feature, feature])
+);
+const OBJECT_ID_HEX_PATTERN = /^[0-9a-fA-F]{24}$/;
 const AI_QUOTA_ERROR_CODE = "AI_QUOTA_EXCEEDED";
 const AI_PROVIDER_RATE_LIMIT_CODE = "AI_PROVIDER_RATE_LIMIT";
 const BUCKET_TTL_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -441,9 +449,20 @@ class MongoAiUsageStore {
   }
 
   async resetBuckets({ scopeType, scopeId, feature, windowStart }) {
-    const query = { scopeType, scopeId, windowStart };
-    if (feature && feature !== "all") {
-      query.feature = feature;
+    const safeScopeType = typeof scopeType === "string" ? RESET_SCOPE_MAP.get(scopeType) : null;
+    if (!safeScopeType || typeof scopeId !== "string" || !OBJECT_ID_HEX_PATTERN.test(scopeId.trim())) {
+      throw new AppError("Invalid AI usage reset target.", 400);
+    }
+    const safeScopeId = new mongoose.Types.ObjectId(scopeId.trim()).toHexString();
+    const safeWindowStart = new Date(windowStart);
+    const query = {
+      scopeType: { $eq: safeScopeType },
+      scopeId: { $eq: safeScopeId },
+      windowStart: { $eq: safeWindowStart },
+    };
+    const safeFeature = typeof feature === "string" ? RESET_FEATURE_MAP.get(feature) : null;
+    if (safeFeature) {
+      query.feature = { $eq: safeFeature };
     }
     const result = await AiUsageBucket.deleteMany(query);
     return { deletedCount: result?.deletedCount ?? 0 };
@@ -1049,7 +1068,6 @@ async function executeWithAiQuota(options, workFn) {
     estimatedInputTokens = 0,
     estimatedOutputTokens = 0,
     estimatedTokens = Math.max(0, Math.ceil(estimatedInputTokens + estimatedOutputTokens)),
-    res = null,
   } = options;
 
   const reservation = await reserveAiQuota({

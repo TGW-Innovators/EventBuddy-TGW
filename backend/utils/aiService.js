@@ -263,7 +263,8 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
       const userPrompt = `Organizer criteria prompt: "${prompt}"\n\nProject Submissions (batch ${batchNumber}):\n${JSON.stringify(formattedBatch)}`;
       const fallbackInputTokens = Math.max(1, Math.ceil((systemPrompt.length + userPrompt.length) / 4));
 
-      console.log(`[AI Shortlist] Processing batch ${batchNumber} — ${batch.length} submissions, prompt chars: ${userPrompt.length}`);
+      const promptCharCount = Math.trunc(Number(userPrompt.length) || 0);
+      console.log("[AI Shortlist] Processing batch %d — %d submissions, prompt chars: %d", batchNumber, batch.length, promptCharCount);
 
       let response;
       try {

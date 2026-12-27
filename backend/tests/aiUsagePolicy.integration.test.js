@@ -169,16 +169,36 @@ describe("MongoAiUsageStore integration tests", () => {
     };
     const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
 
-    await AiUsageOverride.create({
-      scopeType: "user",
-      scopeId: userA,
-      feature: AI_FEATURES.FORM_GENERATION,
-      maxRequests: 2,
-      maxTokens: 10000,
-      reason: "Extra event prep quota",
-      createdBy: adminId,
-      updatedBy: adminId,
-    });
+    const overrideDoc = await AiUsageOverride.findOneAndUpdate(
+      {
+        scopeType: { $eq: "user" },
+        scopeId: { $eq: userA },
+        feature: { $eq: AI_FEATURES.FORM_GENERATION },
+      },
+      {
+        $set: {
+          scopeType: "user",
+          scopeId: userA,
+          feature: AI_FEATURES.FORM_GENERATION,
+          maxRequests: 2,
+          maxTokens: 10000,
+          bypass: false,
+          reason: "Extra event prep quota",
+          expiresAt: null,
+          updatedBy: adminId,
+        },
+        $setOnInsert: { createdBy: adminId },
+      },
+      { returnDocument: "after", upsert: true, runValidators: true }
+    );
+    assert.equal(overrideDoc.maxRequests, 2);
+
+    const listedOverrides = await AiUsageOverride.find({
+      scopeType: { $eq: "user" },
+      scopeId: { $eq: userA },
+      feature: { $eq: AI_FEATURES.FORM_GENERATION },
+    }).lean();
+    assert.equal(listedOverrides.length, 1);
 
     await executeWithAiQuota(
       { feature: AI_FEATURES.FORM_GENERATION, user: { _id: userA }, eventId, estimatedTokens: 100, nowMs, env, store },
