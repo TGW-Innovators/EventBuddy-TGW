@@ -19,6 +19,8 @@ import {
   isScreeningActive,
   isScreeningComplete,
 } from "../utils/screeningStatus.js";
+import AiQuotaBadge from "../components/features/AiQuotaBadge";
+import { extractAiUsage, formatAiQuotaError } from "../utils/aiUsage";
 
 const COLORS = ["#8b5cf6", "#10b981", "#3b82f6", "#f59e0b", "#ec4899", "#64748b"];
 
@@ -58,6 +60,7 @@ const AiOrganizerDashboard = () => {
   const [shortlisting, setShortlisting] = useState(false);
   const [shortlistResult, setShortlistResult] = useState(null);
   const [applyShortlistStatus, setApplyShortlistStatus] = useState(true);
+  const [shortlistAiUsage, setShortlistAiUsage] = useState(null);
 
   // Selected Submission Modal
   const [selectedSub, setSelectedSub] = useState(null);
@@ -128,6 +131,16 @@ const AiOrganizerDashboard = () => {
 
   useEffect(() => {
     fetchData();
+    api
+      .get("/ai/usage", {
+        params: { feature: "ai_shortlisting", eventId: id },
+        handleErrorLocally: true,
+      })
+      .then((res) => {
+        const usage = extractAiUsage(res);
+        if (usage) setShortlistAiUsage(usage);
+      })
+      .catch(() => {});
   }, [id]);
 
   // Keep polling for both queued and actively processing screenings.
@@ -205,13 +218,20 @@ const AiOrganizerDashboard = () => {
         updateStatus: applyShortlistStatus
       });
 
+      const usage = extractAiUsage(res);
+      if (usage) setShortlistAiUsage(usage);
+
       if (res.data && res.data.success) {
         setShortlistResult(res.data);
         toast.success(`AI evaluated matches! Found ${res.data.matchedCount} project(s).`);
         fetchData(false); // reload to get new shortlist statuses
       }
     } catch (err) {
-      toast.error("AI shortlisting request failed.");
+      const usage = extractAiUsage(err);
+      if (usage) setShortlistAiUsage(usage);
+      if (err.response?.status !== 429) {
+        toast.error(formatAiQuotaError(err, "AI shortlisting request failed."));
+      }
     } finally {
       setShortlisting(false);
     }
@@ -455,6 +475,8 @@ const AiOrganizerDashboard = () => {
               </button>
             </div>
           </form>
+
+          <AiQuotaBadge aiUsage={shortlistAiUsage} />
 
           {shortlistResult && (
             <div className="bg-slate-950/80 border border-white/10 rounded-2xl p-4 space-y-3 animate-in fade-in duration-200">

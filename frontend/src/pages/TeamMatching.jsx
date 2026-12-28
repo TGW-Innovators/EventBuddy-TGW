@@ -8,6 +8,8 @@ import {
   Users, Sparkles, ArrowLeft, Plus, X, Search, Zap, Star,
   ChevronRight, UserPlus, Code, Shield, RefreshCw, Award
 } from "lucide-react";
+import AiQuotaBadge from "../components/features/AiQuotaBadge";
+import { extractAiUsage, formatAiQuotaError } from "../utils/aiUsage";
 
 const SKILL_SUGGESTIONS = [
   "React", "Node.js", "Python", "Machine Learning", "UI/UX Design",
@@ -28,6 +30,7 @@ const TeamMatching = () => {
   const [seekersError, setSeekersError] = useState(null);
   const [suggestions, setSuggestions] = useState(null);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [aiUsage, setAiUsage] = useState(null);
   const activeControllerRef = useRef(null);
 
   // Profile form
@@ -47,6 +50,7 @@ const TeamMatching = () => {
     setMyRequest(null);
     setSeekers([]);
     setSuggestions(null);
+    setAiUsage(null);
     setShowProfileForm(false);
     setSkills([]);
     setLookingFor([]);
@@ -172,12 +176,18 @@ const TeamMatching = () => {
       setSuggestionsLoading(true);
       setSuggestions(null);
       const res = await api.post(`/matching/event/${eventId}/ai-suggest`);
+      const usage = extractAiUsage(res);
+      if (usage) setAiUsage(usage);
       if (res.data?.success) {
         setSuggestions(res.data);
         toast.success("AI teammate suggestions ready!");
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "AI matching failed.");
+      const usage = extractAiUsage(err);
+      if (usage) setAiUsage(usage);
+      if (err.response?.status !== 429) {
+        toast.error(formatAiQuotaError(err, "AI matching failed."));
+      }
     } finally {
       setSuggestionsLoading(false);
     }
@@ -370,6 +380,9 @@ const TeamMatching = () => {
             </div>
           </div>
         )}
+
+        {/* AI Quota Status */}
+        <AiQuotaBadge aiUsage={aiUsage} />
 
         {/* AI Suggestions Panel */}
         {suggestions && (

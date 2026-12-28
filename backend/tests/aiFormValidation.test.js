@@ -168,7 +168,13 @@ describe("POST /api/forms/event/:eventId/generate (#192)", () => {
 
     assert.equal(result.error, undefined);
     assert.equal(result.status, 200);
-    assert.deepEqual(result.data, { success: true, formStructure: validStructure() });
+    assert.equal(result.data.success, true);
+    assert.deepEqual(result.data.formStructure, validStructure());
+    assert.equal(result.data.aiUsage?.feature, "form_generation");
+    assert.equal(result.data.aiUsage?.exceeded, false);
+    assert.ok(result.data.aiUsage?.resetAt);
+    assert.ok(result.data.aiUsage?.limits?.requests);
+    assert.ok(result.data.aiUsage?.limits?.tokens);
   });
 
   for (const [name, content] of [

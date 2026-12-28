@@ -8,6 +8,13 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { AI_MAX_TOKENS } = require("../utils/aiConfig");
+const {
+  AI_FEATURES,
+  normalizeIp,
+  estimateTokensFromMessages,
+  executeWithAiQuota,
+  mapProviderError,
+} = require("../utils/aiUsagePolicy");
 const emailService = require("../utils/emailService");
 const { formDefinition } = require("../utils/formDefinition");
 const { validateFormAnswers } = require("../utils/formResponseValidation");
@@ -66,34 +73,51 @@ Event Title: ${event.title}
 Key Information Needed: ${prompt}
 `;
 
-    let aiResponse;
-    try {
-      aiResponse = await openRouterClient.chat.completions.create({
-        model: "openai/gpt-4o-mini",
-        max_tokens: AI_MAX_TOKENS,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ],
-        response_format: { type: "json_object" }
-      });
-    } catch (aiErr) {
-      const status = aiErr?.status || aiErr?.response?.status;
-      if (status === 402) return next(new AppError("AI credits exhausted. Please top up your OpenRouter balance.", 402));
-      if (status === 429) return next(new AppError("AI rate limit reached. Please try again in a moment.", 429));
-      if (aiErr.code === "ECONNABORTED" || aiErr.code === "ETIMEDOUT") return next(new AppError("AI request timed out. Please try again.", 504));
-      return next(aiErr);
-    }
+    const messages = [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt }
+    ];
+    const { estimatedInputTokens, estimatedOutputTokens } = estimateTokensFromMessages(messages, AI_MAX_TOKENS);
 
-    // Model output is untrusted: only a schema-valid, saveable form structure is returned.
-    const validation = validateAiFormStructure(aiResponse?.choices?.[0]?.message?.content);
+    const { result: validation, aiUsage } = await executeWithAiQuota(
+      {
+        feature: AI_FEATURES.FORM_GENERATION,
+        user: req.user,
+        eventId: event._id,
+        ip: normalizeIp(req),
+        estimatedInputTokens,
+        estimatedOutputTokens,
+        res,
+      },
+      async (ctx) => {
+        let aiResponse;
+        try {
+          aiResponse = await openRouterClient.chat.completions.create({
+            model: "openai/gpt-4o-mini",
+            max_tokens: AI_MAX_TOKENS,
+            messages,
+            response_format: { type: "json_object" }
+          });
+        } catch (aiErr) {
+          throw mapProviderError(aiErr, {
+            rateLimitMessage: "AI rate limit reached. Please try again in a moment.",
+          });
+        }
+
+        ctx.recordUsage(aiResponse, estimatedInputTokens);
+        // Model output is untrusted: only a schema-valid, saveable form structure is returned.
+        return validateAiFormStructure(aiResponse?.choices?.[0]?.message?.content);
+      }
+    );
+
     if (!validation.success) {
       return next(new AppError(INVALID_AI_FORM_MESSAGE, 502));
     }
 
     res.status(200).json({
       success: true,
-      formStructure: validation.data
+      formStructure: validation.data,
+      aiUsage,
     });
   } catch (err) {
     next(err);

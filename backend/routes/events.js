@@ -2,12 +2,18 @@ const express = require("express");
 const router = express.Router();
 const Event = require("../models/Event");
 const Track = require("../models/Track");
-const { protect, authorize } = require("../middlewares/auth");
+const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { parsePaginationParam } = require("../utils/pagination");
 const { z } = require("zod");
 const { getMaxTokens } = require("../utils/aiConfig");
-const rateLimit = require("express-rate-limit");
+const {
+  AI_FEATURES,
+  normalizeIp,
+  estimateTokensFromMessages,
+  executeWithAiQuota,
+  mapProviderError,
+} = require("../utils/aiUsagePolicy");
 const User = require("../models/User");
 const emailService = require("../utils/emailService");
 const {
@@ -69,23 +75,6 @@ async function notifyPromotedWaitlistRegistrations(registrations, eventTitle) {
     }
   }
 }
-
-// Rate limiter for expensive AI generation calls (production protection with local bypass)
-const aiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 20, // 20 blueprint generations per IP per window
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: (req) => {
-    if (process.env.NODE_ENV !== "production") return true;
-    const ip = req.ip || req.connection?.remoteAddress || "";
-    return ip === "127.0.0.1" || ip === "::1" || ip.includes("127.0.0.1");
-  },
-  message: {
-    success: false,
-    message: "Too many AI generation requests. Please try again after 15 minutes.",
-  },
-});
 
 // Drafts and cancelled events need not have a participant destination.
 function validateEventDestination({ eventType, status, location, virtualLink }) {
@@ -783,7 +772,7 @@ router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, 
 
 // @route   POST /api/events/ai-generate-idea
 // @desc    Generate interactive hackathon blueprint using OpenRouter AI
-router.post("/ai-generate-idea", aiLimiter, async (req, res, next) => {
+router.post("/ai-generate-idea", optionalAuth, async (req, res, next) => {
   try {
     const openRouterClient = require("../utils/openRouterClient");
     const { topic, category } = req.body;
@@ -818,33 +807,48 @@ Return a raw JSON object (no markdown code blocks, no extra text) matching this 
 `;
 
     const userPrompt = `Theme: ${topic}\nPreferred Category: ${category || "General Tech"}`;
+    const messages = [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt }
+    ];
+    const maxTokens = getMaxTokens(1500);
+    const { estimatedInputTokens, estimatedOutputTokens } = estimateTokensFromMessages(messages, maxTokens);
 
-    let aiResponse;
-    try {
-      aiResponse = await openRouterClient.chat.completions.create({
-        model: "openai/gpt-4o-mini",
-        max_tokens: getMaxTokens(1500),
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ],
-        response_format: { type: "json_object" }
-      });
-    } catch (aiErr) {
-      const status = aiErr?.status || aiErr?.response?.status;
-      if (status === 402) return next(new AppError("AI credits exhausted. Please top up your OpenRouter balance.", 402));
-      if (status === 429) return next(new AppError("AI rate limit reached. Please try again in a moment.", 429));
-      if (aiErr.code === "ECONNABORTED" || aiErr.code === "ETIMEDOUT") return next(new AppError("AI request timed out. Please try again.", 504));
-      return next(aiErr);
-    }
+    const { result, aiUsage } = await executeWithAiQuota(
+      {
+        feature: AI_FEATURES.IDEA_GENERATION,
+        user: req.user,
+        ip: normalizeIp(req),
+        estimatedInputTokens,
+        estimatedOutputTokens,
+        res,
+      },
+      async (ctx) => {
+        let aiResponse;
+        try {
+          aiResponse = await openRouterClient.chat.completions.create({
+            model: "openai/gpt-4o-mini",
+            max_tokens: maxTokens,
+            messages,
+            response_format: { type: "json_object" }
+          });
+        } catch (aiErr) {
+          throw mapProviderError(aiErr, {
+            rateLimitMessage: "AI rate limit reached. Please try again in a moment.",
+          });
+        }
 
-    const content = aiResponse.choices[0].message.content;
-    const cleanedJson = content.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
-    const result = JSON.parse(cleanedJson);
+        ctx.recordUsage(aiResponse, estimatedInputTokens);
+        const content = aiResponse.choices[0].message.content;
+        const cleanedJson = content.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
+        return JSON.parse(cleanedJson);
+      }
+    );
 
     res.status(200).json({
       success: true,
-      idea: result
+      idea: result,
+      aiUsage,
     });
   } catch (err) {
     next(err);

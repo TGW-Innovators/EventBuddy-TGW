@@ -9,6 +9,8 @@ import {
 
 import FormActions from "./FormActions";
 import { editableFields, formUpdate, validateFieldLabels, validateChoiceFieldOptions } from "./formEditing";
+import AiQuotaBadge from "../components/features/AiQuotaBadge";
+import { extractAiUsage, formatAiQuotaError } from "../utils/aiUsage";
 
 const FormGenerator = () => {
   const { id } = useParams();
@@ -17,6 +19,7 @@ const FormGenerator = () => {
   const [forms, setForms] = useState([]);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
+  const [aiUsage, setAiUsage] = useState(null);
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
   
@@ -58,6 +61,16 @@ const FormGenerator = () => {
 
   useEffect(() => {
     fetchForms();
+    api
+      .get("/ai/usage", {
+        params: { feature: "form_generation", eventId: id },
+        handleErrorLocally: true,
+      })
+      .then((res) => {
+        const usage = extractAiUsage(res);
+        if (usage) setAiUsage(usage);
+      })
+      .catch(() => {});
   }, [id]);
 
   const handleGenerateForm = async (e) => {
@@ -72,6 +85,9 @@ const FormGenerator = () => {
         prompt: prompt.trim()
       });
 
+      const usage = extractAiUsage(res);
+      if (usage) setAiUsage(usage);
+
       if (res.data && res.data.success) {
         const struct = res.data.formStructure;
         setFormTitle(struct.title || "AI Generated Form");
@@ -80,7 +96,11 @@ const FormGenerator = () => {
         toast.success("AI generated form blueprint! Review and refine below.");
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "AI form generation failed.");
+      const usage = extractAiUsage(err);
+      if (usage) setAiUsage(usage);
+      if (err.response?.status !== 429) {
+        toast.error(formatAiQuotaError(err, "AI form generation failed."));
+      }
     } finally {
       setGenerating(false);
     }
@@ -378,6 +398,8 @@ const FormGenerator = () => {
                   )}
                 </button>
               </form>
+
+              <AiQuotaBadge aiUsage={aiUsage} />
             </div>
           </div>
 

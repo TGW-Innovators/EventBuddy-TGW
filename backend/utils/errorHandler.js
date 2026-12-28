@@ -47,11 +47,19 @@ const errorHandler = (err, req, res, next) => {
   err.statusCode = err.statusCode || 500;
   err.status = err.status || 'error';
 
+  if (err.retryAfterSeconds && typeof res.set === 'function') {
+    res.set('Retry-After', String(err.retryAfterSeconds));
+  } else if (err.retryAfterSeconds && typeof res.setHeader === 'function') {
+    res.setHeader('Retry-After', String(err.retryAfterSeconds));
+  }
+
   if (process.env.NODE_ENV === 'development') {
     return res.status(err.statusCode).json({
       success: false,
       status: err.status,
       message: err.message,
+      ...(err.code && { code: err.code }),
+      ...(err.aiUsage && { aiUsage: err.aiUsage }),
       stack: err.stack,
       error: err
     });
@@ -62,6 +70,8 @@ const errorHandler = (err, req, res, next) => {
     return res.status(err.statusCode).json({
       success: false,
       message: err.message,
+      ...(err.code && { code: err.code }),
+      ...(err.aiUsage && { aiUsage: err.aiUsage }),
       ...(err.errors && { errors: err.errors })
     });
   }

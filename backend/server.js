@@ -14,6 +14,7 @@ const { startRoundLifecycle } = require("./utils/roundLifecycle");
 const { initSocket } = require("./socket");
 const { UPLOADS_DIRECTORY } = require("./utils/localStoragePaths");
 const { migrateSubmissionUniqueIndexes } = require("./utils/submissionIndexes");
+const { EXPOSED_AI_QUOTA_HEADERS } = require("./utils/aiUsagePolicy");
 
 const app = express();
 
@@ -47,6 +48,7 @@ app.use(
   cors({
     origin: clientUrl,
     credentials: true,
+    exposedHeaders: [...EXPOSED_AI_QUOTA_HEADERS],
   })
 );
 
@@ -87,6 +89,7 @@ app.use("/api/forms", require("./routes/forms"));
 app.use("/api/email-scheduler", require("./routes/emailScheduler"));
 app.use("/api/matching", require("./routes/matching"));
 app.use("/api/admin", require("./routes/admin"));
+app.use("/api/ai", require("./routes/aiUsage"));
 app.use("/api/scheduling", require("./routes/scheduling"));
 app.use("/api/rounds", require("./routes/rounds"));
 app.use("/api/announcements", require("./routes/announcements"));

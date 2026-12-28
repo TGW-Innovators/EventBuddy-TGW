@@ -3612,11 +3612,21 @@
     "/events/ai-generate-idea": {
       "post": {
         "summary": "Generate an event idea",
-        "description": "Body includes topic and category. This endpoint is not protected by the JWT middleware.",
+        "description": "Body includes topic and category. Uses optional JWT auth: authenticated callers share per-user quotas and guests use hashed client-IP quotas under the shared synchronous AI usage policy. Returns `aiUsage` metadata and `X-AI-Quota-*` headers.",
         "tags": [
           "ai-generate-idea"
         ],
         "responses": {
+          "429": {
+            "description": "Shared synchronous AI quota exceeded (`AI_QUOTA_EXCEEDED`) or upstream provider rate limited (`AI_PROVIDER_RATE_LIMIT`). Includes `Retry-After` and `X-AI-Quota-*` headers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "200": {
             "description": "Returns the requested resource or confirms the operation.",
             "content": {
@@ -5598,11 +5608,21 @@
     "/submissions/event/{eventId}/ai-shortlist": {
       "post": {
         "summary": "Generate an AI shortlist",
-        "description": " Required role: organizer or admin.",
+        "description": "Required role: organizer or admin. Enforces per-user and per-event synchronous AI request and token quotas. Returns `aiUsage` metadata and `X-AI-Quota-*` headers.",
         "tags": [
           "event"
         ],
         "responses": {
+          "429": {
+            "description": "Shared synchronous AI quota exceeded (`AI_QUOTA_EXCEEDED`) or upstream provider rate limited (`AI_PROVIDER_RATE_LIMIT`). Includes `Retry-After` and `X-AI-Quota-*` headers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "200": {
             "description": "Returns the requested resource or confirms the operation.",
             "content": {
@@ -6828,11 +6848,21 @@
     "/forms/event/{eventId}/generate": {
       "post": {
         "summary": "Generate an event form",
-        "description": " Required role: organizer or admin.",
+        "description": "Required role: organizer or admin. Enforces per-user and per-event synchronous AI request and token quotas. Returns `aiUsage` metadata and `X-AI-Quota-*` headers.",
         "tags": [
           "event"
         ],
         "responses": {
+          "429": {
+            "description": "Shared synchronous AI quota exceeded (`AI_QUOTA_EXCEEDED`) or upstream provider rate limited (`AI_PROVIDER_RATE_LIMIT`). Includes `Retry-After` and `X-AI-Quota-*` headers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "201": {
             "description": "Returns the requested resource or confirms the operation.",
             "content": {

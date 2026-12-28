@@ -7,6 +7,15 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const openRouterClient = require("../utils/openRouterClient");
 const { parseAiJson, sanitizeAiMatchResult } = require("../utils/aiMatchValidation");
+const {
+  AI_FEATURES,
+  normalizeIp,
+  estimateTokensFromMessages,
+  applyAiUsageHeaders,
+  getAiUsageStatus,
+  executeWithAiQuota,
+  mapProviderError,
+} = require("../utils/aiUsagePolicy");
 
 // @route   POST /api/matching/event/:eventId
 // @desc    Create or update a team-seeking request (Participant only)
@@ -136,10 +145,18 @@ router.post(
       const allSeekers = await filterEligibleSeekers(req.params.eventId, requests);
 
       if (allSeekers.length === 0) {
+        const aiUsage = await getAiUsageStatus({
+          feature: AI_FEATURES.TEAMMATE_SUGGESTIONS,
+          user: req.user,
+          eventId: req.params.eventId,
+          ip: normalizeIp(req),
+        });
+        applyAiUsageHeaders(res, aiUsage);
         return res.status(200).json({
           success: true,
           suggestions: [],
-          rationale: "No other participants are currently seeking teammates for this event."
+          rationale: "No other participants are currently seeking teammates for this event.",
+          aiUsage,
         });
       }
 
@@ -161,13 +178,11 @@ router.post(
         preferredTrack: myRequest.preferredTrack
       };
 
-      const response = await openRouterClient.chat.completions.create({
-        model: "openai/gpt-4o",
-        max_tokens: 1024,
-        messages: [
-          {
-            role: "system",
-            content: `You are an expert hackathon team matchmaker. Given a participant's profile and a list of potential teammates, rank the best matches based on skill complementarity (the user's "lookingFor" should overlap with the candidate's "skills" and vice versa), compatible experience levels, shared track preferences, and overall team synergy.
+      const maxTokens = 1024;
+      const messages = [
+        {
+          role: "system",
+          content: `You are an expert hackathon team matchmaker. Given a participant's profile and a list of potential teammates, rank the best matches based on skill complementarity (the user's "lookingFor" should overlap with the candidate's "skills" and vice versa), compatible experience levels, shared track preferences, and overall team synergy.
 
 Return a raw JSON object (no markdown, no code blocks) matching this exact format:
 {
@@ -180,19 +195,46 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
   ],
   "overallAdvice": "<1-2 sentence general advice for the participant>"
 }`
-          },
-          {
-            role: "user",
-            content: `My Profile:\n${JSON.stringify(myProfile, null, 2)}\n\nAvailable Candidates:\n${JSON.stringify(seekerProfiles, null, 2)}`
-          }
-        ],
-        response_format: { type: "json_object" }
-      });
-
-      // Validate model output: only candidates we supplied, valid scores, bounded text
-      const content = response?.choices?.[0]?.message?.content;
+        },
+        {
+          role: "user",
+          content: `My Profile:\n${JSON.stringify(myProfile, null, 2)}\n\nAvailable Candidates:\n${JSON.stringify(seekerProfiles, null, 2)}`
+        }
+      ];
+      const { estimatedInputTokens, estimatedOutputTokens } = estimateTokensFromMessages(messages, maxTokens);
       const seekersById = new Map(allSeekers.map(s => [s._id.toString(), s]));
-      const result = sanitizeAiMatchResult(parseAiJson(content), [...seekersById.keys()]);
+
+      const { result, aiUsage } = await executeWithAiQuota(
+        {
+          feature: AI_FEATURES.TEAMMATE_SUGGESTIONS,
+          user: req.user,
+          eventId: req.params.eventId,
+          ip: normalizeIp(req),
+          estimatedInputTokens,
+          estimatedOutputTokens,
+          res,
+        },
+        async (ctx) => {
+          let response;
+          try {
+            response = await openRouterClient.chat.completions.create({
+              model: "openai/gpt-4o",
+              max_tokens: maxTokens,
+              messages,
+              response_format: { type: "json_object" }
+            });
+          } catch (aiErr) {
+            throw mapProviderError(aiErr, {
+              rateLimitMessage: "AI rate limit reached. Please try again in a moment.",
+            });
+          }
+
+          ctx.recordUsage(response, estimatedInputTokens);
+          // Validate model output: only candidates we supplied, valid scores, bounded text
+          const content = response?.choices?.[0]?.message?.content;
+          return sanitizeAiMatchResult(parseAiJson(content), [...seekersById.keys()]);
+        }
+      );
 
       if (!result) {
         return next(new AppError("AI returned an invalid matching response. Please try again.", 502));
@@ -215,7 +257,8 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
       res.status(200).json({
         success: true,
         suggestions: rankedSeekers,
-        overallAdvice: result.overallAdvice || ""
+        overallAdvice: result.overallAdvice || "",
+        aiUsage,
       });
     } catch (err) {
       next(err);
