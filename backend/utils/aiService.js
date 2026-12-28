@@ -1,5 +1,5 @@
 const openRouterClient = require("./openRouterClient");
-const { AI_MAX_TOKENS } = require("./aiConfig");
+const { AI_MAX_TOKENS, AI_SHORTLIST_BATCH_SIZE, validateShortlistBatchSize } = require("./aiConfig");
 const { z } = require("zod");
 
 // Max characters of extracted text to send to AI (~12,500 tokens at 4 chars/token)
@@ -34,6 +34,10 @@ function validateEvaluationResponse(response) {
 }
 
 class AIService {
+  constructor(shortlistBatchSize = AI_SHORTLIST_BATCH_SIZE) {
+    this.shortlistBatchSize = validateShortlistBatchSize(shortlistBatchSize);
+  }
+
   /**
    * Evaluates a project submission deliverable using OpenRouter.
    * @param {String} text - Extracted document text
@@ -325,6 +329,7 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
 }
 
 const aiService = new AIService();
+aiService.AIService = AIService;
 aiService.validateEvaluationResponse = validateEvaluationResponse;
 aiService.evaluationResponseSchema = evaluationResponseSchema;
 

@@ -1,6 +1,12 @@
 const { test, describe } = require("node:test");
 const assert = require("node:assert");
-const { AI_MAX_TOKENS, getMaxTokens } = require("../utils/aiConfig");
+const {
+  AI_MAX_TOKENS,
+  DEFAULT_SHORTLIST_BATCH_SIZE,
+  MAX_SHORTLIST_BATCH_SIZE,
+  getMaxTokens,
+  validateShortlistBatchSize,
+} = require("../utils/aiConfig");
 
 describe("AI Configuration & Token Bounds Tests", () => {
   test("AI_MAX_TOKENS defaults to 2048 when not configured", () => {
@@ -24,5 +30,30 @@ describe("AI Configuration & Token Bounds Tests", () => {
     const client = require("../utils/openRouterClient");
     assert.ok(client);
     assert.strictEqual(client.baseURL, "https://openrouter.ai/api/v1");
+  });
+});
+
+describe("AI_SHORTLIST_BATCH_SIZE validation (#314)", () => {
+  test("defaults when missing, null, empty, or whitespace", () => {
+    assert.strictEqual(validateShortlistBatchSize(undefined), DEFAULT_SHORTLIST_BATCH_SIZE);
+    assert.strictEqual(validateShortlistBatchSize(null), DEFAULT_SHORTLIST_BATCH_SIZE);
+    assert.strictEqual(validateShortlistBatchSize(""), DEFAULT_SHORTLIST_BATCH_SIZE);
+    assert.strictEqual(validateShortlistBatchSize("   "), DEFAULT_SHORTLIST_BATCH_SIZE);
+  });
+
+  test("accepts valid positive safe integers within bounds", () => {
+    assert.strictEqual(validateShortlistBatchSize("1"), 1);
+    assert.strictEqual(validateShortlistBatchSize(" 5 "), 5);
+    assert.strictEqual(validateShortlistBatchSize(String(MAX_SHORTLIST_BATCH_SIZE)), MAX_SHORTLIST_BATCH_SIZE);
+    assert.strictEqual(validateShortlistBatchSize(10), 10);
+  });
+
+  test("rejects negative, zero, decimal, non-numeric, partial, and oversized values", () => {
+    for (const bad of ["-1", "-5", "0", "1.5", "5.0", "abc", "5x", "21", "1000", "9007199254740993", "NaN", "Infinity", -1, 0, 1.5, Infinity]) {
+      assert.throws(
+        () => validateShortlistBatchSize(bad),
+        /Invalid AI_SHORTLIST_BATCH_SIZE value.*1.*20/
+      );
+    }
   });
 });

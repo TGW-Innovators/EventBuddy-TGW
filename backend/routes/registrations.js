@@ -5,6 +5,11 @@ const Event = require("../models/Event");
 const User = require("../models/User");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const {
+  DEFAULT_LIST_PAGE_SIZE,
+  MAX_LIST_PAGE_SIZE,
+  parsePaginationQuery,
+} = require("../utils/pagination");
 const emailService = require("../utils/emailService");
 const { withdrawIneligibleSeekers } = require("../utils/matchingEligibility");
 const {
@@ -902,9 +907,14 @@ router.get(
         return next(new AppError("Not authorized to view registrations for this event.", 403));
       }
 
-      const page = parseInt(req.query.page, 10) || 1;
-      const limit = parseInt(req.query.limit, 10) || 20;
-      const skip = (page - 1) * limit;
+      const pagination = parsePaginationQuery(req.query, {
+        defaultLimit: DEFAULT_LIST_PAGE_SIZE,
+        maxLimit: MAX_LIST_PAGE_SIZE,
+      });
+      if (pagination.error) {
+        return next(new AppError(pagination.error, 400));
+      }
+      const { page, limit, skip } = pagination;
 
       const totalCount = await Registration.countDocuments({ event: req.params.eventId });
       const registrations = await Registration.find({
