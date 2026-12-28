@@ -852,6 +852,60 @@ async function getAiUsageStatus({
   });
 }
 
+function createPartialSettlementError(operation, failures) {
+  const scopeKeys = failures.map((f) => f.spec.key);
+  const err = new AggregateError(
+    failures.map((f) => f.error),
+    `AI usage ${operation} failed for ${failures.length} scope(s): ${scopeKeys.join(", ")}.`
+  );
+  err.code = operation === "rollback" ? "AI_USAGE_ROLLBACK_FAILED" : "AI_USAGE_RECONCILE_FAILED";
+  err.failedScopes = scopeKeys;
+  err.failures = failures;
+  return err;
+}
+
+async function rollbackReservedScopes({
+  store,
+  reservedSpecs,
+  scopeStates,
+  windowStart,
+  requestCost,
+  tokenCost,
+}) {
+  const failures = [];
+
+  // Always attempt every still-reserved scope so a single failure cannot strand the rest.
+  for (const spec of reservedSpecs) {
+    if (scopeStates.get(spec.key) !== "reserved") continue;
+
+    try {
+      await store.rollbackBucket({
+        spec,
+        windowStart,
+        requestCost,
+        tokenCost,
+      });
+      scopeStates.set(spec.key, "rolled_back");
+    } catch (error) {
+      failures.push({ spec, error });
+      console.error(
+        "[AI Usage Policy] Failed to roll back reservation for scope %s: %s",
+        spec.key,
+        error?.message || error
+      );
+    }
+  }
+
+  return failures;
+}
+
+async function rollbackWithSingleRetry(params) {
+  const firstFailures = await rollbackReservedScopes(params);
+  if (firstFailures.length === 0) return [];
+  // Retry only the scopes that failed on the first rollback attempt.
+  return rollbackReservedScopes(params);
+}
+
 async function reserveAiQuota({
   feature,
   user = null,
@@ -928,34 +982,59 @@ async function reserveAiQuota({
 
   const reservedSpecs = [];
   const reservedBuckets = new Map();
+  const scopeStates = new Map();
 
   for (const spec of specs) {
-    const outcome = await store.reserveBucket({
-      spec,
-      windowStart: bounds.windowStart,
-      windowEnd: bounds.windowEnd,
-      expiresAt: bounds.expiresAt,
-      requestCost: safeRequestCost,
-      tokenCost: safeTokenCost,
-      now,
-    });
+    let outcome;
+    try {
+      outcome = await store.reserveBucket({
+        spec,
+        windowStart: bounds.windowStart,
+        windowEnd: bounds.windowEnd,
+        expiresAt: bounds.expiresAt,
+        requestCost: safeRequestCost,
+        tokenCost: safeTokenCost,
+        now,
+      });
+    } catch (reserveErr) {
+      // Compensate every scope already confirmed reserved before propagating the store error.
+      const rollbackFailures = await rollbackWithSingleRetry({
+        store,
+        reservedSpecs,
+        scopeStates,
+        windowStart: bounds.windowStart,
+        requestCost: safeRequestCost,
+        tokenCost: safeTokenCost,
+      });
+      if (rollbackFailures.length > 0 && reserveErr && typeof reserveErr === "object") {
+        reserveErr.rollbackFailures = rollbackFailures;
+        reserveErr.failedRollbackScopes = rollbackFailures.map((f) => f.spec.key);
+      }
+      throw reserveErr;
+    }
 
     if (!outcome.reserved) {
-      // Compensate any earlier scope reservations before returning 429.
-      for (const prev of reservedSpecs) {
-        try {
-          await store.rollbackBucket({
-            spec: prev,
-            windowStart: bounds.windowStart,
-            requestCost: safeRequestCost,
-            tokenCost: safeTokenCost,
-          });
-        } catch (rollbackErr) {
-          console.error("[AI Usage Policy] Failed to roll back reservation:", rollbackErr?.message || rollbackErr);
-        }
+      // Compensate every earlier confirmed reservation before returning 429.
+      const rollbackFailures = await rollbackWithSingleRetry({
+        store,
+        reservedSpecs,
+        scopeStates,
+        windowStart: bounds.windowStart,
+        requestCost: safeRequestCost,
+        tokenCost: safeTokenCost,
+      });
+
+      let currentBuckets;
+      try {
+        currentBuckets = await store.getBuckets(specs.map((s) => s.key), bounds.windowStart);
+      } catch (readErr) {
+        console.error(
+          "[AI Usage Policy] Failed to refresh buckets after quota denial: %s",
+          readErr?.message || readErr
+        );
+        currentBuckets = reservedBuckets;
       }
 
-      const currentBuckets = await store.getBuckets(specs.map((s) => s.key), bounds.windowStart);
       const scopes = specs.map((s) => serializeScopeSnapshot(s, currentBuckets.get(s.key)));
       const aiUsage = buildUsageMetadata({
         feature,
@@ -991,14 +1070,24 @@ async function reserveAiQuota({
         windowLabel: policy.windowLabel,
       });
 
-      throw new AiUsageError(message, aiUsage, 429);
+      const quotaErr = new AiUsageError(message, aiUsage, 429);
+      if (rollbackFailures.length > 0) {
+        quotaErr.rollbackFailures = rollbackFailures;
+        quotaErr.failedRollbackScopes = rollbackFailures.map((f) => f.spec.key);
+      }
+      throw quotaErr;
     }
 
     reservedSpecs.push(spec);
     reservedBuckets.set(spec.key, outcome.bucket);
+    scopeStates.set(spec.key, "reserved");
   }
 
-  let settled = false;
+  // Per-scope settlement state allows safe, idempotent retries after partial failures.
+  let settlementMode = null; // null | "rollback" | "reconcile"
+  let lockedActualTokens = null;
+  let finalUsage = null;
+  const reconciledBuckets = new Map();
 
   const initialScopes = specs.map((spec) => serializeScopeSnapshot(spec, reservedBuckets.get(spec.key)));
   const initialUsage = buildUsageMetadata({
@@ -1009,44 +1098,81 @@ async function reserveAiQuota({
     consumed: { requests: safeRequestCost, tokens: safeTokenCost },
   });
 
+  const allScopesInState = (targetState) =>
+    reservedSpecs.every((spec) => scopeStates.get(spec.key) === targetState);
+
   const rollback = async () => {
-    if (settled) return;
-    settled = true;
-    for (const spec of reservedSpecs) {
-      await store.rollbackBucket({
-        spec,
-        windowStart: bounds.windowStart,
-        requestCost: safeRequestCost,
-        tokenCost: safeTokenCost,
-      });
+    if (settlementMode === "reconcile") {
+      if (allScopesInState("reconciled")) return;
+      throw new AppError("Cannot roll back an AI quota reservation after reconciliation has started.", 409);
+    }
+    settlementMode = "rollback";
+    if (allScopesInState("rolled_back")) return;
+
+    const failures = await rollbackReservedScopes({
+      store,
+      reservedSpecs,
+      scopeStates,
+      windowStart: bounds.windowStart,
+      requestCost: safeRequestCost,
+      tokenCost: safeTokenCost,
+    });
+    if (failures.length > 0) {
+      throw createPartialSettlementError("rollback", failures);
     }
   };
 
   const reconcile = async (actualTokens) => {
-    if (settled) return initialUsage;
-    settled = true;
-    const safeActualTokens = Math.max(0, Math.ceil(Number(actualTokens) || 0));
-    const reconciledBuckets = new Map();
+    if (settlementMode === "rollback") {
+      throw new AppError("Cannot reconcile an AI quota reservation after rollback has started.", 409);
+    }
+    settlementMode = "reconcile";
 
+    if (allScopesInState("reconciled") && finalUsage) {
+      return finalUsage;
+    }
+
+    // Lock actualTokens on first call so retries converge every scope to the same count.
+    if (lockedActualTokens === null) {
+      lockedActualTokens = Math.max(0, Math.ceil(Number(actualTokens) || 0));
+    }
+
+    const failures = [];
     for (const spec of reservedSpecs) {
-      const updated = await store.reconcileBucket({
-        spec,
-        windowStart: bounds.windowStart,
-        reservedTokens: safeTokenCost,
-        actualTokens: safeActualTokens,
-      });
-      if (updated) reconciledBuckets.set(spec.key, updated);
+      if (scopeStates.get(spec.key) === "reconciled") continue;
+
+      try {
+        const updated = await store.reconcileBucket({
+          spec,
+          windowStart: bounds.windowStart,
+          reservedTokens: safeTokenCost,
+          actualTokens: lockedActualTokens,
+        });
+        scopeStates.set(spec.key, "reconciled");
+        if (updated) reconciledBuckets.set(spec.key, updated);
+      } catch (error) {
+        failures.push({ spec, error });
+        console.error(
+          "[AI Usage Policy] Failed to reconcile reservation for scope %s: %s",
+          spec.key,
+          error?.message || error
+        );
+      }
+    }
+
+    if (failures.length > 0) {
+      throw createPartialSettlementError("reconciliation", failures);
     }
 
     const finalScopes = specs.map((spec) =>
       serializeScopeSnapshot(spec, reconciledBuckets.get(spec.key) || reservedBuckets.get(spec.key))
     );
-    const finalUsage = buildUsageMetadata({
+    finalUsage = buildUsageMetadata({
       feature,
       policy,
       bounds,
       scopes: finalScopes,
-      consumed: { requests: safeRequestCost, tokens: safeActualTokens },
+      consumed: { requests: safeRequestCost, tokens: lockedActualTokens },
     });
     applyAiUsageHeaders(res, finalUsage);
     return finalUsage;
@@ -1057,6 +1183,18 @@ async function reserveAiQuota({
     reconcile,
     rollback,
   };
+}
+
+async function reconcileWithSingleRetry(reservation, actualTokens) {
+  try {
+    return await reservation.reconcile(actualTokens);
+  } catch (firstErr) {
+    if (firstErr?.code !== "AI_USAGE_RECONCILE_FAILED") {
+      throw firstErr;
+    }
+    // Retry only the scopes that failed on the first attempt.
+    return reservation.reconcile(actualTokens);
+  }
 }
 
 /**
@@ -1091,21 +1229,23 @@ async function executeWithAiQuota(options, workFn) {
     getReservedUsage: () => reservation.aiUsage,
   };
 
+  let result;
   try {
-    const result = await workFn(ctx);
-    const tokensToCharge = recordedCount > 0 ? actualTokens : estimatedTokens;
-    const aiUsage = await reservation.reconcile(tokensToCharge);
-    return { result, aiUsage };
+    result = await workFn(ctx);
   } catch (err) {
     // Release unused token reservations on pre-response provider failures while
     // retaining the request count so failing callers cannot bypass rate limits.
     try {
-      await reservation.reconcile(recordedCount > 0 ? actualTokens : 0);
+      await reconcileWithSingleRetry(reservation, recordedCount > 0 ? actualTokens : 0);
     } catch (reconcileErr) {
       console.error("[AI Usage Policy] Failed to reconcile usage after error:", reconcileErr?.message || reconcileErr);
     }
     throw err;
   }
+
+  const tokensToCharge = recordedCount > 0 ? actualTokens : estimatedTokens;
+  const aiUsage = await reconcileWithSingleRetry(reservation, tokensToCharge);
+  return { result, aiUsage };
 }
 
 function mapProviderError(aiErr, {

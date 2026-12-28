@@ -488,6 +488,316 @@ describe("Shared AI usage policy core", () => {
     assert.equal(bounds.resetAt, "2026-01-01T11:00:00.000Z");
     assert.equal(bounds.retryAfterSeconds, 870);
   });
+
+  test("rolls back earlier reservations when a later reserveBucket throws", async () => {
+    const baseStore = new MemoryAiUsageStore();
+    const reserveAttempts = [];
+    const rollbackAttempts = [];
+    const faultyStore = {
+      getActiveOverrides: (...args) => baseStore.getActiveOverrides(...args),
+      getBuckets: (...args) => baseStore.getBuckets(...args),
+      async reserveBucket(params) {
+        reserveAttempts.push(params.spec.key);
+        if (reserveAttempts.length === 2) {
+          throw new Error("Simulated store failure on second scope");
+        }
+        return baseStore.reserveBucket(params);
+      },
+      async rollbackBucket(params) {
+        rollbackAttempts.push(params.spec.key);
+        return baseStore.rollbackBucket(params);
+      },
+      reconcileBucket: (...args) => baseStore.reconcileBucket(...args),
+    };
+
+    const env = {
+      AI_USAGE_WINDOW_MS: "3600000",
+      AI_USAGE_FORM_USER_MAX_REQUESTS: "5",
+      AI_USAGE_FORM_EVENT_MAX_REQUESTS: "5",
+      AI_USAGE_USER_MAX_REQUESTS: "10",
+      AI_USAGE_EVENT_MAX_REQUESTS: "10",
+    };
+    const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
+
+    await assert.rejects(
+      () =>
+        executeWithAiQuota(
+          {
+            feature: AI_FEATURES.FORM_GENERATION,
+            user: { _id: "u-throw", role: "organizer" },
+            eventId: "e-throw",
+            estimatedTokens: 300,
+            nowMs,
+            env,
+            store: faultyStore,
+          },
+          async () => assert.fail("workFn must not execute when reservation throws")
+        ),
+      /Simulated store failure on second scope/
+    );
+
+    assert.equal(reserveAttempts.length, 2);
+    assert.deepEqual(rollbackAttempts, [reserveAttempts[0]]);
+    for (const bucket of baseStore.buckets.values()) {
+      assert.equal(bucket.requests, 0);
+      assert.equal(bucket.tokens, 0);
+      assert.equal(bucket.reservedTokens, 0);
+    }
+  });
+
+  test("attempts every scope during partial rollback failure and retries only failed scopes", async () => {
+    const baseStore = new MemoryAiUsageStore();
+    const rollbackCalls = [];
+    let failSecondScopeRollback = true;
+    let secondScopeKey = null;
+
+    const faultyStore = {
+      getActiveOverrides: (...args) => baseStore.getActiveOverrides(...args),
+      getBuckets: (...args) => baseStore.getBuckets(...args),
+      reserveBucket: (...args) => baseStore.reserveBucket(...args),
+      async rollbackBucket(params) {
+        rollbackCalls.push(params.spec.key);
+        if (params.spec.key === secondScopeKey && failSecondScopeRollback) {
+          failSecondScopeRollback = false;
+          throw new Error("Transient rollback failure");
+        }
+        return baseStore.rollbackBucket(params);
+      },
+      reconcileBucket: (...args) => baseStore.reconcileBucket(...args),
+    };
+
+    const env = { AI_USAGE_WINDOW_MS: "3600000" };
+    const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
+    const reservation = await reserveAiQuota({
+      feature: AI_FEATURES.FORM_GENERATION,
+      user: { _id: "u-rb", role: "organizer" },
+      eventId: "e-rb",
+      estimatedTokens: 400,
+      nowMs,
+      env,
+      store: faultyStore,
+    });
+    assert.equal(baseStore.buckets.size, 4);
+    const allKeys = [...baseStore.buckets.keys()].map((id) => id.split("::")[0]).sort();
+    secondScopeKey = allKeys[1];
+
+    // First rollback attempts all 4 scopes, fails only on scope #2, leaves only scope #2 reserved.
+    await assert.rejects(
+      () => reservation.rollback(),
+      (err) => {
+        assert.ok(err instanceof AggregateError);
+        assert.equal(err.code, "AI_USAGE_ROLLBACK_FAILED");
+        assert.deepEqual(err.failedScopes, [secondScopeKey]);
+        return true;
+      }
+    );
+    assert.deepEqual(rollbackCalls, allKeys);
+    for (const bucket of baseStore.buckets.values()) {
+      if (bucket.key === secondScopeKey) {
+        assert.equal(bucket.requests, 1);
+        assert.equal(bucket.reservedTokens, 400);
+      } else {
+        assert.equal(bucket.requests, 0);
+        assert.equal(bucket.tokens, 0);
+        assert.equal(bucket.reservedTokens, 0);
+      }
+    }
+
+    // Retry rolls back only the failed scope without double-decrementing already-rolled-back scopes.
+    await reservation.rollback();
+    assert.deepEqual(rollbackCalls, [...allKeys, secondScopeKey]);
+    for (const bucket of baseStore.buckets.values()) {
+      assert.equal(bucket.requests, 0);
+      assert.equal(bucket.tokens, 0);
+      assert.equal(bucket.reservedTokens, 0);
+    }
+
+    // Cross-operation conflict guard: cannot reconcile after rollback started.
+    await assert.rejects(() => reservation.reconcile(100), /after rollback has started/);
+  });
+
+  test("attempts every scope during reserve-exception rollback and reports unrecovered failures after retry", async () => {
+    const baseStore = new MemoryAiUsageStore();
+    const reserveCalls = [];
+    const rollbackCalls = [];
+
+    const faultyStore = {
+      getActiveOverrides: (...args) => baseStore.getActiveOverrides(...args),
+      getBuckets: (...args) => baseStore.getBuckets(...args),
+      async reserveBucket(params) {
+        reserveCalls.push(params.spec.key);
+        if (reserveCalls.length === 4) {
+          throw new Error("DB error on fourth scope");
+        }
+        return baseStore.reserveBucket(params);
+      },
+      async rollbackBucket(params) {
+        rollbackCalls.push(params.spec.key);
+        if (params.spec.key === reserveCalls[0]) {
+          throw new Error("Persistent rollback error");
+        }
+        return baseStore.rollbackBucket(params);
+      },
+      reconcileBucket: (...args) => baseStore.reconcileBucket(...args),
+    };
+
+    const env = { AI_USAGE_WINDOW_MS: "3600000" };
+    const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
+
+    await assert.rejects(
+      () =>
+        reserveAiQuota({
+          feature: AI_FEATURES.FORM_GENERATION,
+          user: { _id: "u-rb-fail", role: "organizer" },
+          eventId: "e-rb-fail",
+          estimatedTokens: 300,
+          nowMs,
+          env,
+          store: faultyStore,
+        }),
+      (err) => {
+        assert.match(err.message, /DB error on fourth scope/);
+        assert.deepEqual(err.failedRollbackScopes, [reserveCalls[0]]);
+        return true;
+      }
+    );
+
+    // Initial pass attempted all 3 reserved scopes, then retried only the failed scope once.
+    assert.deepEqual(rollbackCalls, [reserveCalls[0], reserveCalls[1], reserveCalls[2], reserveCalls[0]]);
+    for (const bucket of baseStore.buckets.values()) {
+      if (bucket.key === reserveCalls[0]) {
+        assert.equal(bucket.requests, 1);
+      } else {
+        assert.equal(bucket.requests, 0);
+        assert.equal(bucket.tokens, 0);
+        assert.equal(bucket.reservedTokens, 0);
+      }
+    }
+  });
+
+  test("attempts every scope during partial reconciliation failure and retries only failed scopes with locked tokens", async () => {
+    const baseStore = new MemoryAiUsageStore();
+    const reconcileCalls = [];
+    let failOnce = true;
+    let failingScopeKey = null;
+
+    const faultyStore = {
+      getActiveOverrides: (...args) => baseStore.getActiveOverrides(...args),
+      getBuckets: (...args) => baseStore.getBuckets(...args),
+      reserveBucket: (...args) => baseStore.reserveBucket(...args),
+      rollbackBucket: (...args) => baseStore.rollbackBucket(...args),
+      async reconcileBucket(params) {
+        reconcileCalls.push({ key: params.spec.key, actualTokens: params.actualTokens });
+        if (params.spec.key === failingScopeKey && failOnce) {
+          failOnce = false;
+          throw new Error("Transient reconcile error");
+        }
+        return baseStore.reconcileBucket(params);
+      },
+    };
+
+    const env = { AI_USAGE_WINDOW_MS: "3600000" };
+    const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
+    const reservation = await reserveAiQuota({
+      feature: AI_FEATURES.FORM_GENERATION,
+      user: { _id: "u-rec", role: "organizer" },
+      eventId: "e-rec",
+      estimatedTokens: 500,
+      nowMs,
+      env,
+      store: faultyStore,
+    });
+    const allKeys = [...baseStore.buckets.keys()].map((id) => id.split("::")[0]).sort();
+    failingScopeKey = allKeys[1];
+
+    await assert.rejects(
+      () => reservation.reconcile(250),
+      (err) => {
+        assert.ok(err instanceof AggregateError);
+        assert.equal(err.code, "AI_USAGE_RECONCILE_FAILED");
+        assert.deepEqual(err.failedScopes, [failingScopeKey]);
+        return true;
+      }
+    );
+
+    // Cross-operation conflict guard: cannot roll back after partial reconciliation.
+    await assert.rejects(() => reservation.rollback(), /after reconciliation has started/);
+
+    // Pass a different token value on retry; locked value (250) must be used only for the failed scope.
+    const finalUsage = await reservation.reconcile(999);
+    assert.equal(finalUsage.consumed.tokens, 250);
+    assert.equal(finalUsage.scopes.length, 4);
+    assert.deepEqual(
+      reconcileCalls.map((c) => [c.key, c.actualTokens]),
+      [
+        ...allKeys.map((k) => [k, 250]),
+        [failingScopeKey, 250],
+      ]
+    );
+    for (const bucket of baseStore.buckets.values()) {
+      assert.equal(bucket.requests, 1);
+      assert.equal(bucket.tokens, 250);
+      assert.equal(bucket.reservedTokens, 0);
+      assert.equal(bucket.actualTokens, 250);
+    }
+
+    // Subsequent reconcile calls are idempotent.
+    const repeated = await reservation.reconcile(123);
+    assert.equal(repeated, finalUsage);
+    assert.equal(reconcileCalls.length, 5);
+  });
+
+  test("executeWithAiQuota retries partial reconciliation without re-running workFn or zeroing tokens", async () => {
+    const baseStore = new MemoryAiUsageStore();
+    const reconcileCalls = [];
+    let failOnce = true;
+    let workRuns = 0;
+
+    const faultyStore = {
+      getActiveOverrides: (...args) => baseStore.getActiveOverrides(...args),
+      getBuckets: (...args) => baseStore.getBuckets(...args),
+      reserveBucket: (...args) => baseStore.reserveBucket(...args),
+      rollbackBucket: (...args) => baseStore.rollbackBucket(...args),
+      async reconcileBucket(params) {
+        reconcileCalls.push({ key: params.spec.key, actualTokens: params.actualTokens });
+        if (failOnce && reconcileCalls.length === 2) {
+          failOnce = false;
+          throw new Error("Transient reconcile blip");
+        }
+        return baseStore.reconcileBucket(params);
+      },
+    };
+
+    const env = { AI_USAGE_WINDOW_MS: "3600000" };
+    const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
+
+    const { result, aiUsage } = await executeWithAiQuota(
+      {
+        feature: AI_FEATURES.FORM_GENERATION,
+        user: { _id: "u-exec-rec", role: "organizer" },
+        eventId: "e-exec-rec",
+        estimatedTokens: 180,
+        nowMs,
+        env,
+        store: faultyStore,
+      },
+      async () => {
+        workRuns += 1;
+        return { ok: true };
+      }
+    );
+
+    assert.deepEqual(result, { ok: true });
+    assert.equal(workRuns, 1);
+    assert.equal(aiUsage.consumed.tokens, 180);
+    assert.equal(reconcileCalls.length, 5);
+    for (const bucket of baseStore.buckets.values()) {
+      assert.equal(bucket.requests, 1);
+      assert.equal(bucket.tokens, 180);
+      assert.equal(bucket.reservedTokens, 0);
+      assert.equal(bucket.actualTokens, 180);
+    }
+  });
 });
 
 describe("Synchronous AI endpoints HTTP quota integration", () => {

@@ -228,4 +228,112 @@ describe("MongoAiUsageStore integration tests", () => {
     });
     assert.equal(status.scopes.find((s) => s.scopeType === "user" && s.feature === "form_generation").requests.used, 0);
   });
+
+  test("rolls back MongoDB reservation on second-scope error and recovers from partial reconciliation failure", async (t) => {
+    if (!connected) {
+      t.skip("MongoDB is not reachable for AI usage integration test.");
+      return;
+    }
+
+    const env = {
+      AI_USAGE_WINDOW_MS: "3600000",
+      AI_USAGE_FORM_USER_MAX_REQUESTS: "5",
+      AI_USAGE_FORM_USER_MAX_TOKENS: "50000",
+      AI_USAGE_FORM_EVENT_MAX_REQUESTS: "5",
+      AI_USAGE_FORM_EVENT_MAX_TOKENS: "50000",
+    };
+    const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
+
+    // 1. Throw on second scope reservation -> first MongoDB bucket must be rolled back cleanly.
+    let reserveCount = 0;
+    const reserveFaultStore = {
+      getActiveOverrides: (...args) => store.getActiveOverrides(...args),
+      getBuckets: (...args) => store.getBuckets(...args),
+      async reserveBucket(params) {
+        reserveCount += 1;
+        if (reserveCount === 2) {
+          throw new Error("Simulated MongoDB outage on second scope");
+        }
+        return store.reserveBucket(params);
+      },
+      rollbackBucket: (...args) => store.rollbackBucket(...args),
+      reconcileBucket: (...args) => store.reconcileBucket(...args),
+    };
+
+    await assert.rejects(
+      () =>
+        executeWithAiQuota(
+          {
+            feature: AI_FEATURES.FORM_GENERATION,
+            user: { _id: userA },
+            eventId,
+            estimatedTokens: 300,
+            nowMs,
+            env,
+            store: reserveFaultStore,
+          },
+          async () => assert.fail("Must not invoke workFn after reservation failure")
+        ),
+      /Simulated MongoDB outage on second scope/
+    );
+
+    const afterReserveFailure = await AiUsageBucket.find({
+      scopeId: { $in: [userA, eventId] },
+    }).lean();
+    assert.ok(afterReserveFailure.length >= 1);
+    for (const bucket of afterReserveFailure) {
+      assert.equal(bucket.requests, 0);
+      assert.equal(bucket.tokens, 0);
+      assert.equal(bucket.reservedTokens, 0);
+      assert.equal(bucket.actualTokens, 0);
+    }
+
+    // 2. Fail transiently on second scope reconciliation -> retry heals only failed MongoDB bucket.
+    let reconcileCount = 0;
+    let failedOnce = false;
+    const reconcileFaultStore = {
+      getActiveOverrides: (...args) => store.getActiveOverrides(...args),
+      getBuckets: (...args) => store.getBuckets(...args),
+      reserveBucket: (...args) => store.reserveBucket(...args),
+      rollbackBucket: (...args) => store.rollbackBucket(...args),
+      async reconcileBucket(params) {
+        reconcileCount += 1;
+        if (!failedOnce && reconcileCount === 2) {
+          failedOnce = true;
+          throw new Error("Simulated MongoDB timeout during reconciliation");
+        }
+        return store.reconcileBucket(params);
+      },
+    };
+
+    const { aiUsage } = await executeWithAiQuota(
+      {
+        feature: AI_FEATURES.FORM_GENERATION,
+        user: { _id: userA },
+        eventId,
+        estimatedTokens: 500,
+        nowMs,
+        env,
+        store: reconcileFaultStore,
+      },
+      async (ctx) => {
+        ctx.recordUsage({ usage: { total_tokens: 210 } });
+        return { ok: true };
+      }
+    );
+
+    assert.equal(aiUsage.consumed.tokens, 210);
+    assert.equal(reconcileCount, 5); // 4 scopes attempted + 1 failed scope retried
+
+    const afterReconcile = await AiUsageBucket.find({
+      scopeId: { $in: [userA, eventId] },
+    }).lean();
+    assert.equal(afterReconcile.length, 4);
+    for (const bucket of afterReconcile) {
+      assert.equal(bucket.requests, 1);
+      assert.equal(bucket.tokens, 210);
+      assert.equal(bucket.reservedTokens, 0);
+      assert.equal(bucket.actualTokens, 210);
+    }
+  });
 });
