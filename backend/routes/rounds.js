@@ -8,6 +8,7 @@ const RoundAdvancement = require("../models/RoundAdvancement");
 const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyEventAccess } = require("../socket");
+const { validateEvaluationCriteria } = require("../utils/rubricResolver");
 const {
   ROUND_DATE_FIELDS,
   parseAndValidateRoundDates,
@@ -204,6 +205,17 @@ function buildAdvancementResponse({
   };
 }
 
+function parseOptionalRoundRubrics(rawRubrics) {
+  if (rawRubrics === undefined) {
+    return { provided: false };
+  }
+  const check = validateEvaluationCriteria(rawRubrics, { allowEmpty: true });
+  if (!check.valid) {
+    return { provided: true, error: check.errorMessage };
+  }
+  return { provided: true, rubrics: check.criteria };
+}
+
 function isOmittedOrder(rawOrder) {
   return (
     rawOrder === undefined ||
@@ -374,6 +386,7 @@ router.post(
         status,
         scoringMode,
         autoAdvanceThreshold,
+        rubrics,
       } = req.body;
 
       if (status !== undefined && !ROUND_STATUSES.includes(status)) {
@@ -383,6 +396,11 @@ router.post(
             400
           )
         );
+      }
+
+      const rubricResult = parseOptionalRoundRubrics(rubrics);
+      if (rubricResult.error) {
+        return next(new AppError(rubricResult.error, 400));
       }
 
       if (scoringMode !== undefined && !ROUND_SCORING_MODES.includes(scoringMode)) {
@@ -458,6 +476,10 @@ router.post(
         roundData.autoAdvanceThreshold = parsedThreshold;
       }
 
+      if (rubricResult.provided) {
+        roundData.rubrics = rubricResult.rubrics;
+      }
+
       for (let attempt = 0; attempt < MAX_AUTO_ORDER_ATTEMPTS; attempt++) {
         roundData.order = hasExplicitOrder
           ? explicitOrderValue
@@ -521,6 +543,11 @@ router.put(
 
       if (req.body.schedulePaused !== undefined && typeof req.body.schedulePaused !== "boolean") {
         return next(new AppError("schedulePaused must be a boolean.", 400));
+      }
+
+      const rubricResult = parseOptionalRoundRubrics(req.body.rubrics);
+      if (rubricResult.error) {
+        return next(new AppError(rubricResult.error, 400));
       }
 
       if (
@@ -591,6 +618,10 @@ router.put(
           round[field] = dateCheck.dates[field];
         }
       });
+
+      if (rubricResult.provided) {
+        round.rubrics = rubricResult.rubrics;
+      }
 
 
       try {

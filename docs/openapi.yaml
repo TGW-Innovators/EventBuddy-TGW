@@ -604,6 +604,30 @@
             "maximum": 100,
             "default": 75,
             "description": "Finite score threshold in [0, 100] (numeric strings are also accepted)."
+          },
+          "rubrics": {
+            "type": "array",
+            "description": "Optional round-specific evaluation criteria (weights summing to 100 within +/-1, or [] for fallback).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "weight": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "name",
+                "weight"
+              ]
+            }
           }
         }
       },
@@ -678,6 +702,30 @@
             "minimum": 0,
             "maximum": 100,
             "description": "Finite score threshold in [0, 100] (numeric strings are also accepted)."
+          },
+          "rubrics": {
+            "type": "array",
+            "description": "Optional round-specific evaluation criteria (weights summing to 100 within +/-1, or [] to clear and restore fallback).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "weight": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "name",
+                "weight"
+              ]
+            }
           }
         }
       },
@@ -5500,6 +5548,16 @@
               }
             }
           },
+          "409": {
+            "description": "AI screening is already in progress for this submission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Unexpected server error.",
             "content": {
@@ -5579,6 +5637,16 @@
           },
           "404": {
             "description": "Requested resource was not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "AI screening is already in progress for this submission.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6453,7 +6521,7 @@
       },
       "post": {
         "summary": "Create a round for an event",
-        "description": "Creates a new round for the event, including optional scoringMode (default elimination) and autoAdvanceThreshold (default 75). Required role: event organizer or admin.",
+        "description": "Creates a new round for the event, including optional scoringMode (default elimination), autoAdvanceThreshold (default 75), and validated evaluation rubrics (weights summing to 100 within +/-1, or [] for fallback). Required role: event organizer or admin.",
         "tags": [
           "rounds"
         ],
@@ -6495,7 +6563,7 @@
             }
           },
           "400": {
-            "description": "Invalid round fields (status, scoringMode, autoAdvanceThreshold, dates, order, schedulePaused, or schema validation failure).",
+            "description": "Invalid round fields (status, scoringMode, autoAdvanceThreshold, rubrics, dates, order, schedulePaused, or schema validation failure).",
             "content": {
               "application/json": {
                 "schema": {
@@ -6560,7 +6628,7 @@
     "/rounds/{roundId}": {
       "put": {
         "summary": "Update a round",
-        "description": "Updates round metadata, schedule, status, scoringMode, or autoAdvanceThreshold. Required role: event organizer or admin.",
+        "description": "Updates round metadata, schedule, status, scoringMode, autoAdvanceThreshold, or evaluation rubrics (pass rubrics: [] to clear and restore fallback). Required role: event organizer or admin.",
         "tags": [
           "rounds"
         ],
@@ -6602,7 +6670,7 @@
             }
           },
           "400": {
-            "description": "Invalid round fields (dates, schedulePaused, scoringMode, autoAdvanceThreshold, order, status, or CastError).",
+            "description": "Invalid round fields (dates, schedulePaused, scoringMode, autoAdvanceThreshold, rubrics, order, status, or CastError).",
             "content": {
               "application/json": {
                 "schema": {

@@ -7,6 +7,7 @@ import {
   loadSubmissionDraft,
   parseSubmissionDraft,
   isRoundOpen,
+  resolveEventLoadResult,
   resolveRoundIdForDraft,
   resolveRoundsLoadResult,
   saveSubmissionDraft,
@@ -158,6 +159,86 @@ describe("submission draft persistence (#174)", () => {
     // so the saved draft and its validated roundId survive the request failure.
     const restored = loadSubmissionDraft(storage, "event-1");
     assert.equal(restored.roundId, "round-1");
+  });
+});
+
+describe("event load validation for submission page (#304)", () => {
+  const sampleEvent = { _id: "event-1", title: "Winter Hack" };
+
+  test("returns loaded event for a valid successful response", () => {
+    const result = resolveEventLoadResult({
+      status: "fulfilled",
+      value: { status: 200, data: { success: true, event: sampleEvent } },
+    });
+    assert.deepEqual(result, { loaded: true, event: sampleEvent, error: null });
+  });
+
+  test("maps HTTP 404 to a not_found error state", () => {
+    const result = resolveEventLoadResult({
+      status: "rejected",
+      reason: { response: { status: 404, data: { message: "Event not found." } } },
+    });
+    assert.equal(result.loaded, false);
+    assert.equal(result.event, null);
+    assert.deepEqual(result.error, {
+      kind: "not_found",
+      status: 404,
+      message: "Event not found.",
+    });
+  });
+
+  test("maps HTTP 403 and 401 to an unauthorized error state", () => {
+    for (const status of [403, 401]) {
+      const result = resolveEventLoadResult({
+        status: "rejected",
+        reason: { response: { status, data: { message: "Access forbidden." } } },
+      });
+      assert.equal(result.loaded, false);
+      assert.equal(result.event, null);
+      assert.deepEqual(result.error, {
+        kind: "unauthorized",
+        status,
+        message: "Access forbidden.",
+      });
+    }
+  });
+
+  test("maps network and server failures to a network error state", () => {
+    const network = resolveEventLoadResult({
+      status: "rejected",
+      reason: new Error("Network Error"),
+    });
+    assert.equal(network.loaded, false);
+    assert.equal(network.event, null);
+    assert.equal(network.error.kind, "network");
+    assert.equal(network.error.status, null);
+
+    const serverErr = resolveEventLoadResult({
+      status: "rejected",
+      reason: { response: { status: 500, data: {} } },
+    });
+    assert.equal(serverErr.loaded, false);
+    assert.equal(serverErr.error.kind, "network");
+    assert.equal(serverErr.error.status, 500);
+  });
+
+  test("rejects unsuccessful or malformed event payloads", () => {
+    for (const result of [
+      { status: "fulfilled", value: { status: 200, data: { success: false, message: "Hidden event" } } },
+      { status: "fulfilled", value: { status: 200, data: { success: true, event: null } } },
+      { status: "fulfilled", value: { status: 200, data: { success: true, event: [] } } },
+      { status: "fulfilled", value: { status: 200, data: null } },
+    ]) {
+      const resolved = resolveEventLoadResult(result);
+      assert.equal(resolved.loaded, false);
+      assert.equal(resolved.event, null);
+      assert.equal(resolved.error.kind, "invalid");
+    }
+
+    const missing = resolveEventLoadResult(undefined);
+    assert.equal(missing.loaded, false);
+    assert.equal(missing.event, null);
+    assert.equal(missing.error.kind, "network");
   });
 });
 
