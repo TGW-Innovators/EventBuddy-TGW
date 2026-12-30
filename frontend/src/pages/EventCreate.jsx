@@ -25,7 +25,7 @@ const EventCreate = () => {
     visibility: "public",
     allowSolo: true,
     allowTeam: true,
-    minTeamSize: 2,
+    minTeamSize: 1,
     maxTeamSize: 4
   });
 
@@ -103,7 +103,7 @@ const EventCreate = () => {
       const parsedData = {
         ...formData,
         maxParticipants: formData.maxParticipants ? parseInt(formData.maxParticipants) : null,
-        minTeamSize: formData.allowTeam ? parseInt(formData.minTeamSize) : 2,
+        minTeamSize: formData.allowTeam ? parseInt(formData.minTeamSize) : 1,
         maxTeamSize: formData.allowTeam ? parseInt(formData.maxTeamSize) : 4,
         registrationStart: formData.registrationStart || null,
         registrationEnd: formData.registrationEnd || null,
@@ -459,7 +459,7 @@ const EventCreate = () => {
                     name="minTeamSize"
                     value={formData.minTeamSize}
                     onChange={handleChange}
-                    min="2"
+                    min="1"
                     className="w-full rounded-lg bg-slate-900 border border-white/10 px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-primary"
                     disabled={isSubmitting}
                   />
@@ -471,7 +471,8 @@ const EventCreate = () => {
                     name="maxTeamSize"
                     value={formData.maxTeamSize}
                     onChange={handleChange}
-                    min="2"
+                    min="1"
+                    max="8"
                     className="w-full rounded-lg bg-slate-900 border border-white/10 px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-primary"
                     disabled={isSubmitting}
                   />

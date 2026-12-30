@@ -8,11 +8,13 @@ const RoundAdvancement = require("../models/RoundAdvancement");
 const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyEventAccess } = require("../socket");
-const { validateEvaluationCriteria } = require("../utils/rubricResolver");
 const {
   ROUND_DATE_FIELDS,
   parseAndValidateRoundDates,
 } = require("../utils/roundDates");
+const {
+  validateAndNormalizeRoundRubrics,
+} = require("../utils/roundRubricValidation");
 const { evaluateRoundProgression } = require("../utils/roundProgression");
 
 const MAX_AUTO_ORDER_ATTEMPTS = 5;
@@ -205,17 +207,6 @@ function buildAdvancementResponse({
   };
 }
 
-function parseOptionalRoundRubrics(rawRubrics) {
-  if (rawRubrics === undefined) {
-    return { provided: false };
-  }
-  const check = validateEvaluationCriteria(rawRubrics, { allowEmpty: true });
-  if (!check.valid) {
-    return { provided: true, error: check.errorMessage };
-  }
-  return { provided: true, rubrics: check.criteria };
-}
-
 function isOmittedOrder(rawOrder) {
   return (
     rawOrder === undefined ||
@@ -398,11 +389,6 @@ router.post(
         );
       }
 
-      const rubricResult = parseOptionalRoundRubrics(rubrics);
-      if (rubricResult.error) {
-        return next(new AppError(rubricResult.error, 400));
-      }
-
       if (scoringMode !== undefined && !ROUND_SCORING_MODES.includes(scoringMode)) {
         return next(
           new AppError(
@@ -452,6 +438,21 @@ router.post(
         return next(new AppError("schedulePaused must be a boolean.", 400));
       }
 
+      let normalizedRubrics;
+      if (rubrics !== undefined) {
+        const rubricCheck = validateAndNormalizeRoundRubrics(rubrics);
+        if (!rubricCheck.valid) {
+          return next(
+            new AppError(
+              rubricCheck.errors[0].message,
+              400,
+              rubricCheck.errors
+            )
+          );
+        }
+        normalizedRubrics = rubricCheck.value;
+      }
+
       const roundData = {
         event: req.params.eventId,
         name,
@@ -476,8 +477,10 @@ router.post(
         roundData.autoAdvanceThreshold = parsedThreshold;
       }
 
-      if (rubricResult.provided) {
-        roundData.rubrics = rubricResult.rubrics;
+      // Only attach rubrics when explicitly provided so omitted POST requests keep
+      // the payload shape expected by existing route mocks and schema defaults.
+      if (rubrics !== undefined) {
+        roundData.rubrics = normalizedRubrics;
       }
 
       for (let attempt = 0; attempt < MAX_AUTO_ORDER_ATTEMPTS; attempt++) {
@@ -545,9 +548,19 @@ router.put(
         return next(new AppError("schedulePaused must be a boolean.", 400));
       }
 
-      const rubricResult = parseOptionalRoundRubrics(req.body.rubrics);
-      if (rubricResult.error) {
-        return next(new AppError(rubricResult.error, 400));
+      let normalizedRubrics;
+      if (req.body.rubrics !== undefined) {
+        const rubricCheck = validateAndNormalizeRoundRubrics(req.body.rubrics);
+        if (!rubricCheck.valid) {
+          return next(
+            new AppError(
+              rubricCheck.errors[0].message,
+              400,
+              rubricCheck.errors
+            )
+          );
+        }
+        normalizedRubrics = rubricCheck.value;
       }
 
       if (
@@ -619,8 +632,8 @@ router.put(
         }
       });
 
-      if (rubricResult.provided) {
-        round.rubrics = rubricResult.rubrics;
+      if (req.body.rubrics !== undefined) {
+        round.rubrics = normalizedRubrics;
       }
 
 

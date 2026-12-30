@@ -81,7 +81,7 @@ Each custom criterion has:
 
 If a custom rubric is missing, empty, or fails validation (for example, blank names, negative weights, or weights not summing to `100`), it is ignored and resolution falls through to the next tier. Unexpected database lookup errors while loading the round or event are propagated rather than triggering a fallback, so the screening queue records the failure and retries rather than evaluating with different criteria.
 
-When the AI evaluation service receives non-empty resolved criteria, it injects their names, descriptions, and exact weights into the evaluation prompt. Note that the criteria remain prompt guidance: the current implementation does **not** calculate a deterministic weighted total from the configured weights or guarantee that the model follows the rubric exactly.
+When the AI evaluation service receives non-empty resolved criteria, it injects their names, descriptions, and exact weights into the evaluation prompt. Note that the criteria remain prompt guidance: while `PUT /api/events/:id/evaluation-criteria` and the round rubric endpoints validate weights (`0`–`100`) and non-empty sum (`100 ± 1%`), `backend/utils/aiService.js` does **not** calculate a deterministic weighted total from the configured weights or guarantee that the model follows the rubric exactly.
 
 ### Historical rubric snapshots and versioning
 
@@ -96,7 +96,48 @@ Each completed evaluation stores an immutable `rubricSnapshot` on `aiAnalysis` c
 
 Because `criteria` are copied as plain values inside `rubricSnapshot`, later edits to a round's `rubrics` or an event's `evaluationCriteria` never mutate previous snapshots. Legacy evaluation records created before snapshots were introduced continue to work without migration (`rubricSnapshot` and `screeningRunId` remain absent or `null`).
 
-## 4. Queueing, rerunning screening, and history preservation
+## 4. Round-specific rubrics (organizer configuration)
+
+EventBuddy also supports configuring custom `rubrics` per round independently from event-level `evaluationCriteria`.
+
+### Organizer UI workflow
+
+In `RoundManager` (`frontend/src/components/features/RoundManager.jsx`), creating or editing a round renders `RoundRubricEditor` (`frontend/src/components/features/RoundRubricEditor.jsx`):
+
+- Organizers can add criteria (`Add Criterion`), edit each criterion's `name`, `weight` (`%`), and optional `description`, reorder criteria up or down, remove individual criteria, or click `Clear Custom Rubric` to reset `rubrics` to `[]`.
+- When criteria are present, the editor displays a live `Total Weight: <total>%` indicator (highlighted when within `100 ± 1%`). When `rubrics` is empty, it displays `Using Event / Default Rubric`.
+- Client-side validation (`frontend/src/utils/roundRubrics.js`) checks criteria before submission and maps backend field errors (`errors: [{ field, message }]`) directly onto the corresponding criterion fields.
+- Saved round cards display either a `Custom Rubric` summary with criterion count and total weight, or `Rubric: Event / Default Fallback` when `rubrics` is empty.
+
+### API endpoints and request semantics
+
+Event organizers (for their own events) and admins can configure `rubrics` when creating or updating a round:
+
+- `POST /api/rounds/event/:eventId` — accepts an optional `rubrics` array of `{ name, description, weight }`. When `rubrics` is omitted, the created round defaults to `[]`.
+- `PUT /api/rounds/:roundId` — accepts an optional `rubrics` array of `{ name, description, weight }`.
+  - **Omitted (`undefined`)**: preserves the round's existing `rubrics` array unchanged.
+  - **Empty array (`[]`)**: clears custom round rubrics, restoring event-level / default fallback semantics.
+  - **Non-empty array**: validates and replaces `round.rubrics` with normalized criteria.
+
+Validation failures return HTTP `400` with `{ success: false, message, errors: [{ field, message }] }` (for example, `field: "rubrics"` for total-weight errors or `field: "rubrics.0.name"` for item-level errors).
+
+### Validation policy
+
+Both `POST /api/rounds/event/:eventId` and `PUT /api/rounds/:roundId` validate `rubrics` via `backend/utils/roundRubricValidation.js` (and `backend/models/Round.js` on new documents or modified `rubrics`):
+
+- `rubrics` must be an array of criterion objects (or `[]` to clear/leave unconfigured).
+- `name`: required trimmed non-empty string, maximum `100` characters, unique (case-insensitive) within the round's `rubrics` array.
+- `description`: optional trimmed string, maximum `500` characters (`undefined` or `null` normalizes to `""`).
+- `weight`: required finite number (or trimmed numeric string) between `0` and `100` inclusive.
+- **Total weight rule**: when `rubrics` is non-empty, criterion weights must sum to `100%` within a `±1%` tolerance (`99` to `101`, consistent with event-level criteria validation).
+
+### Separation from event criteria and fallback behavior
+
+- `Round.rubrics` and `Event.evaluationCriteria` are stored and managed independently. Creating, updating, or clearing a round's `rubrics` never mutates `Event.evaluationCriteria`, and updating `Event.evaluationCriteria` does not overwrite round-level `rubrics`.
+- Only genuinely missing, empty (`rubrics: []`), or invalid rubrics trigger fallback through `backend/utils/rubricResolver.js` (`round` -> `event.evaluationCriteria` -> standard default prompt).
+- Unexpected database lookup failures while loading a round or event propagate to the screening queue to trigger retries rather than silently falling back to lower-precedence or default criteria.
+
+## 5. Queueing, rerunning screening, and history preservation
 
 The following organizer/admin endpoints queue screening work. In each case, an organizer must own the event; an admin can manage any event.
 
@@ -110,7 +151,7 @@ When a submission already has a completed `aiAnalysis` (`screenedAt` is set), qu
 
 These endpoints respond that screening has been queued. Check the submission again for completion; do not assume the response contains a finished AI result.
 
-## 5. AI-assisted shortlisting
+## 6. AI-assisted shortlisting
 
 Organizers/admins can request a shortlist using a natural-language prompt:
 
@@ -132,7 +173,7 @@ The event owner check is applied (admins are allowed). The service sends submiss
 
 Review the proposed matches and rationale before enabling status updates. The model's selection is not a guaranteed ranking or an independently validated eligibility decision.
 
-## 6. Advancing the top N submissions
+## 7. Advancing the top N submissions
 
 For score-based advancement, organizers/admins can call:
 
@@ -153,7 +194,7 @@ Set `notifyEmail: true` to request shortlist result emails for the selected subm
 
 This operation uses the stored `aiScore` field. It does not calculate a new AI assessment, and it does not apply the natural-language criteria from the AI-shortlist endpoint.
 
-## 7. Manual judge evaluation overrides
+## 8. Manual judge evaluation overrides
 
 An authenticated user with the `organizer`, `admin`, or `judge` role can submit a manual override:
 
@@ -184,7 +225,7 @@ The route appends an entry to `judgeOverrides` with the judge ID/name, criterion
 
 The current override route applies the role middleware but does not perform the event-owner or invited-judge membership check used by several organizer screening/shortlisting routes. Do not infer event-specific judge assignment enforcement from the presence of the `judges` array on the Event model.
 
-## 8. Screening failures and recovery
+## 9. Screening failures and recovery
 
 If file retrieval, text extraction, rubric/event database lookup, the AI request, or result parsing fails, the queue logs the error and compares the attempt count against `maxAttempts` (default `3`, configurable via `AI_SCREENING_MAX_ATTEMPTS`):
 
@@ -203,7 +244,7 @@ The AI client explicitly handles common provider failures such as exhausted cred
 
 Guaranteed recovery is not promised after retries are exhausted. If the backend cannot save the failure state, inspect the server logs and database record with an administrator.
 
-## 9. Round-based scoring and progression
+## 10. Round-based scoring and progression
 
 When submissions belong to rounds, organizers and admins can configure automatic threshold-based progression per round via `POST /api/rounds/event/:eventId` or `PUT /api/rounds/:roundId`:
 
@@ -237,20 +278,22 @@ The endpoint enforces the following rules and safeguards:
 6. **Concurrency locking, renewable leases & atomic write guards (`409`):** Concurrent runs on the same round are blocked by an in-process lock set and a MongoDB `RoundAdvancement` claim document enforced by a unique partial index (`{ round: 1 }` where `status: "in_progress"`). Each claim stores a unique `leaseOwnerToken`, `leaseExpiresAt`, and `lastHeartbeatAt`, and periodically renews `leaseExpiresAt` while actively executing (`ROUND_ADVANCEMENT_LEASE_MS`, default `60000` ms). Stale claims are only recovered (transitioned to `"failed"` via an atomic conditional update matching both `leaseOwnerToken` and expiration) after `leaseExpiresAt` expires. Before mutating submissions and upon finalization, the worker verifies it still owns the active lease (`409` on lease loss), re-verifies round status/config, and guards `Submission.updateMany` against mid-flight re-screening or manual status overrides (`409` on mismatch).
 7. **Idempotent replay & `RoundAdvancement` audit persistence:** Each evaluation computes a deterministic SHA-256 `fingerprint` over the round configuration, applicable round IDs, and sorted canonical decisions. If the latest `"completed"` `RoundAdvancement` audit for the round already has the same `fingerprint` and the current plan requires zero submission updates (`updatedCount === 0`), the endpoint returns `200` with `idempotentReplay: true` and the stored audit summary/decisions without rewriting submissions or appending a duplicate completed audit record. Otherwise, submission updates are applied and the `RoundAdvancement` document is persisted with `status: "completed"`, `summary`, per-submission `decisions` (including per-round `roundScores`), `actor`, and `executedAt`.
 
-## 10. Related implementation
+## 11. Related implementation
 
 This guide is based on the current implementation in:
 
 - `backend/routes/submissions.js` — submission, screening, shortlist, status, and override endpoints;
-- `backend/routes/rounds.js` — event round CRUD, optional round `rubrics` configuration, and `POST /api/rounds/:roundId/advance` endpoint;
+- `backend/routes/rounds.js` — event round CRUD, optional `rubrics`, `scoringMode`, and `autoAdvanceThreshold` configuration, and `POST /api/rounds/:roundId/advance` endpoint;
+- `backend/utils/roundRubricValidation.js` — round rubric normalization, field-level error reporting, case-insensitive uniqueness, and weight/length validation;
 - `backend/utils/rubricResolver.js` — deterministic round/event/default rubric resolution, criteria validation, and snapshot versioning;
 - `backend/utils/screeningHistory.js` — immutable, idempotent historical screening entry archiving;
 - `backend/utils/roundProgression.js` — effective score resolution, elimination/accumulative evaluation, and decision fingerprinting;
-- `backend/utils/screeningQueue.js` — background queue, processing states, history preservation, and failure handling;
+- `backend/utils/screeningQueue.js` — background queue, processing states, history preservation, retries, and failure handling;
 - `backend/utils/aiService.js` — AI prompt, resolved rubric injection, snapshot metadata, score mapping, and prompt-based shortlist;
 - `backend/models/Submission.js` — persisted status, snapshot, history, `manualDecision`, `judgeOverrides`, and evaluation fields;
-- `backend/models/Round.js` — round-level `rubrics`, `scoringMode`, and `autoAdvanceThreshold` configuration;
+- `backend/models/Event.js` — event evaluation criteria and judge metadata;
+- `backend/models/Round.js` — round configuration, persisted `rubrics` schema, `scoringMode`, and `autoAdvanceThreshold`;
 - `backend/models/RoundAdvancement.js` — persisted advancement audit logs and in-progress concurrency lock;
-- `backend/models/Event.js` — event evaluation criteria and judge metadata.
+- `frontend/src/components/features/RoundManager.jsx`, `frontend/src/components/features/RoundRubricEditor.jsx`, and `frontend/src/utils/roundRubrics.js` — organizer round rubric UI, client validation, and server error mapping.
 
 When these behaviors change, update this guide alongside the implementation.

@@ -29,6 +29,33 @@ function waitFor(check, label) {
   });
 }
 
+function waitForMutation(check, target, label) {
+  return new Promise((resolve, reject) => {
+    let timeout;
+    const observer = new MutationObserver(() => {
+      let value;
+      try { value = check(); } catch { value = false; }
+      if (value) {
+        observer.disconnect();
+        clearTimeout(timeout);
+        resolve(value);
+      }
+    });
+    observer.observe(target, { attributes: true, childList: true, subtree: true });
+    timeout = setTimeout(() => {
+      observer.disconnect();
+      reject(new Error("timed out waiting for " + label));
+    }, 8000);
+    let value;
+    try { value = check(); } catch { value = false; }
+    if (value) {
+      observer.disconnect();
+      clearTimeout(timeout);
+      resolve(value);
+    }
+  });
+}
+
 async function scenario(name, run) {
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -52,7 +79,7 @@ async function scenario(name, run) {
       const file = new File(["fake-png-bytes"], "avatar.png", { type: "image/png" });
       Object.defineProperty(input, "files", { configurable: true, value: [file] });
       flushSync(() => input.dispatchEvent(new Event("change", { bubbles: true })));
-      await waitFor(() => helpers.avatarSrc()?.startsWith("data:image/png"), "avatar preview");
+      await waitForMutation(() => helpers.avatarSrc()?.startsWith("data:image/png"), host, "avatar preview");
     },
   };
   try {
