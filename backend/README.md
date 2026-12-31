@@ -177,6 +177,16 @@ npm test
 > **Socket.IO scaling boundary**
 > Without `REDIS_URL`, Socket.IO room subscriptions and revocation helpers (`revokeRegistrationAccess`, `revokeShortlistAccess`, `reconcileEventSockets`) operate in memory within the current Node.js process. Set `REDIS_URL` to share them across replicas (see [Optional Redis Socket.IO adapter](#optional-redis-socket-io-adapter)). The AI screening queue (`utils/screeningQueue.js`) and other process-local workers are not distributed by the Socket.IO adapter and still require separate queue or worker coordination for multi-instance deployments.
 
+### Round capacity updates
+
+A positive `maxParticipants` in `PUT /api/rounds/:roundId` must cover all
+accepted seats. A team occupies one seat per member. If seven seats are
+occupied, a limit of seven is valid. A lower limit returns HTTP 409 with
+`errors.occupiedSeats` and `errors.minimumAllowedCapacity` both set to seven.
+Other fields in the rejected update stay unchanged. A limit of zero or
+`null` allows unlimited submissions. Reservations still track occupancy
+so a later capacity change can be checked against concurrent uploads.
+
 ### Scheduled round status
 
 Each backend runs a reconciliation pass after database and socket startup and

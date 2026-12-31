@@ -68,7 +68,7 @@ const roundSchema = new mongoose.Schema(
       min: [0, "Maximum participants cannot be negative"],
     },
     // Denormalized count of accepted participant seats (solo=1, team=teamMembers.length)
-    // for submissions targeting this round; lazily initialized when first bounded.
+    // for submissions targeting this round; lazily initialized on reservation or a bounded edit.
     acceptedParticipantCount: {
       type: Number,
       default: null,

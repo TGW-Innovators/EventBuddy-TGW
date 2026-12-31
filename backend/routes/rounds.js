@@ -15,6 +15,7 @@ const {
 const {
   validateAndNormalizeRoundRubrics,
 } = require("../utils/roundRubricValidation");
+const { ensureAcceptedRoundSeatCount } = require("../utils/roundCapacity");
 const { evaluateRoundProgression } = require("../utils/roundProgression");
 
 const MAX_AUTO_ORDER_ATTEMPTS = 5;
@@ -637,9 +638,32 @@ router.put(
       }
 
 
+      const boundedEdit = req.body.maxParticipants !== undefined && round.maxParticipants > 0;
+      if (boundedEdit) {
+        const counted = await ensureAcceptedRoundSeatCount(round._id, round);
+        if (!counted) return next(new AppError("Round not found.", 404));
+
+        // Include the seat limit in the save predicate, even on a resubmitted
+        // limit. A reservation can land between reading the round and saving it.
+        round.$where = { acceptedParticipantCount: { $lte: round.maxParticipants } };
+        round.markModified("maxParticipants");
+      }
+
       try {
         await round.save();
       } catch (err) {
+        if (boundedEdit && ["DocumentNotFoundError", "VersionError"].includes(err.name)) {
+          const latest = await Round.findById(round._id).select("acceptedParticipantCount").lean();
+          if (!latest) return next(new AppError("Round not found.", 404));
+          const occupiedSeats = latest.acceptedParticipantCount;
+          if (occupiedSeats > round.maxParticipants || err.name === "DocumentNotFoundError") {
+            return next(new AppError(
+              "Round capacity cannot be lower than the number of accepted participants.",
+              409,
+              { occupiedSeats, minimumAllowedCapacity: occupiedSeats }
+            ));
+          }
+        }
         if (isRoundOrderDuplicateError(err)) {
           return next(
             new AppError(

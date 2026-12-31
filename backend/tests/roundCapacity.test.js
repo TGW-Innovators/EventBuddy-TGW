@@ -184,7 +184,7 @@ describe("Round maxParticipants enforcement on submissions", () => {
     return { store, uploadCalls, deleteCalls };
   }
 
-  test("unlimited rounds (null and 0) accept submissions without rejecting or mutating round count", async (t) => {
+  test("unlimited rounds (null and 0) track seats without enforcing a ceiling", async (t) => {
     for (const maxParticipants of [null, 0]) {
       const reg = { _id: "reg-1", participant: "user-1", registrationType: "solo", teamMembers: [] };
       const { store, uploadCalls } = setupSubmissionMocks(t, {
@@ -196,7 +196,7 @@ describe("Round maxParticipants enforcement on submissions", () => {
       assert.equal(result.err, null);
       assert.equal(result.res.statusCode, 201);
       assert.equal(uploadCalls.length, 1);
-      assert.equal(store.roundState.acceptedParticipantCount, null);
+      assert.equal(store.roundState.acceptedParticipantCount, 1);
     }
   });
 
