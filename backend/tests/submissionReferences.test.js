@@ -41,6 +41,7 @@ function mockSubmissionServices(t, { trackEvent = eventId, roundEvent = eventId,
   t.mock.method(Registration, "findOne", async () => ({ _id: registrationId, participant: "participant", registrationType: "individual" }));
   t.mock.method(Submission, "findOne", async () => null);
   t.mock.method(screeningQueue, "enqueue", () => {});
+  t.mock.method(Round, "findOneAndUpdate", async () => ({ acceptedParticipantCount: 1 }));
 
   return {
     findTrack: t.mock.method(Track, "exists", async (filter) =>
@@ -48,7 +49,7 @@ function mockSubmissionServices(t, { trackEvent = eventId, roundEvent = eventId,
     findRound: t.mock.method(Round, "findOne", (filter) => ({
       lean: async () =>
         filter._id.$eq === roundId && filter.event === roundEvent
-          ? { _id: roundId, status: "active", submissionDeadline: null, ...round }
+          ? { _id: roundId, status: "active", submissionDeadline: null, acceptedParticipantCount: 0, ...round }
           : null,
     })),
     upload: t.mock.method(storageService, "upload", async () => "https://example.test/submission.pdf"),
@@ -149,6 +150,7 @@ test("submission creation cleans up its upload when the registration uniqueness 
   });
   const remove = t.mock.method(storageService, "delete", async () => true);
   const enqueue = t.mock.method(screeningQueue, "enqueue", () => {});
+  t.mock.method(Round, "findOneAndUpdate", async () => ({ acceptedParticipantCount: 1 }));
 
   const result = await submitWith({});
 
