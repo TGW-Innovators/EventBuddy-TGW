@@ -42,6 +42,26 @@
     {
       "name": "scheduling",
       "description": "Event-scoped venue, speaker, and equipment reservations."
+    },
+    {
+      "name": "announcements",
+      "description": "Event announcements, live banner pushes, and background email delivery tracking with audience-tier visibility (all, registered, shortlisted)."
+    },
+    {
+      "name": "community",
+      "description": "Event-scoped community spaces, channels, cursor-paginated chat messages, emoji reactions, and polls."
+    },
+    {
+      "name": "email-scheduler",
+      "description": "Scheduled event email broadcasts with create, paginated history, atomic edit/cancel, and manual dispatch."
+    },
+    {
+      "name": "matching",
+      "description": "Participant team-seeking profiles, filtered/paginated teammate discovery, AI-assisted suggestions, and withdrawal."
+    },
+    {
+      "name": "admin",
+      "description": "Administrator-only platform statistics, paginated user directory with search/role filters, and role updates."
     }
   ],
   "components": {
@@ -1247,6 +1267,983 @@
           "end": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "ObjectId": {
+        "type": "string",
+        "pattern": "^[0-9a-fA-F]{24}$",
+        "description": "MongoDB ObjectId string (24 hexadecimal characters).",
+        "example": "64b000000000000000000001"
+      },
+      "PublicUserSummary": {
+        "type": "object",
+        "description": "Sanitized user reference populated on community and announcement records (email omitted).",
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "avatar": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "organizer",
+              "participant",
+              "judge",
+              "admin"
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "AnnouncementPriority": {
+        "type": "string",
+        "enum": [
+          "normal",
+          "important",
+          "urgent"
+        ],
+        "default": "normal"
+      },
+      "AnnouncementVisibility": {
+        "type": "string",
+        "enum": [
+          "all",
+          "registered",
+          "shortlisted"
+        ],
+        "default": "registered",
+        "description": "Audience tier: 'all' (public guests and attendees), 'registered' (confirmed registrants/team members), or 'shortlisted' (confirmed registrants with a shortlisted/winner submission). Organizers, admins, and assigned judges can view all tiers."
+      },
+      "AnnouncementEmailDeliveryRecipient": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "sent",
+              "failed"
+            ]
+          },
+          "lastError": {
+            "type": "string"
+          },
+          "sentAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        }
+      },
+      "AnnouncementEmailDelivery": {
+        "type": "object",
+        "description": "Persisted background delivery state for immediate announcement emails. processingToken is excluded from API responses.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "not_requested",
+              "queued",
+              "sending",
+              "completed",
+              "partial_failure",
+              "failed"
+            ]
+          },
+          "concurrencyLimit": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 50
+          },
+          "totalRecipients": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "queuedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sentCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "completedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "errorSummary": {
+            "type": "string"
+          },
+          "processingClaimedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "processingLeaseUntil": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnnouncementEmailDeliveryRecipient"
+            }
+          }
+        }
+      },
+      "AnnouncementEmailDeliverySummary": {
+        "type": "object",
+        "description": "Initial email delivery summary returned when POST /announcements/event/{eventId} has sendEmail enabled.",
+        "required": [
+          "status",
+          "totalRecipients",
+          "queuedCount",
+          "concurrencyLimit"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "not_requested",
+              "queued",
+              "sending",
+              "completed",
+              "partial_failure",
+              "failed"
+            ]
+          },
+          "totalRecipients": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "queuedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "concurrencyLimit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        }
+      },
+      "Announcement": {
+        "type": "object",
+        "required": [
+          "_id",
+          "event",
+          "author",
+          "title",
+          "body",
+          "priority",
+          "isPinned",
+          "visibleTo"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "event": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "author": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicUserSummary"
+              },
+              {
+                "$ref": "#/components/schemas/ObjectId"
+              }
+            ]
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "body": {
+            "type": "string"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/AnnouncementPriority"
+          },
+          "isPinned": {
+            "type": "boolean"
+          },
+          "visibleTo": {
+            "$ref": "#/components/schemas/AnnouncementVisibility"
+          },
+          "emailDelivery": {
+            "$ref": "#/components/schemas/AnnouncementEmailDelivery"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "CommunityChannel": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "id": {
+            "type": "string",
+            "example": "general"
+          },
+          "name": {
+            "type": "string",
+            "example": "general"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "announcement"
+            ],
+            "default": "text"
+          },
+          "description": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CommunityMember": {
+        "type": "object",
+        "required": [
+          "user",
+          "role"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicUserSummary"
+              },
+              {
+                "$ref": "#/components/schemas/ObjectId"
+              }
+            ]
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "admin",
+              "moderator",
+              "member"
+            ],
+            "default": "member"
+          },
+          "joinedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "Community": {
+        "type": "object",
+        "required": [
+          "_id",
+          "event",
+          "name",
+          "members",
+          "channels"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "event": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "avatar": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommunityMember"
+            }
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommunityChannel"
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "CommunityMessageAttachment": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "url": {
+            "type": "string"
+          },
+          "fileType": {
+            "type": "string",
+            "default": "file"
+          },
+          "fileName": {
+            "type": "string",
+            "default": ""
+          },
+          "fileSize": {
+            "type": "number",
+            "default": 0
+          }
+        }
+      },
+      "CommunityMessageReaction": {
+        "type": "object",
+        "required": [
+          "emoji",
+          "users"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "emoji": {
+            "type": "string"
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        }
+      },
+      "CommunityMessage": {
+        "type": "object",
+        "required": [
+          "_id",
+          "community",
+          "channel",
+          "sender",
+          "content"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "community": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "sender": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicUserSummary"
+              },
+              {
+                "$ref": "#/components/schemas/ObjectId"
+              }
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommunityMessageAttachment"
+            }
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommunityMessageReaction"
+            }
+          },
+          "isPinned": {
+            "type": "boolean",
+            "default": false
+          },
+          "replyTo": {
+            "nullable": true,
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "_id": {
+                    "$ref": "#/components/schemas/ObjectId"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "sender": {
+                    "$ref": "#/components/schemas/ObjectId"
+                  }
+                }
+              },
+              {
+                "$ref": "#/components/schemas/ObjectId"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "CommunityPollOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "text",
+          "votes"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "id": {
+            "type": "string",
+            "example": "opt_1"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "votes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        }
+      },
+      "CommunityPoll": {
+        "type": "object",
+        "description": "Serialized poll returned by backend/utils/pollStatus.js (adds isExpired and computes effective isClosed).",
+        "required": [
+          "_id",
+          "community",
+          "channel",
+          "creator",
+          "question",
+          "options",
+          "isClosed",
+          "isExpired"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "community": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "creator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicUserSummary"
+              },
+              {
+                "$ref": "#/components/schemas/ObjectId"
+              }
+            ]
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommunityPollOption"
+            }
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "isClosed": {
+            "type": "boolean"
+          },
+          "isExpired": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ScheduledEmailAudience": {
+        "type": "string",
+        "enum": [
+          "all_registered",
+          "shortlisted",
+          "rejected",
+          "custom"
+        ],
+        "default": "all_registered"
+      },
+      "ScheduledEmailCustomRecipient": {
+        "type": "object",
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ScheduledEmailDeliveryRecipient": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "sending",
+              "sent",
+              "failed"
+            ]
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "nextAttemptAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "terminal": {
+            "type": "boolean"
+          },
+          "lastError": {
+            "type": "string"
+          },
+          "sentAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        }
+      },
+      "ScheduledEmail": {
+        "type": "object",
+        "description": "Scheduled email document. processingToken has select: false and is excluded from normal queries.",
+        "required": [
+          "_id",
+          "event",
+          "organizer",
+          "subject",
+          "htmlContent",
+          "targetAudience",
+          "scheduledAt",
+          "status"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "event": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "organizer": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "htmlContent": {
+            "type": "string"
+          },
+          "targetAudience": {
+            "$ref": "#/components/schemas/ScheduledEmailAudience"
+          },
+          "customRecipients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScheduledEmailCustomRecipient"
+            }
+          },
+          "scheduledAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "sending",
+              "sent",
+              "failed",
+              "cancelled",
+              "no_recipients"
+            ],
+            "default": "scheduled"
+          },
+          "processingStartedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "processingLeaseUntil": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "nextAttemptAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "dispatchAttempts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deliveryRecipients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScheduledEmailDeliveryRecipient"
+            }
+          },
+          "sentAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "sentCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "errorLog": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "TeamRequestExperience": {
+        "type": "string",
+        "enum": [
+          "beginner",
+          "intermediate",
+          "advanced",
+          "expert"
+        ],
+        "default": "intermediate"
+      },
+      "TeamRequest": {
+        "type": "object",
+        "required": [
+          "_id",
+          "event",
+          "participant",
+          "skills",
+          "lookingFor",
+          "experience",
+          "status"
+        ],
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "event": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "participant": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "_id": {
+                    "$ref": "#/components/schemas/ObjectId"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "avatar": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "$ref": "#/components/schemas/ObjectId"
+              }
+            ]
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lookingFor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "experience": {
+            "$ref": "#/components/schemas/TeamRequestExperience"
+          },
+          "bio": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "preferredTrack": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "seeking",
+              "matched",
+              "withdrawn"
+            ],
+            "default": "seeking"
+          },
+          "matchedWith": {
+            "$ref": "#/components/schemas/ObjectId",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": true
+      },
+      "AiMatchSuggestion": {
+        "type": "object",
+        "required": [
+          "id",
+          "compatibilityScore",
+          "reason",
+          "participant",
+          "skills",
+          "lookingFor",
+          "experience",
+          "bio",
+          "preferredTrack"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Candidate TeamRequest ID."
+          },
+          "compatibilityScore": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "AI compatibility score (1–100), rounded to an integer."
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "participant": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "_id": {
+                "$ref": "#/components/schemas/ObjectId"
+              },
+              "name": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string",
+                "format": "email"
+              }
+            }
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lookingFor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "experience": {
+            "$ref": "#/components/schemas/TeamRequestExperience"
+          },
+          "bio": {
+            "type": "string"
+          },
+          "preferredTrack": {
+            "type": "string"
+          }
+        }
+      },
+      "UserRole": {
+        "type": "string",
+        "enum": [
+          "organizer",
+          "participant",
+          "judge",
+          "admin"
+        ]
+      },
+      "AdminUserListItem": {
+        "type": "object",
+        "description": "Minimized user fields selected by GET /api/admin/users (name, email, phone, role, isVerified, createdAt). Sensitive fields like password and OTP values are excluded.",
+        "properties": {
+          "_id": {
+            "$ref": "#/components/schemas/ObjectId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole"
+          },
+          "isVerified": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PlatformStats": {
+        "type": "object",
+        "required": [
+          "users",
+          "events",
+          "submissions"
+        ],
+        "properties": {
+          "users": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "events": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "submissions": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }
@@ -8818,6 +9815,3442 @@
           },
           "500": {
             "$ref": "#/components/responses/SchedulingServerError"
+          }
+        }
+      }
+    },
+    "/announcements/event/{eventId}": {
+      "get": {
+        "operationId": "listEventAnnouncements",
+        "summary": "List event announcements filtered by caller audience tier",
+        "description": "Uses optional JWT authentication (optionalAuth). Public guests may omit the Authorization header and receive only announcements with visibleTo='all' for published/ongoing/completed public events. If an Authorization header is sent, it must be a valid Bearer JWT for an existing verified user; invalid/malformed/expired tokens return 401 and unverified accounts return 403. Draft events return 403 unless the caller is admin or the event organizer. Cancelled events return 403 for guests and unregistered users (only organizers, admins, assigned judges, or confirmed attendees allowed). Private events return 401 when unauthenticated and 403 when the caller lacks attendee/organizer/judge/admin access. Audience tiers returned: 'all' (all allowed viewers), 'registered' (confirmed registrants and team members), 'shortlisted' (confirmed registrants with a shortlisted/winner submission). Admins, event organizers, and assigned judges receive all three tiers. Results are sorted by isPinned descending, then createdAt descending.",
+        "tags": [
+          "announcements"
+        ],
+        "security": [
+          {},
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Event ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Announcements authorized for the caller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "announcements"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "announcements": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Announcement"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid eventId format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Private event accessed without authentication, or supplied Bearer token is malformed, invalid, expired, or belongs to a deleted user.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, draft event accessed by non-owner/non-admin, cancelled event accessed by guest/unregistered viewer, or private event accessed without authorization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createEventAnnouncement",
+        "summary": "Create an announcement for an event",
+        "description": "Requires a verified organizer who owns the event, or a verified admin. Rejected with 400 if the event status is 'cancelled'. Emits Socket.IO event 'announcement_live' to the audience-scoped room (event_{eventId}_public, _registered, or _shortlisted). When sendEmail is truthy, queues background email delivery with bounded concurrency to deduplicated audience-qualified recipients and returns an emailDelivery summary in the response.",
+        "tags": [
+          "announcements"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Event ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "title",
+                  "body"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Required non-empty announcement title (trimmed)."
+                  },
+                  "body": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Required non-empty announcement body (trimmed)."
+                  },
+                  "priority": {
+                    "$ref": "#/components/schemas/AnnouncementPriority"
+                  },
+                  "isPinned": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "visibleTo": {
+                    "$ref": "#/components/schemas/AnnouncementVisibility"
+                  },
+                  "sendEmail": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "If truthy, queues background email delivery to audience-qualified confirmed participants (never sends 'shortlisted' announcements to non-shortlisted participants)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Announcement created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "announcement"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "announcement": {
+                      "$ref": "#/components/schemas/Announcement"
+                    },
+                    "emailDelivery": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/AnnouncementEmailDeliverySummary"
+                        }
+                      ],
+                      "description": "Present only when sendEmail was truthy in the request."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Cancelled event, missing title/body, invalid visibleTo audience, or Mongoose validation/cast error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, or organizer does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/announcements/live-push": {
+      "post": {
+        "operationId": "livePushAnnouncement",
+        "summary": "Push a pinned live-banner announcement",
+        "description": "Requires a verified organizer who owns the referenced event, or a verified admin. Creates a pinned announcement (isPinned is forced to true), defaults body to title, priority to 'urgent', and visibleTo to 'all', and emits Socket.IO event 'announcement_live' to the audience-scoped room. Cancelled events are rejected with 400.",
+        "tags": [
+          "announcements"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "eventId",
+                  "title"
+                ],
+                "properties": {
+                  "eventId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Required non-empty event ID string (trimmed)."
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Required non-empty title (trimmed)."
+                  },
+                  "body": {
+                    "type": "string",
+                    "description": "Optional body text; defaults to title when omitted or empty."
+                  },
+                  "priority": {
+                    "type": "string",
+                    "enum": [
+                      "normal",
+                      "important",
+                      "urgent"
+                    ],
+                    "default": "urgent"
+                  },
+                  "visibleTo": {
+                    "type": "string",
+                    "enum": [
+                      "all",
+                      "registered",
+                      "shortlisted"
+                    ],
+                    "default": "all"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Live announcement pushed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "announcement"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "announcement": {
+                      "$ref": "#/components/schemas/Announcement"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing eventId or title, cancelled event, invalid visibleTo audience, or Mongoose validation/cast error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, or organizer does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/announcements/{announcementId}/email-delivery": {
+      "get": {
+        "operationId": "getAnnouncementEmailDelivery",
+        "summary": "Get announcement email delivery status",
+        "description": "Returns the persisted background emailDelivery status and per-recipient delivery records for an announcement. Requires a verified organizer who owns the announcement's event, or a verified admin. processingToken is excluded from the response.",
+        "tags": [
+          "announcements"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "announcementId",
+            "in": "path",
+            "required": true,
+            "description": "Announcement ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Announcement email delivery state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "emailDelivery"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "emailDelivery": {
+                      "$ref": "#/components/schemas/AnnouncementEmailDelivery"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid announcementId format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, or organizer does not own the announcement's event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Announcement not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/announcements/{id}": {
+      "put": {
+        "operationId": "updateAnnouncement",
+        "summary": "Update an announcement",
+        "description": "Requires a verified admin or the announcement's author (role must be 'organizer' or 'admin'; non-admin ownership is checked against announcement.author rather than event.organizer). Updates supplied fields, persists via Mongoose validation, and emits Socket.IO 'announcement_updated' to the new audience room (and 'announcement_deleted' to the old room if visibleTo changed).",
+        "tags": [
+          "announcements"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Announcement ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "body": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "priority": {
+                    "$ref": "#/components/schemas/AnnouncementPriority"
+                  },
+                  "isPinned": {
+                    "type": "boolean"
+                  },
+                  "visibleTo": {
+                    "type": "string",
+                    "enum": [
+                      "all",
+                      "registered",
+                      "shortlisted"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Announcement updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "announcement"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "announcement": {
+                      "$ref": "#/components/schemas/Announcement"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid visibleTo audience or Mongoose validation/cast error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, or caller is neither admin nor announcement author.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Announcement not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAnnouncement",
+        "summary": "Delete an announcement",
+        "description": "Requires a verified admin or the announcement's author (role must be 'organizer' or 'admin'; non-admin ownership is checked against announcement.author rather than event.organizer). Deletes the announcement and emits Socket.IO 'announcement_deleted' to its audience room.",
+        "tags": [
+          "announcements"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Announcement ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Announcement deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Announcement deleted."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid announcement id format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, or caller is neither admin nor announcement author.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Announcement not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/community/event/{eventId}": {
+      "get": {
+        "operationId": "getOrCreateEventCommunity",
+        "summary": "Get or auto-create the community space for an event",
+        "description": "Requires a verified JWT user. Draft and cancelled events allow only admin or the event organizer (403 otherwise). For active events, access is granted to admins (role 'admin'), the event organizer (role 'organizer'), assigned judges (role 'moderator'), and confirmed registered participants/team members (role 'member'). Auto-creates the community on first access (race-safe against duplicate-key errors) and appends the caller to members if absent. Populated members.user exposes only name, avatar, and role (no email).",
+        "tags": [
+          "community"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Event ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Event community document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "community"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "community": {
+                      "$ref": "#/components/schemas/Community"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid eventId format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, expired, or unverified-account Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, draft/cancelled event accessed by non-owner/non-admin, or caller lacks a confirmed registration or privileged role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/community/{communityId}/channel/{channelId}/messages": {
+      "get": {
+        "operationId": "listCommunityChannelMessages",
+        "summary": "Get cursor-paginated message history for a community channel",
+        "description": "Requires verified authentication and channel access via verifyCommunityChannelAccess (checks that the community and associated event exist, blocks draft/cancelled events for non-owners/non-admins, verifies channelId exists, and requires an active confirmed registration for non-privileged users—stale community membership cannot bypass cancelled or waitlisted registrations). Queries newest-first by { createdAt: -1, _id: -1 } and returns the page reversed into chronological order (oldest to newest). Use pagination.nextCursor as the `before` query parameter to load older messages.",
+        "tags": [
+          "community"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "communityId",
+            "in": "path",
+            "required": true,
+            "description": "Community ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          },
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "description": "Channel identifier within the community (e.g., general, announcements, submissions, results).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum messages to return (positive integer string). Defaults to 50 and values above 100 are clamped to 100. Invalid/non-positive values return 400.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 50,
+              "example": 50
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "Opaque base64url pagination cursor (max 256 characters) encoding { createdAt: ISO-8601 timestamp, id: 24-hex ObjectId }. Returns messages strictly older than this cursor. Empty string is treated as omitted; malformed cursors return 400.",
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9_-]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chronologically ordered page of channel messages with cursor metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "messages",
+                    "pagination"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CommunityMessage"
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "required": [
+                        "limit",
+                        "hasMore",
+                        "nextCursor"
+                      ],
+                      "properties": {
+                        "limit": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100
+                        },
+                        "hasMore": {
+                          "type": "boolean"
+                        },
+                        "nextCursor": {
+                          "type": "string",
+                          "nullable": true,
+                          "description": "Opaque base64url cursor pointing to the oldest returned message when hasMore is true; null otherwise."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit, malformed pagination cursor, or missing communityId/channelId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, draft/cancelled event, or no active confirmed registration/privileged role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Community, associated event, or channel not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error or internal error checking community channel access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createCommunityChannelMessage",
+        "summary": "Send a message in a community channel",
+        "description": "Requires verified authentication and channel access via verifyCommunityChannelAccess. In channels with type='announcement', only callers with channel role 'admin', 'organizer', or 'moderator' (assigned judge) may post; regular members receive 403. Emits Socket.IO events 'chat_message' (to channel room) and 'community_activity' (to community room).",
+        "tags": [
+          "community"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "communityId",
+            "in": "path",
+            "required": true,
+            "description": "Community ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          },
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "description": "Channel identifier within the community.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "content"
+                ],
+                "properties": {
+                  "content": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Required non-empty message content (trimmed)."
+                  },
+                  "attachments": {
+                    "type": "array",
+                    "default": [],
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "url"
+                      ],
+                      "properties": {
+                        "url": {
+                          "type": "string"
+                        },
+                        "fileType": {
+                          "type": "string",
+                          "default": "file"
+                        },
+                        "fileName": {
+                          "type": "string",
+                          "default": ""
+                        },
+                        "fileSize": {
+                          "type": "number",
+                          "default": 0
+                        }
+                      }
+                    }
+                  },
+                  "replyTo": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/ObjectId"
+                      }
+                    ],
+                    "nullable": true,
+                    "description": "Optional ID of the message being replied to."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Message created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "$ref": "#/components/schemas/CommunityMessage"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty message content or Mongoose validation/cast error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, no active confirmed registration, draft/cancelled event, or non-privileged member posting to an announcement channel.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Community, associated event, or channel not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error or internal error checking community channel access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/community/messages/{messageId}/react": {
+      "post": {
+        "operationId": "toggleCommunityMessageReaction",
+        "summary": "Toggle an emoji reaction on a community message",
+        "description": "Requires verified authentication and verifyCommunityChannelAccess for the message's community and channel. Adds the caller's user ID to the specified emoji reaction if absent, or removes it if already present (dropping the reaction entry when no users remain). Emits Socket.IO event 'message_reaction' to the channel room.",
+        "tags": [
+          "community"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "description": "Message ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "emoji"
+                ],
+                "properties": {
+                  "emoji": {
+                    "type": "string",
+                    "minLength": 1,
+                    "example": "👍"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated reactions list for the message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "reactions"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "reactions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CommunityMessageReaction"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing emoji or invalid messageId format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, draft/cancelled event, or caller lacks channel access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Message, community, associated event, or channel not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error or internal error checking community channel access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/community/{communityId}/channel/{channelId}/polls": {
+      "get": {
+        "operationId": "listCommunityChannelPolls",
+        "summary": "List polls in a community channel",
+        "description": "Requires verified authentication and channel access via verifyCommunityChannelAccess. Returns polls sorted by createdAt descending. Each poll is serialized with isExpired and effective isClosed (true if stored isClosed is true or expiresAt has passed). creator is populated with name, avatar, and role (no email).",
+        "tags": [
+          "community"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "communityId",
+            "in": "path",
+            "required": true,
+            "description": "Community ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          },
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "description": "Channel identifier within the community.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of channel polls.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "polls"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "polls": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CommunityPoll"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing communityId or channelId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, draft/cancelled event, or caller lacks channel access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Community, associated event, or channel not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error or internal error checking community channel access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createCommunityChannelPoll",
+        "summary": "Create a poll in a community channel",
+        "description": "Requires verified authentication and channel access via verifyCommunityChannelAccess. Payload validation runs before the announcement-channel role check. In channels with type='announcement', only callers with channel role 'admin', 'organizer', or 'moderator' may create polls (403 for 'member'). Option IDs are generated sequentially as opt_1, opt_2, etc. Emits Socket.IO event 'poll_created' to the channel room.",
+        "tags": [
+          "community"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "communityId",
+            "in": "path",
+            "required": true,
+            "description": "Community ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          },
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "description": "Channel identifier within the community.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "question",
+                  "options"
+                ],
+                "properties": {
+                  "question": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300,
+                    "description": "Required non-empty poll question (trimmed)."
+                  },
+                  "options": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 10,
+                    "description": "2 to 10 unique (case-insensitive) non-empty option strings, each up to 100 characters.",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 100
+                    }
+                  },
+                  "expiresAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "nullable": true,
+                    "description": "Optional ISO-8601 date or date-time string validated strictly (calendar dates and clock bounds). Empty string or null disables expiry."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Poll created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "poll"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "poll": {
+                      "$ref": "#/components/schemas/CommunityPoll"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid question, fewer than 2 or more than 10 options, empty/non-string/oversized/duplicate options, or invalid expiresAt date.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, draft/cancelled event, no active confirmed registration, or non-privileged member creating a poll in an announcement channel.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Community, associated event, or channel not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error or internal error checking community channel access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/community/polls/{pollId}/vote": {
+      "post": {
+        "operationId": "voteOnCommunityPoll",
+        "summary": "Vote (or switch vote) on a community poll",
+        "description": "Requires verified authentication and verifyCommunityChannelAccess for the poll's community and channel. Atomically removes the caller's previous vote (if any) from all options and records their vote on optionId. If the poll has expired, lazily sets isClosed=true in the database and returns 400. Emits Socket.IO event 'poll_voted' to the channel room.",
+        "tags": [
+          "community"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "pollId",
+            "in": "path",
+            "required": true,
+            "description": "Poll ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "optionId"
+                ],
+                "properties": {
+                  "optionId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "example": "opt_1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Vote recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "poll"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "poll": {
+                      "$ref": "#/components/schemas/CommunityPoll"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing optionId, poll is closed, poll has expired, or invalid pollId format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, draft/cancelled event, or caller lacks channel access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Poll, option, community, associated event, or channel not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Poll is no longer open or the option is unavailable due to a concurrent update.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error or internal error checking community channel access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/email-scheduler/event/{eventId}": {
+      "post": {
+        "operationId": "createScheduledEmail",
+        "summary": "Schedule a new event email broadcast",
+        "description": "Requires a verified organizer who owns the event, or a verified admin. Creates a ScheduledEmail with status='scheduled'. When targetAudience is not 'custom', customRecipients is cleared to []. Note: unlike PUT /email-scheduler/{id}, POST does not check that scheduledAt is in the future.",
+        "tags": [
+          "email-scheduler"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Event ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "htmlContent",
+                  "scheduledAt"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "htmlContent": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "targetAudience": {
+                    "$ref": "#/components/schemas/ScheduledEmailAudience"
+                  },
+                  "customRecipients": {
+                    "type": "array",
+                    "description": "Required non-empty array when targetAudience is 'custom'; ignored and cleared to [] for all other targetAudience values.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "email": {
+                          "type": "string",
+                          "format": "email"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "scheduledAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Email scheduled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "scheduledEmail"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Email scheduled successfully!"
+                    },
+                    "scheduledEmail": {
+                      "$ref": "#/components/schemas/ScheduledEmail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing subject/htmlContent/scheduledAt, missing customRecipients for 'custom' audience, or Mongoose validation/cast error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, or organizer does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listScheduledEmails",
+        "summary": "List paginated scheduled emails for an event",
+        "description": "Requires a verified organizer who owns the event, or a verified admin. Uses page/limit pagination sorted deterministically by { createdAt: -1, _id: -1 }. When totalCount is 0, totalPages is 0 and hasMore is false.",
+        "tags": [
+          "email-scheduler"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Event ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "1-based page number (positive integer string). Defaults to 1.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size (positive integer string). Defaults to 10; maximum 50 (values above 50 return 400).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated scheduled email history.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "count",
+                    "scheduledEmails",
+                    "totalCount",
+                    "totalPages",
+                    "currentPage",
+                    "limit",
+                    "hasMore"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Number of items in the current page."
+                    },
+                    "scheduledEmails": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ScheduledEmail"
+                      }
+                    },
+                    "totalCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "totalPages": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "0 when totalCount is 0."
+                    },
+                    "currentPage": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 50
+                    },
+                    "hasMore": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page or limit (non-integer, < 1, or limit > 50), or invalid eventId format.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, or organizer does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/email-scheduler/{id}": {
+      "put": {
+        "operationId": "updateScheduledEmail",
+        "summary": "Edit a scheduled email before a worker claims it",
+        "description": "Requires a verified organizer who owns the email's event, or a verified admin. Partially updates editable fields (subject, htmlContent, targetAudience, customRecipients, scheduledAt); omitted fields retain their stored values and the merged document is validated with the same rules as creation. targetAudience and customRecipients are persisted together. If targetAudience is supplied as an empty/falsy value, returns 400. If scheduledAt is supplied, it must be in the future (400). At least one editable field must be supplied (400). The atomic update only matches documents with status='scheduled' and processingLeaseUntil=null, returning 409 if already claimed or in another status.",
+        "tags": [
+          "email-scheduler"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "ScheduledEmail ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "subject": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "htmlContent": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "targetAudience": {
+                    "$ref": "#/components/schemas/ScheduledEmailAudience"
+                  },
+                  "customRecipients": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "email": {
+                          "type": "string",
+                          "format": "email"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "scheduledAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "When provided, must be strictly in the future."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Scheduled email updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "scheduledEmail"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Scheduled email updated successfully."
+                    },
+                    "scheduledEmail": {
+                      "$ref": "#/components/schemas/ScheduledEmail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty targetAudience, missing customRecipients when audience is 'custom', past scheduledAt, no editable changes supplied, or Mongoose validation/cast error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, missing parent event (for non-admin), or organizer does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Scheduled email not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Email is already claimed/being processed or cannot be edited in its current status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/email-scheduler/{id}/cancel": {
+      "put": {
+        "operationId": "cancelScheduledEmail",
+        "summary": "Cancel a scheduled email",
+        "description": "Requires a verified organizer who owns the email's event, or a verified admin. Atomically transitions status from 'scheduled' to 'cancelled'. Returns 400 if the email is no longer in 'scheduled' status.",
+        "tags": [
+          "email-scheduler"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "ScheduledEmail ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scheduled email cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "scheduledEmail"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Scheduled email cancelled successfully."
+                    },
+                    "scheduledEmail": {
+                      "$ref": "#/components/schemas/ScheduledEmail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Email cannot be cancelled from its current status, or invalid id format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, missing parent event (for non-admin), or organizer does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Scheduled email not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/email-scheduler/{id}/send-now": {
+      "post": {
+        "operationId": "sendScheduledEmailNow",
+        "summary": "Dispatch a scheduled email immediately",
+        "description": "Requires a verified organizer who owns the email's event, or a verified admin. Atomically claims and dispatches the email via dispatchScheduledEmail({ source: 'manual' }). Returns 200 when processing completed during this request (including when zero recipients were resolved on claim and status became 'no_recipients'), or 202 when processing did not complete within this call (for example, lease lost).",
+        "tags": [
+          "email-scheduler"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "ScheduledEmail ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Email processing finished.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "scheduledEmail"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "scheduledEmail": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/ScheduledEmail"
+                        }
+                      ],
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Email processing is continuing (claim did not complete synchronously).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "scheduledEmail"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "scheduledEmail": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/ScheduledEmail"
+                        }
+                      ],
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Email already sent, cancelled, previously marked 'no_recipients', or invalid id format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, disallowed role, missing parent event (for non-admin), or organizer does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Scheduled email not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Email is already being processed ('sending') or cannot be dispatched from its current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/matching/event/{eventId}": {
+      "post": {
+        "operationId": "upsertTeamRequest",
+        "summary": "Create or update the current participant's team-seeking profile",
+        "description": "Requires a verified user with role 'participant' and an active confirmed registration for the event (main registrant, accepted linked team member, or accepted legacy email-only team member). Upserts the caller's TeamRequest for this event and resets status to 'seeking'.",
+        "tags": [
+          "matching"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Event ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "skills": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "default": []
+                  },
+                  "lookingFor": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "default": []
+                  },
+                  "experience": {
+                    "$ref": "#/components/schemas/TeamRequestExperience"
+                  },
+                  "bio": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "default": ""
+                  },
+                  "preferredTrack": {
+                    "type": "string",
+                    "default": ""
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Team-seeking profile created or updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "teamRequest"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Team-seeking profile saved!"
+                    },
+                    "teamRequest": {
+                      "$ref": "#/components/schemas/TeamRequest"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Duplicate team request key error, validation error (invalid experience or bio > 500), or invalid eventId.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, non-participant role, or caller does not have an active confirmed registration for this event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/matching/event/{eventId}/my-request": {
+      "get": {
+        "operationId": "getMyTeamRequest",
+        "summary": "Get the current participant's team-seeking request for an event",
+        "description": "Requires a verified user with role 'participant'. Returns teamRequest=null when the caller has not created one for this event.",
+        "tags": [
+          "matching"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Event ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Caller's team-seeking request, or null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "teamRequest"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "teamRequest": {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/TeamRequest"
+                        }
+                      ],
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid eventId format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account or non-participant role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/matching/event/{eventId}/seekers": {
+      "get": {
+        "operationId": "listTeamSeekers",
+        "summary": "List eligible participants seeking teammates for an event",
+        "description": "Requires verified authentication (any role; no role-specific authorize middleware is attached). Returns only TeamRequest documents with status='seeking' whose participant currently holds an active confirmed registration (main registrant, accepted linked team member, or accepted legacy email-only member). Sorted by { createdAt: -1, _id: -1 }. Note: limit values above 50 are clamped to 50 rather than rejected. Populated participant includes name, email, and avatar.",
+        "tags": [
+          "matching"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Event ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "1-based page number (positive safe integer string). Defaults to 1.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size (positive safe integer string). Defaults to 20; values above 50 are clamped to 50.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 20
+            }
+          },
+          {
+            "name": "skill",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive exact match against entries in skills (max 100 chars).",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "lookingFor",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive exact match against entries in lookingFor (max 100 chars).",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "preferredTrack",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive substring match against preferredTrack (max 100 chars).",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "experience",
+            "in": "query",
+            "required": false,
+            "description": "Filter by exact experience level.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "beginner",
+                "intermediate",
+                "advanced",
+                "expert"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated eligible team seekers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "count",
+                    "seekers",
+                    "pagination"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "seekers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TeamRequest"
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "required": [
+                        "page",
+                        "limit",
+                        "total",
+                        "totalPages",
+                        "hasMore"
+                      ],
+                      "properties": {
+                        "page": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "limit": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 50
+                        },
+                        "total": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "totalPages": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "hasMore": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page/limit (non-integer, < 1, unsafe integer, or overflow skip), text filter exceeding 100 characters, invalid experience value, or invalid eventId format.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/matching/event/{eventId}/ai-suggest": {
+      "post": {
+        "operationId": "suggestTeammatesWithAi",
+        "summary": "Get AI-ranked teammate suggestions",
+        "description": "Requires a verified user with role 'participant', an active confirmed registration for the event, and an existing TeamRequest with status='seeking' (returns 400 if not yet created). No request body fields are read. Filters other seeking participants for active registration eligibility, selects candidates within the configured prompt budget (AI_MATCH_MAX_CANDIDATES default 20/max 50, AI_MATCH_PROMPT_CHAR_BUDGET default 12000/max 40000), calls OpenRouter model 'openai/gpt-4o', and validates/sanitizes the JSON response against supplied candidate IDs.",
+        "tags": [
+          "matching"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "description": "Event ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "AI-ranked teammate suggestions (or an empty list with rationale when no eligible candidates exist or none fit the prompt budget).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "suggestions"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "suggestions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AiMatchSuggestion"
+                      }
+                    },
+                    "overallAdvice": {
+                      "type": "string",
+                      "maxLength": 500,
+                      "description": "Present when candidates were evaluated or budget-bounded."
+                    },
+                    "bounded": {
+                      "type": "boolean",
+                      "description": "True when fewer candidates were evaluated than were eligible due to prompt/candidate budget."
+                    },
+                    "evaluatedCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "eligibleCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "rationale": {
+                      "type": "string",
+                      "description": "Present when suggestions are empty because no eligible candidates exist or none fit the prompt budget."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Caller has not created a seeking TeamRequest yet, or invalid eventId format.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, non-participant role, or caller does not have an active confirmed registration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "AI returned malformed/invalid matching JSON, or provider context limit was exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/matching/{id}/withdraw": {
+      "put": {
+        "operationId": "withdrawTeamRequest",
+        "summary": "Withdraw a team-seeking request",
+        "description": "Requires a verified user with role 'participant' who owns the TeamRequest (teamRequest.participant must match the caller). Sets status to 'withdrawn'.",
+        "tags": [
+          "matching"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "TeamRequest ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Team request withdrawn.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "teamRequest"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Your team-seeking request has been withdrawn."
+                    },
+                    "teamRequest": {
+                      "$ref": "#/components/schemas/TeamRequest"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid TeamRequest id format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account, non-participant role, or caller does not own this team request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Team request not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/stats": {
+      "get": {
+        "operationId": "getAdminPlatformStats",
+        "summary": "Retrieve platform-wide counts",
+        "description": "Router-level middleware requires a verified user with role 'admin'. Unlike public GET /api/stats (which filters to verified users and public event statuses), this counts all User, Event, and Submission documents.",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Platform-wide counts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "stats"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "stats": {
+                      "$ref": "#/components/schemas/PlatformStats"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account or non-admin role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/users": {
+      "get": {
+        "operationId": "listAdminUsers",
+        "summary": "List paginated, filterable users",
+        "description": "Router-level middleware requires a verified user with role 'admin'. Supports page/limit pagination and optional q (case-insensitive escaped substring match on name or email) and role filters. Selects only minimized fields (name, email, phone, role, isVerified, createdAt). Sorted by { createdAt: -1, _id: -1 }. When totalCount is 0, totalPages is 0 and hasMore is false.",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "1-based page number (positive integer string). Defaults to 1.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size (positive integer string). Defaults to 10; maximum 50 (values above 50 return 400).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Optional case-insensitive substring search against user name or email (max 100 chars after trim).",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "description": "Optional exact role filter.",
+            "schema": {
+              "$ref": "#/components/schemas/UserRole"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated user directory.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "users",
+                    "totalCount",
+                    "totalPages",
+                    "currentPage",
+                    "limit",
+                    "hasMore"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "users": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminUserListItem"
+                      }
+                    },
+                    "totalCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "totalPages": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "0 when totalCount is 0."
+                    },
+                    "currentPage": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 50
+                    },
+                    "hasMore": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page or limit (< 1, non-integer, or limit > 50), search query exceeding 100 characters, or invalid role filter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account or non-admin role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/users/{id}/role": {
+      "put": {
+        "operationId": "updateAdminUserRole",
+        "summary": "Update a user's role",
+        "description": "Router-level middleware requires a verified user with role 'admin'. Updates the target user's role. Admins are blocked with 400 from modifying their own role to prevent self-lockout.",
+        "tags": [
+          "admin"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Target User ID.",
+            "schema": {
+              "$ref": "#/components/schemas/ObjectId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "role"
+                ],
+                "properties": {
+                  "role": {
+                    "$ref": "#/components/schemas/UserRole"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "User role updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "user"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "User role updated to organizer successfully."
+                    },
+                    "user": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "name",
+                        "email",
+                        "role"
+                      ],
+                      "properties": {
+                        "id": {
+                          "$ref": "#/components/schemas/ObjectId"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "email": {
+                          "type": "string",
+                          "format": "email"
+                        },
+                        "role": {
+                          "$ref": "#/components/schemas/UserRole"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid role value, attempt to modify own administrator role, or invalid user id format (CastError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or expired Bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unverified account or non-admin role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
