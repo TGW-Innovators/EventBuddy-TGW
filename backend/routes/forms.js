@@ -263,13 +263,18 @@ router.post("/:formId/respond", async (req, res, next) => {
       return next(new AppError(validation.message, 400));
     }
 
-    // Serialize the first submission with edits to the schema it validated.
-    if (!form.fieldsLocked) {
-      const lock = await Form.updateOne(
-        { _id: form._id, __v: form.__v, isPublished: true, archivedAt: null },
-        { $set: { fieldsLocked: true } }
-      );
-      if (!lock.matchedCount) return next(new AppError("Form changed. Reload before submitting.", 409));
+    // Atomically verify the form is still published and unarchived at commit
+    // time even when fields are already locked, preventing responses from
+    // slipping through a concurrent close/archive (TOCTOU).
+    const commitFilter = form.fieldsLocked
+      ? { _id: form._id, isPublished: true, archivedAt: null }
+      : { _id: form._id, __v: form.__v, isPublished: true, archivedAt: null };
+    const guard = await Form.updateOne(
+      commitFilter,
+      { $set: { fieldsLocked: true } }
+    );
+    if (!guard.matchedCount) {
+      return next(new AppError("Form changed or closed. Reload before submitting.", 409));
     }
 
     const response = await FormResponse.create({
