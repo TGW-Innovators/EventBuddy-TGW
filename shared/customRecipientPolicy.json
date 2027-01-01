@@ -1,0 +1,4 @@
+{
+  "maxRecipients": 100,
+  "emailPattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+}

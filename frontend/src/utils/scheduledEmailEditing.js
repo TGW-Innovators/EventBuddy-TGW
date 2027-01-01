@@ -1,3 +1,4 @@
+import policy from "../../../shared/customRecipientPolicy.json" with { type: "json" };
 import { formatLocalDateTime } from "./eventDateInputs.js";
 
 export const EMPTY_EMAIL_FORM = {
@@ -22,12 +23,41 @@ export function getEditLockedReason(email) {
   return EDIT_LOCKED_REASONS[email.status] || EDIT_LOCKED_REASONS.sending;
 }
 
+export const MAX_CUSTOM_RECIPIENTS = policy.maxRecipients;
+const EMAIL_REGEX = new RegExp(policy.emailPattern);
+
 export function parseCustomRecipients(text) {
-  return text
-    .split(",")
-    .map((e) => e.trim())
-    .filter((e) => e.length > 0)
-    .map((email) => ({ email, name: "" }));
+  const seen = new Set();
+  const recipients = [];
+  for (const raw of String(text || "").split(",")) {
+    const email = raw.trim().toLowerCase();
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    recipients.push({ email, name: "" });
+  }
+  return recipients;
+}
+
+export function validateCustomRecipients(recipients) {
+  if (!Array.isArray(recipients) || recipients.length === 0) {
+    return "Please provide at least one custom recipient email.";
+  }
+
+  const invalid = recipients
+    .map((r) => (typeof r === "string" ? r : r?.email || "").trim())
+    .filter((email) => !email || !EMAIL_REGEX.test(email));
+
+  if (invalid.length > 0) {
+    const preview = invalid.slice(0, 5).join(", ");
+    const suffix = invalid.length > 5 ? ` (and ${invalid.length - 5} more)` : "";
+    return `Invalid email address(es): ${preview}${suffix}`;
+  }
+
+  if (recipients.length > MAX_CUSTOM_RECIPIENTS) {
+    return `Custom recipients cannot exceed ${MAX_CUSTOM_RECIPIENTS} addresses.`;
+  }
+
+  return null;
 }
 
 export function toEmailForm(email) {

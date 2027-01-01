@@ -4,6 +4,7 @@ const ScheduledEmail = require("../models/ScheduledEmail");
 const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
 const { sendMailHelper } = require("./emailService");
+const { isValidEmail } = require("./customRecipients");
 
 const DEFAULT_LEASE_MS = 5 * 60 * 1000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 60 * 1000;
@@ -41,7 +42,7 @@ function uniqueRecipients(recipients) {
   const seen = new Set();
   return recipients.flatMap((recipient) => {
     const email = emailKey(recipient?.email);
-    if (!email || seen.has(email)) return [];
+    if (!isValidEmail(email) || seen.has(email)) return [];
     seen.add(email);
     return [{ email, name: String(recipient.name || "").trim() }];
   });

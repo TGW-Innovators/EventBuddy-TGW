@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { isValidEmail } = require("../utils/customRecipients");
 
 const deliveryRecipientSchema = new mongoose.Schema(
   {
@@ -46,7 +47,16 @@ const scheduledEmailSchema = new mongoose.Schema(
     },
     customRecipients: [
       {
-        email: { type: String, trim: true, lowercase: true },
+        email: {
+          type: String,
+          required: [true, "Custom recipient email is required"],
+          trim: true,
+          lowercase: true,
+          validate: {
+            validator: isValidEmail,
+            message: (props) => `"${props.value}" is not a valid email address.`,
+          },
+        },
         name: { type: String, trim: true },
       },
     ],
