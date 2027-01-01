@@ -1,4 +1,6 @@
 const express = require("express");
+const { Readable } = require("node:stream");
+const { pipeline } = require("node:stream/promises");
 const { isObjectIdOrHexString } = require("mongoose");
 const { z } = require("zod");
 const router = express.Router();
@@ -1086,6 +1088,21 @@ router.delete(
   }
 );
 
+const quoteCsv = (value) => `"${(value || "").replace(/"/g, '""')}"`;
+
+const toCsvRow = (sub) =>
+  [
+    quoteCsv(sub.projectTitle),
+    quoteCsv(sub.teamName),
+    quoteCsv(sub.participant?.name),
+    quoteCsv(sub.participant?.email),
+    quoteCsv(sub.track?.name || "General"),
+    sub.aiScore !== null ? sub.aiScore : "N/A",
+    quoteCsv(sub.aiAnalysis?.domain || "N/A"),
+    sub.shortlistStatus,
+    sub.submittedAt.toISOString(),
+  ].join(",") + "\n";
+
 // @route   GET /api/submissions/event/:eventId/export/csv
 // @desc    Export event submissions to CSV (Organizer only)
 router.get(
@@ -1099,30 +1116,23 @@ router.get(
         return next(new AppError("Not authorized to export data.", 403));
       }
 
-      const submissions = await Submission.find({ event: req.params.eventId })
+      const cursor = Submission.find({ event: req.params.eventId })
         .populate("participant", "name email")
-        .populate("track", "name");
+        .populate("track", "name")
+        .cursor();
 
-      let csvContent = "Project Title,Team Name,Lead Name,Lead Email,Track,Overall Score,Domain,Shortlist Status,Date Submitted\n";
-      
-      submissions.forEach(sub => {
-        const title = `"${(sub.projectTitle || "").replace(/"/g, '""')}"`;
-        const team = `"${(sub.teamName || "").replace(/"/g, '""')}"`;
-        const leadName = `"${(sub.participant?.name || "").replace(/"/g, '""')}"`;
-        const leadEmail = `"${(sub.participant?.email || "").replace(/"/g, '""')}"`;
-        const track = `"${(sub.track?.name || "General").replace(/"/g, '""')}"`;
-        const score = sub.aiScore !== null ? sub.aiScore : "N/A";
-        const domain = `"${(sub.aiAnalysis?.domain || "N/A").replace(/"/g, '""')}"`;
-        const shortlist = sub.shortlistStatus;
-        const date = sub.submittedAt.toISOString();
-
-        csvContent += `${title},${team},${leadName},${leadEmail},${track},${score},${domain},${shortlist},${date}\n`;
-      });
+      async function* rows() {
+        yield "Project Title,Team Name,Lead Name,Lead Email,Track,Overall Score,Domain,Shortlist Status,Date Submitted\n";
+        for await (const sub of cursor) {
+          yield toCsvRow(sub);
+        }
+      }
 
       res.setHeader("Content-Type", "text/csv");
       res.setHeader("Content-Disposition", `attachment; filename=submissions-${req.params.eventId}.csv`);
-      res.status(200).send(csvContent);
+      await pipeline(Readable.from(rows()), res);
     } catch (err) {
+      if (res.headersSent) return res.destroy(err);
       next(err);
     }
   }
