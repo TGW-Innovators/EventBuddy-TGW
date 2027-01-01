@@ -12,15 +12,17 @@ const { verifyCommunityChannelAccess } = require("../socket");
 
 const DEFAULT_MESSAGE_LIMIT = 50;
 const MAX_MESSAGE_LIMIT = 100;
+const DEFAULT_POLL_LIMIT = 20;
+const MAX_POLL_LIMIT = 50;
 const MAX_CURSOR_LENGTH = 256;
 
-function parseMessageLimit(rawLimit) {
+function parseBoundedLimit(rawLimit, defaultLimit, maxLimit) {
   if (
     rawLimit === undefined ||
     rawLimit === null ||
     (typeof rawLimit === "string" && rawLimit.trim() === "")
   ) {
-    return { valid: true, value: DEFAULT_MESSAGE_LIMIT };
+    return { valid: true, value: defaultLimit };
   }
 
   if (typeof rawLimit !== "string") {
@@ -37,7 +39,15 @@ function parseMessageLimit(rawLimit) {
     return { valid: false, message: "Invalid limit: must be a positive integer." };
   }
 
-  return { valid: true, value: Math.min(parsed, MAX_MESSAGE_LIMIT) };
+  return { valid: true, value: Math.min(parsed, maxLimit) };
+}
+
+function parseMessageLimit(rawLimit) {
+  return parseBoundedLimit(rawLimit, DEFAULT_MESSAGE_LIMIT, MAX_MESSAGE_LIMIT);
+}
+
+function parsePollLimit(rawLimit) {
+  return parseBoundedLimit(rawLimit, DEFAULT_POLL_LIMIT, MAX_POLL_LIMIT);
 }
 
 function encodeMessageCursor(message) {
@@ -529,7 +539,7 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
 const { isPollExpired, serializePoll } = require("../utils/pollStatus");
 
 // @route   GET /api/community/:communityId/channel/:channelId/polls
-// @desc    Get all polls for a channel (Authorized members only)
+// @desc    Get bounded newest-first page of polls for a channel (Authorized members only)
 router.get(
   "/:communityId/channel/:channelId/polls",
   protect,
@@ -546,16 +556,56 @@ router.get(
         return next(new AppError(access.reason, access.status || 403));
       }
 
-      const polls = await Poll.find({
+      const limitResult = parsePollLimit(req.query.limit);
+      if (!limitResult.valid) {
+        return next(new AppError(limitResult.message, 400));
+      }
+      const limit = limitResult.value;
+
+      let cursor = null;
+      if (
+        req.query.before !== undefined &&
+        !(typeof req.query.before === "string" && req.query.before.trim() === "")
+      ) {
+        const cursorResult = decodeMessageCursor(req.query.before);
+        if (!cursorResult.valid) {
+          return next(new AppError(cursorResult.message, 400));
+        }
+        cursor = cursorResult;
+      }
+
+      const filter = {
         community: communityId,
         channel: channelId,
-      })
+      };
+      if (cursor) {
+        filter.createdAt = { $lte: cursor.createdAt };
+        filter.$or = [
+          { createdAt: { $lt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
+        ];
+      }
+
+      const rawPolls = await Poll.find(filter)
         .populate("creator", "name avatar role")
-        .sort({ createdAt: -1 });
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(limit + 1);
+
+      const hasMore = rawPolls.length > limit;
+      const pagePolls = hasMore ? rawPolls.slice(0, limit) : rawPolls;
+      const nextCursor =
+        hasMore && pagePolls.length > 0
+          ? encodeMessageCursor(pagePolls[pagePolls.length - 1])
+          : null;
 
       res.status(200).json({
         success: true,
-        polls: polls.map(poll => serializePoll(poll)),
+        polls: pagePolls.map((poll) => serializePoll(poll)),
+        pagination: {
+          limit,
+          hasMore,
+          nextCursor,
+        },
       });
     } catch (err) {
       next(err);
