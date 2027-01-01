@@ -1155,11 +1155,16 @@ router.get(
         ExcelJS = require("exceljs");
       }
 
-      const submissions = await Submission.find({ event: req.params.eventId })
+      const cursor = Submission.find({ event: req.params.eventId })
         .populate("participant", "name email")
-        .populate("track", "name");
+        .populate("track", "name")
+        .cursor();
 
-      const workbook = new ExcelJS.Workbook();
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename=submissions-${req.params.eventId}.xlsx`);
+
+      // Writes rows to the response as they are added, instead of keeping them all in memory.
+      const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: res });
       const sheet = workbook.addWorksheet("Submissions Report");
 
       sheet.columns = [
@@ -1177,7 +1182,8 @@ router.get(
         { header: "Submission Date", key: "submittedAt", width: 25 }
       ];
 
-      submissions.forEach(sub => {
+      for await (const sub of cursor) {
+        if (res.destroyed) break;
         sheet.addRow({
           title: sub.projectTitle,
           teamName: sub.teamName || "Solo",
@@ -1191,15 +1197,13 @@ router.get(
           domain: sub.aiAnalysis?.domain || "N/A",
           shortlistStatus: sub.shortlistStatus,
           submittedAt: sub.submittedAt.toISOString()
-        });
-      });
+        }).commit();
+      }
 
-      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-      res.setHeader("Content-Disposition", `attachment; filename=submissions-${req.params.eventId}.xlsx`);
-      
-      await workbook.xlsx.write(res);
-      res.end();
+      sheet.commit();
+      await workbook.commit();
     } catch (err) {
+      if (res.headersSent) return res.destroy(err);
       next(err);
     }
   }
