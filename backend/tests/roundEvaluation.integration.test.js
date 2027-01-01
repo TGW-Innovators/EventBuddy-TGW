@@ -221,6 +221,7 @@ describe(
         body: {
           projectTitle: title,
           projectDescription: "Submission description",
+          repoUrl: "https://github.com/example/project",
           ...(roundId ? { roundId: String(roundId) } : {}),
         },
         file: { originalname: "proposal.pdf", size: 128 },

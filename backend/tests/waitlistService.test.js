@@ -144,7 +144,9 @@ describe("FIFO waitlist promotion planning", () => {
 async function withModelStubs(eventState, waitlist, callback) {
   const Event = require("../models/Event");
   const Registration = require("../models/Registration");
+  const WaitlistNotificationOutbox = require("../models/WaitlistNotificationOutbox");
   const original = {
+    outboxUpdateOne: WaitlistNotificationOutbox.updateOne,
     findById: Event.findById,
     updateOne: Event.updateOne,
     eventFindOneAndUpdate: Event.findOneAndUpdate,
@@ -224,6 +226,8 @@ async function withModelStubs(eventState, waitlist, callback) {
     return query;
   };
 
+  WaitlistNotificationOutbox.updateOne = async () => ({ acknowledged: true, upsertedCount: 1 });
+
   Registration.findOneAndUpdate = async (filter, update) => {
     const registration = waitlist.find(
       (entry) =>
@@ -243,6 +247,7 @@ async function withModelStubs(eventState, waitlist, callback) {
     Event.findOneAndUpdate = original.eventFindOneAndUpdate;
     Registration.find = original.find;
     Registration.findOneAndUpdate = original.registrationFindOneAndUpdate;
+    WaitlistNotificationOutbox.updateOne = original.outboxUpdateOne;
   }
 }
 
@@ -288,6 +293,12 @@ test("promotion service skips an oversized team and promotes the next FIFO entri
       const promoted = await promoteWaitlistedInSession("event-1", {});
       assert.deepEqual(promoted.map((entry) => entry._id), ["solo", "small-team"]);
       assert.equal(event.registeredParticipantCount, 10);
+      for (const offer of promoted) {
+        assert.equal(offer.status, "offered");
+        assert.ok(offer.promotionExpiresAt > new Date());
+        assert.equal(typeof offer.promotionToken, "string");
+      }
+      assert.notEqual(promoted[0].promotionToken, promoted[1].promotionToken);
       assert.equal(
         waiting.find((entry) => entry._id === "large-team").status,
         "waitlisted"

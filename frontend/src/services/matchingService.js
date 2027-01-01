@@ -7,11 +7,15 @@ import api from "./api.js";
  */
 export async function loadTeamMatchingData(
   eventId,
-  { signal, onMyRequest, onMyRequestError, onSeekers, onSeekersError }
+  { signal, page = 1, limit = 20, filters = {}, onMyRequest, onMyRequestError, onSeekers, onSeekersError }
 ) {
   const [myReqResult, seekersResult] = await Promise.allSettled([
     api.get(`/matching/event/${eventId}/my-request`, { signal, handleErrorLocally: true }),
-    api.get(`/matching/event/${eventId}/seekers`, { signal, handleErrorLocally: true }),
+    api.get(`/matching/event/${eventId}/seekers`, {
+      params: { page, limit, ...filters },
+      signal,
+      handleErrorLocally: true,
+    }),
   ]);
 
   if (signal?.aborted) return;
@@ -27,7 +31,7 @@ export async function loadTeamMatchingData(
   }
 
   if (seekersResult.status === "fulfilled" && seekersResult.value?.data?.success && Array.isArray(seekersResult.value.data.seekers)) {
-    onSeekers?.(seekersResult.value.data.seekers);
+    onSeekers?.(seekersResult.value.data.seekers, seekersResult.value.data.pagination);
   } else {
     const err =
       seekersResult.status === "rejected"
@@ -35,4 +39,13 @@ export async function loadTeamMatchingData(
         : new Error(seekersResult.value?.data?.message || "Failed to load active team seekers.");
     onSeekersError?.(err);
   }
+}
+
+export async function loadTeamSeekersPage(eventId, { page = 1, limit = 20, filters = {}, signal } = {}) {
+  const response = await api.get(`/matching/event/${eventId}/seekers`, {
+    params: { page, limit, ...filters },
+    signal,
+    handleErrorLocally: true,
+  });
+  return response.data;
 }

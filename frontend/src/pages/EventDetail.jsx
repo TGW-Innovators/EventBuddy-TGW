@@ -684,7 +684,7 @@ const EventDetail = () => {
             <Info className="h-5 w-5" />
             <span>Announcements</span>
           </h3>
-          <AnnouncementsFeed eventId={id} isOrganizer={isOrganizer} socket={socket} />
+          <AnnouncementsFeed eventId={id} isOrganizer={canManageEvent(user, event)} currentUser={user} socket={socket} />
         </div>
 
         {/* Native Event Community & Live Chat System */}

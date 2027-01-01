@@ -33,6 +33,11 @@ const formService = {
     return res.data;
   },
 
+  getFormAnalytics: async (formId, signal) => {
+    const res = await api.get(`/forms/${formId}/analytics`, { signal });
+    return res.data;
+  },
+
   exportFormResponses: async (formId) => {
     const res = await api.get(`/forms/${formId}/export`, { responseType: "blob" });
     return {

@@ -33,15 +33,18 @@ async function eligibleParticipantIds(event, users, session) {
   const registrations = await query.lean();
 
   const eligible = new Set();
+  const requestedIds = new Set(users.map((user) => String(user._id)));
   const idsByEmail = new Map(
     users.map((user) => [normalizeEmail(user.email), String(user._id)]).filter(([email]) => email)
   );
   for (const registration of registrations) {
-    eligible.add(String(registration.participant));
+    if (requestedIds.has(String(registration.participant))) {
+      eligible.add(String(registration.participant));
+    }
     for (const member of registration.teamMembers || []) {
       if (member.status !== "accepted") continue;
       const id = member.user ? String(member.user) : idsByEmail.get(normalizeEmail(member.email));
-      if (id) eligible.add(id);
+      if (id && requestedIds.has(id)) eligible.add(id);
     }
   }
   return eligible;
@@ -79,4 +82,4 @@ async function withdrawIneligibleSeekers(registration, session) {
   }
 }
 
-module.exports = { hasMatchingEligibility, filterEligibleSeekers, withdrawIneligibleSeekers };
+module.exports = { hasMatchingEligibility, eligibleParticipantIds, filterEligibleSeekers, withdrawIneligibleSeekers };

@@ -120,6 +120,7 @@ describe("Event waitlist pagination against MongoDB (#309)", {
     assert.deepEqual(body, {
       success: true,
       count: 0,
+      pendingOffers: [],
       waitlist: [],
       totalCount: 0,
       totalPages: 0,
@@ -245,7 +246,10 @@ describe("Event waitlist pagination against MongoDB (#309)", {
       assert.equal(body.currentPage, page);
       assert.equal(body.hasMore, false);
     }
-    assert.equal(find.mock.callCount(), 0);
+    // The endpoint still reads pending offers for organizer visibility, but it
+    // must not execute the paginated FIFO waitlist query for an out-of-range page.
+    const waitlistQueries = find.mock.calls.filter((call) => call.arguments[0]?.status === "waitlisted");
+    assert.equal(waitlistQueries.length, 0);
   });
 
   test("a page is read in index order without loading the rest of the queue", async (t) => {

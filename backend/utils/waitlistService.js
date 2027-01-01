@@ -1,6 +1,9 @@
+const { randomUUID } = require("node:crypto");
+const OFFER_MS = 24 * 60 * 60 * 1000;
 const mongoose = require("mongoose");
 const Event = require("../models/Event");
 const Registration = require("../models/Registration");
+const WaitlistNotificationOutbox = require("../models/WaitlistNotificationOutbox");
 
 /**
  * A solo registration consumes one seat. A fully accepted team consumes one
@@ -97,7 +100,7 @@ async function ensureRegisteredSeatCount(eventId, session) {
   if (event.registeredParticipantCount == null) {
     const registrations = await Registration.find({
       event: eventId,
-      status: "registered",
+      status: { $in: ["registered", "offered"] },
     })
       .select("registrationType teamMembers")
       .session(session)
@@ -348,6 +351,8 @@ async function promoteWaitlistedInSession(eventId, session) {
     { session }
   );
 
+  if (event.status && event.status !== "published") return [];
+  if (event.registrationEnd && new Date(event.registrationEnd) < new Date()) return [];
   let occupiedSeats = event.registeredParticipantCount;
 
   const waiting = await Registration.find({
@@ -382,7 +387,9 @@ async function promoteWaitlistedInSession(eventId, session) {
       },
       {
         $set: {
-          status: "registered",
+          status: "offered",
+          promotionToken: randomUUID(),
+          promotionExpiresAt: new Date(now.getTime() + OFFER_MS),
           registeredAt: now,
           waitlistedAt: null,
         },
@@ -407,6 +414,24 @@ async function promoteWaitlistedInSession(eventId, session) {
       );
       continue;
     }
+
+    // Persist the notification intent in the same transaction as the offer.
+    // A worker can safely retry delivery after a crash or transient provider error.
+    await WaitlistNotificationOutbox.updateOne(
+      { registration: updatedRegistration._id, type: "promotion" },
+      {
+        $setOnInsert: {
+          registration: updatedRegistration._id,
+          event: eventId,
+          participant: updatedRegistration.participant,
+          type: "promotion",
+          status: "pending",
+          attempts: 0,
+          nextAttemptAt: now,
+        },
+      },
+      { upsert: true, session }
+    );
 
     occupiedSeats += seats;
     promoted.push(updatedRegistration);
@@ -435,7 +460,54 @@ async function promoteWaitlistedRegistrations(eventId) {
   );
 }
 
+async function confirmPromotion(eventId, participant, token) {
+  if (typeof token !== "string" || !token) return null;
+  return runInEventTransaction(async (session) => {
+    await Event.updateOne({ _id: eventId }, { $inc: { registrationRevision: 1 } }, { session });
+    return Registration.findOneAndUpdate(
+      { event: eventId, participant, status: "offered", promotionToken: token,
+        promotionExpiresAt: { $gt: new Date() } },
+      { $set: { status: "registered", registeredAt: new Date(),
+        promotionExpiresAt: null, promotionToken: null } },
+      { new: true, session }
+    );
+  });
+}
+
+async function expirePromotion(eventId, registrationId, now = new Date()) {
+  return runInEventTransaction(async (session) => {
+    await ensureRegisteredSeatCount(eventId, session);
+    const expired = await Registration.findOneAndUpdate(
+      { _id: registrationId, event: eventId, status: "offered",
+        promotionExpiresAt: { $lte: now } },
+      { $set: { status: "cancelled", promotionExpiresAt: null, promotionToken: null } },
+      { new: true, session }
+    );
+    if (!expired) return null;
+    await releaseSeatsInSession(eventId, getRegistrationSeatCount(expired), session);
+    await WaitlistNotificationOutbox.updateOne(
+      { registration: expired._id, type: "expired" },
+      {
+        $setOnInsert: {
+          registration: expired._id,
+          event: eventId,
+          participant: expired.participant,
+          type: "expired",
+          status: "pending",
+          attempts: 0,
+          nextAttemptAt: now,
+        },
+      },
+      { upsert: true, session }
+    );
+    const promoted = await promoteWaitlistedInSession(eventId, session);
+    return { expired, promoted };
+  });
+}
+
 module.exports = {
+  confirmPromotion,
+  expirePromotion,
   getRegistrationSeatCount,
   hasUnlimitedCapacity,
   canFitSeats,

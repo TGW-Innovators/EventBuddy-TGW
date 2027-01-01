@@ -25,6 +25,11 @@ import { manageModalFocus } from "../ui/modalFocus";
 import { formatRoundDateInputs } from "../../utils/roundDateInputs";
 import { normalizeRoundSettings } from "../../utils/roundSettings";
 import {
+  DEFAULT_ROUND_SUBMISSION_REQUIREMENTS,
+  SUBMISSION_REQUIREMENT_OPTIONS,
+  normalizeRoundSubmissionRequirements,
+} from "../../utils/roundRequirements.js";
+import {
   calculateRoundRubricTotalWeight,
   cloneRoundRubrics,
   mapRoundRubricServerErrors,
@@ -391,6 +396,26 @@ const RoundCard = ({
         </p>
       )}
 
+      {round.submissionRequirements && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-3">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+            Required:
+          </span>
+          {SUBMISSION_REQUIREMENT_OPTIONS.some((opt) => round.submissionRequirements[opt.key]) ? (
+            SUBMISSION_REQUIREMENT_OPTIONS.filter((opt) => round.submissionRequirements[opt.key]).map((opt) => (
+              <span
+                key={opt.key}
+                className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20"
+              >
+                {opt.label}
+              </span>
+            ))
+          ) : (
+            <span className="text-[10px] text-slate-500">None</span>
+          )}
+        </div>
+      )}
+
       {isOrganizer && <RoundSettingsBadges round={round} />}
 
       <div className="flex flex-wrap gap-4 text-[10px] text-slate-500 font-mono mb-4 border-t border-white/5 pt-3">
@@ -571,6 +596,9 @@ const roundFormValues = (round) => ({
   rubrics: cloneRoundRubrics(round.rubrics || []),
   ...normalizeRoundSettings(round),
   ...formatRoundDateInputs(round),
+  submissionRequirements: normalizeRoundSubmissionRequirements(
+    round.submissionRequirements
+  ),
 });
 
 const RoundForm = ({
@@ -586,7 +614,12 @@ const RoundForm = ({
 
   const [form, setForm] = useState(() =>
     initial
-      ? roundFormValues(initial)
+      ? {
+          ...roundFormValues(initial),
+          submissionRequirements: normalizeRoundSubmissionRequirements(
+            initial.submissionRequirements
+          ),
+        }
       : {
           name: "",
           description: "",
@@ -597,10 +630,12 @@ const RoundForm = ({
           submissionDeadline: "",
           maxParticipants: "",
           status: "upcoming",
+          isPublic: true,
           scoringMode: "elimination",
           autoAdvanceThreshold: 75,
           rubrics: [],
           ...normalizeRoundSettings(),
+          submissionRequirements: { ...DEFAULT_ROUND_SUBMISSION_REQUIREMENTS },
         }
   );
   const [fieldErrors, setFieldErrors] = useState({});
@@ -630,6 +665,16 @@ const RoundForm = ({
       }
       return next;
     });
+  };
+
+  const handleRequirementToggle = (key) => {
+    setForm((prev) => ({
+      ...prev,
+      submissionRequirements: {
+        ...normalizeRoundSubmissionRequirements(prev.submissionRequirements),
+        [key]: !prev.submissionRequirements?.[key],
+      },
+    }));
   };
 
   const handleRubricsChange = (nextRubrics) => {
@@ -1010,6 +1055,29 @@ const RoundForm = ({
         />
       </div>
 
+      <div className="space-y-2 border-t border-white/5 pt-3">
+        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+          Submission Deliverables Required
+        </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {SUBMISSION_REQUIREMENT_OPTIONS.map(({ key, label }) => (
+            <label
+              key={key}
+              className="flex items-center gap-2 rounded-xl bg-slate-900/70 border border-white/10 px-3 py-2 text-xs text-slate-200 cursor-pointer hover:border-white/20"
+            >
+              <input
+                type="checkbox"
+                name={`submissionRequirements.${key}`}
+                checked={Boolean(form.submissionRequirements?.[key])}
+                onChange={() => handleRequirementToggle(key)}
+                className="rounded border-white/20 bg-slate-950 text-primary focus:ring-primary/50"
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+      </div>
+
       <RoundRubricEditor
         rubrics={form.rubrics}
         onChange={handleRubricsChange}
@@ -1102,13 +1170,30 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
         preResolvedDates || validation.resolvedDates
       ),
       ...normalizeRoundSettings(formData),
+      submissionRequirements: normalizeRoundSubmissionRequirements(
+        formData.submissionRequirements
+      ),
     };
     // The scheduler or another editor may have changed the round since it was
     // loaded. Only send fields changed in this form so stale values cannot undo that.
     if (editingRound) {
       const initial = roundFormValues(editingRound);
       for (const field of Object.keys(payload)) {
-        if (formData[field] === initial[field]) delete payload[field];
+        if (field === "submissionRequirements") {
+          const curReqs = normalizeRoundSubmissionRequirements(
+            formData.submissionRequirements
+          );
+          const initReqs = initial.submissionRequirements;
+          if (
+            SUBMISSION_REQUIREMENT_OPTIONS.every(
+              ({ key }) => Boolean(curReqs[key]) === Boolean(initReqs[key])
+            )
+          ) {
+            delete payload[field];
+          }
+        } else if (formData[field] === initial[field]) {
+          delete payload[field];
+        }
       }
       if (Array.isArray(editingRound.rubrics) || serializedRubrics.length > 0) {
         payload.rubrics = serializedRubrics;
