@@ -26,6 +26,7 @@ const {
 const {
   buildNextScreeningHistory,
 } = require("../utils/screeningHistory");
+const notificationService = require("../utils/notificationService");
 const { validateSubmissionAgainstRound } = require("../utils/roundRequirements");
 const { sendMailHelper } = require("../utils/emailService");
 const {
@@ -1021,6 +1022,14 @@ router.put(
           text: `Your submission status for ${updatedSubmission.projectTitle} has been updated to: ${status}.`
         }).catch(console.error);
       }
+
+      await notificationService.createNotification({
+        recipient: updatedSubmission.participant._id || updatedSubmission.participant,
+        type: "submission_status",
+        text: `Your submission "${updatedSubmission.projectTitle}" was updated to ${status}.`,
+        resource: { kind: "submission", id: updatedSubmission._id },
+        dedupeKey: `submission:${updatedSubmission._id}:${status}:${updatedSubmission.updatedAt || Date.now()}`,
+      });
 
       res.status(200).json({
         success: true,

@@ -29,6 +29,7 @@ const NotFound = lazy(() => import("./pages/NotFound"));
 const EventsDiscovery = lazy(() => import("./pages/EventsDiscovery"));
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
 const PublicProfile = lazy(() => import("./pages/PublicProfile"));
+const Notifications = lazy(() => import("./pages/Notifications"));
 const MultiStepOnboarding = lazy(() => import("./pages/auth/MultiStepOnboarding"));
 
 function RouteLoadingFallback() {
@@ -89,6 +90,14 @@ function App() {
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/events" element={<EventsDiscovery />} />
           <Route path="/events/:id" element={<EventDetail />} />
+          <Route
+            path="/notifications"
+            element={
+              <RoleGuard allowedRoles={["organizer", "participant", "judge", "admin"]}>
+                <Notifications />
+              </RoleGuard>
+            }
+          />
           <Route path="/invitation-response" element={<InvitationResponse />} />
           <Route
             path="/profile"

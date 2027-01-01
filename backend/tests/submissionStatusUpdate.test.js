@@ -4,6 +4,7 @@ const mongoose = require("mongoose");
 const Submission = require("../models/Submission");
 const screeningQueue = require("../utils/screeningQueue");
 const emailService = require("../utils/emailService");
+const notificationService = require("../utils/notificationService");
 const submissionsRouter = require("../routes/submissions");
 
 const updateStatusHandler = submissionsRouter.stack.find(
@@ -43,13 +44,16 @@ describe("PUT /api/submissions/:id/status screening synchronization", () => {
   let origFindOneAndUpdate;
   let origEnqueue;
   let origSendMail;
+  let origCreateNotification;
 
   beforeEach(() => {
     origFindById = Submission.findById;
     origFindOneAndUpdate = Submission.findOneAndUpdate;
     origEnqueue = screeningQueue.enqueue;
     origSendMail = emailService.sendMailHelper;
+    origCreateNotification = notificationService.createNotification;
     emailService.sendMailHelper = async () => {};
+    notificationService.createNotification = async () => null;
   });
 
   afterEach(() => {
@@ -57,6 +61,7 @@ describe("PUT /api/submissions/:id/status screening synchronization", () => {
     Submission.findOneAndUpdate = origFindOneAndUpdate;
     screeningQueue.enqueue = origEnqueue;
     emailService.sendMailHelper = origSendMail;
+    notificationService.createNotification = origCreateNotification;
   });
 
   test("rejects invalid submission ID and invalid status via Zod", async () => {

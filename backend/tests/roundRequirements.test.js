@@ -1,4 +1,5 @@
 const { test, describe, mock, after } = require("node:test");
+require("./fixtures/stubRoundNotificationRecipients").stubRoundNotificationRecipients();
 const assert = require("node:assert/strict");
 const Event = require("../models/Event");
 const Registration = require("../models/Registration");

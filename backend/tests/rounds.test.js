@@ -11,8 +11,11 @@ const Event = require("../models/Event");
 const Round = require("../models/Round");
 const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
+const notificationService = require("../utils/notificationService");
 const screeningQueue = require("../utils/screeningQueue");
 const { errorHandler } = require("../utils/errorHandler");
+
+require("./fixtures/stubRoundNotificationRecipients").stubRoundNotificationRecipients();
 
 function makeQuery(result) {
   const q = {
@@ -2568,7 +2571,8 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
     assert.equal(advancementStore.length, 2);
   });
 
-  test("preserves manual status decisions made via PUT /api/submissions/:id/status", async () => {
+  test("preserves manual status decisions made via PUT /api/submissions/:id/status", async (t) => {
+    const notify = t.mock.method(notificationService, "createNotification", async () => null);
     const tBase = new Date("2026-06-05T10:00:00.000Z");
     const subId = "507f1f77bcf86cd799439601";
     submissionsStore = [
@@ -2596,6 +2600,9 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
       body: JSON.stringify({ status: "shortlisted" }),
     });
     assert.equal(manualRes.status, 200);
+    assert.equal(notify.mock.calls[0].arguments[0].recipient, part1Id);
+    assert.equal(notify.mock.calls[0].arguments[0].type, "submission_status");
+    assert.deepEqual(notify.mock.calls[0].arguments[0].resource, { kind: "submission", id: subId });
     assert.equal(submissionsStore[0].manualDecision.status, "shortlisted");
 
     // Advance Round 1 -> manual decision must remain shortlisted and preserved
@@ -2619,6 +2626,7 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
       body: JSON.stringify({ status: "under_review" }),
     });
     assert.equal(clearRes.status, 200);
+    assert.equal(notify.mock.callCount(), 2);
     assert.equal(submissionsStore[0].manualDecision.status, null);
 
     const advAfterClear = await advanceRound(round1Id);

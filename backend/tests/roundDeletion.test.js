@@ -1,6 +1,7 @@
 process.env.NODE_ENV = "test";
 
 const { test, describe, before, after, beforeEach } = require("node:test");
+require("./fixtures/stubRoundNotificationRecipients").stubRoundNotificationRecipients();
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const express = require("express");

@@ -1,6 +1,7 @@
 const User = require("../models/User");
 const Event = require("../models/Event");
 const emailService = require("./emailService");
+const { createNotification } = require("./notificationService");
 
 async function notifyOffer(registration, expired = false) {
   const event = await Event.findById(registration.event).select("title");
@@ -17,6 +18,15 @@ async function notifyOffer(registration, expired = false) {
     // Socket delivery is an optimization; email is the durable participant channel.
     console.error("Waitlist socket notification failed:", error.message);
   }
+  await createNotification({
+    recipient: registration.participant,
+    type: expired ? "waitlist_expired" : "waitlist_promotion",
+    text: expired
+      ? `Your waitlist offer for ${title} expired.`
+      : `A seat is reserved for you at ${title}. Confirm your promotion.`,
+    resource: { kind: "registration", id: registration._id },
+    dedupeKey: `waitlist:${registration._id}:${expired ? "expired" : "promotion"}:${registration.updatedAt || Date.now()}`,
+  });
   if (!user?.email) return;
   try {
     if (expired) {

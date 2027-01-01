@@ -20,6 +20,7 @@ const {
   promoteWaitlistedInSession,
   runInEventTransaction,
 } = require("../utils/waitlistService");
+const { createNotification } = require("../utils/notificationService");
 
 /**
  * Returns why an event cannot take registrations right now, or null when it is open.
@@ -209,6 +210,16 @@ router.post(
           }
 
           return { registration, status: registration.status, promoted };
+        });
+
+        await createNotification({
+          recipient: req.user._id,
+          type: "registration_status",
+          text: outcome.status === "registered"
+            ? `Your registration for ${event.title} is confirmed.`
+            : `You joined the waitlist for ${event.title}.`,
+          resource: { kind: "registration", id: outcome.registration._id },
+          dedupeKey: `registration:${outcome.registration._id}:${outcome.status}:${outcome.registration.updatedAt || Date.now()}`,
         });
 
         if (outcome.status === "waitlisted") {
