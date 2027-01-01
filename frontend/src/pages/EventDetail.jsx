@@ -10,7 +10,7 @@ import { toast } from "react-hot-toast";
 import {
   Calendar, MapPin, Link as LinkIcon, Users, ArrowLeft, Tag,
   Info, ArrowRight, CheckCircle, ShieldAlert, Award, Inbox, Clock,
-  X, Plus, Trash2, Users2, User
+  X, Plus, Trash2, Users2, User, Download
 } from "lucide-react";
 import AnnouncementsFeed from '../components/features/AnnouncementsFeed';
 import RoundManager from '../components/features/RoundManager';
@@ -22,6 +22,7 @@ import LiveAnnouncementBanner from '../components/live/LiveAnnouncementBanner';
 import TeamMonitoringDrawer from '../components/live/TeamMonitoringDrawer';
 import CommunityChat from '../components/community/CommunityChat';
 import { getSocket } from '../services/socket';
+import { downloadEventCalendar } from '../utils/calendarExport';
 
 const EventDetail = () => {
   const { id } = useParams();
@@ -183,6 +184,16 @@ const EventDetail = () => {
       hour: "2-digit",
       minute: "2-digit"
     });
+  };
+
+  const handleDownloadCalendar = () => {
+    try {
+      downloadEventCalendar({ event, rounds });
+      toast.success("Calendar file downloaded.");
+    } catch (error) {
+      console.error("Failed to download event calendar:", error);
+      toast.error("Unable to download the calendar file.");
+    }
   };
 
 
@@ -364,7 +375,7 @@ const EventDetail = () => {
               </p>
             </div>
             
-            <div className="text-right sm:text-right w-full sm:w-auto shrink-0">
+            <div className="flex flex-col items-end gap-2 text-right w-full sm:w-auto shrink-0">
               <span className={`text-[10px] uppercase tracking-wider font-bold px-3 py-1 rounded-full ${
                 event.status === "published"
                   ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
@@ -372,6 +383,14 @@ const EventDetail = () => {
               }`}>
                 {event.status}
               </span>
+              <button
+                type="button"
+                onClick={handleDownloadCalendar}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-primary/30 bg-primary/10 hover:bg-primary/20 text-primary text-xs font-bold transition-all"
+              >
+                <Download className="h-4 w-4" />
+                <span>Download calendar</span>
+              </button>
             </div>
           </div>
 
