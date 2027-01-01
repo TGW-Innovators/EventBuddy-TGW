@@ -31,8 +31,23 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ["organizer", "participant", "judge", "admin"],
+      enum: [
+        "organizer",
+        "participant",
+        "judge",
+        "admin",
+        "super_admin",
+        "vendor",
+        "speaker",
+        "attendee",
+      ],
       default: "participant",
+    },
+    organization: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Organization",
+      default: null,
+      index: true,
     },
     avatar: {
       type: String,

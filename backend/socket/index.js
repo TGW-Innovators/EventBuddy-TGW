@@ -8,6 +8,8 @@ const Event = require("../models/Event");
 const Community = require("../models/Community");
 const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
+const EventMembership = require("../models/EventMembership");
+const { isSuperAdminRole, normalizeRole, canQueryModel } = require("../utils/rbac");
 
 let io = null;
 
@@ -64,7 +66,7 @@ const configureRedisAdapter = async (socketServer, redisUrl) => {
  */
 const isPrivilegedEventUser = (event, user) => {
   if (!user || user.isVerified === false) return false;
-  if (user.role === "admin") return true;
+  if (isSuperAdminRole(user.role)) return true;
   if (!event) return false;
 
   if (
@@ -97,7 +99,7 @@ const isPrivilegedEventUser = (event, user) => {
  */
 const verifyEventOwnership = async (eventId, user) => {
   if (!eventId || !user || user.isVerified === false) return false;
-  if (user.role === "admin") return true;
+  if (isSuperAdminRole(user.role)) return true;
 
   try {
     const event = await Event.findById(eventId).select("organizer");
@@ -271,16 +273,31 @@ const verifyEventAccess = async (eventId, user) => {
     if (event.status === "draft") {
       if (
         authUser &&
-        (authUser.role === "admin" ||
+        (isSuperAdminRole(authUser.role) ||
           (event.organizer &&
             event.organizer.toString() === authUser._id.toString()))
       ) {
         return {
           allowed: true,
-          role: authUser.role === "admin" ? "admin" : "organizer",
+          role: isSuperAdminRole(authUser.role) ? "admin" : "organizer",
           event,
           audiences: ["all", "registered", "shortlisted"],
         };
+      }
+      if (authUser && canQueryModel(EventMembership, "findOne")) {
+        const draftMember = await EventMembership.findOne({
+          event: event._id,
+          user: authUser._id,
+          status: "active",
+        });
+        if (draftMember && normalizeRole(draftMember.role) === "organizer") {
+          return {
+            allowed: true,
+            role: "organizer",
+            event,
+            audiences: ["all", "registered", "shortlisted"],
+          };
+        }
       }
       return { allowed: false, reason: "Draft events are not accessible." };
     }
@@ -294,7 +311,7 @@ const verifyEventAccess = async (eventId, user) => {
         };
       }
 
-      if (authUser.role === "admin") {
+      if (isSuperAdminRole(authUser.role)) {
         return {
           allowed: true,
           role: "admin",
@@ -387,7 +404,7 @@ const verifyEventAccess = async (eventId, user) => {
     }
 
     // System administrator access
-    if (authUser && authUser.role === "admin") {
+    if (authUser && isSuperAdminRole(authUser.role)) {
       return {
         allowed: true,
         role: "admin",
@@ -408,6 +425,27 @@ const verifyEventAccess = async (eventId, user) => {
         event,
         audiences: ["all", "registered", "shortlisted"],
       };
+    }
+
+    // Active per-event RBAC membership (organizer, vendor, speaker, judge, attendee)
+    if (authUser && canQueryModel(EventMembership, "findOne")) {
+      const membership = await EventMembership.findOne({
+        event: event._id,
+        user: authUser._id,
+        status: "active",
+      });
+      if (membership) {
+        const memberRole = normalizeRole(membership.role);
+        const privilegedMember = ["super_admin", "organizer", "judge"].includes(memberRole);
+        return {
+          allowed: true,
+          role: memberRole,
+          event,
+          audiences: privilegedMember
+            ? ["all", "registered", "shortlisted"]
+            : ["all", "registered"],
+        };
+      }
     }
 
     // Assigned judge panel access

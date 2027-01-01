@@ -1,6 +1,7 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const { AppError } = require("../utils/errorHandler");
+const { normalizeRole } = require("../utils/rbac");
 
 const protect = async (req, res, next) => {
   let token;
@@ -43,12 +44,15 @@ const protect = async (req, res, next) => {
 };
 
 const authorize = (...roles) => {
+  const normalizedAllowed = new Set(roles.map(normalizeRole));
   return (req, res, next) => {
     if (!req.user) {
       return next(new AppError("User context missing. Not authorized.", 401));
     }
 
-    if (!roles.includes(req.user.role)) {
+    const userRole = req.user.role;
+    const normalizedUserRole = normalizeRole(userRole);
+    if (!roles.includes(userRole) && !normalizedAllowed.has(normalizedUserRole)) {
       return next(
         new AppError(
           `User role '${req.user.role}' is not authorized to access this resource.`,

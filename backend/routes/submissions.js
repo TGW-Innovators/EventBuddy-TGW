@@ -9,6 +9,8 @@ const Track = require("../models/Track");
 const Round = require("../models/Round");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const { resolveEventTenantContext } = require("../middlewares/rbac");
+const { PERMISSIONS } = require("../utils/rbac");
 const {
   DEFAULT_LIST_PAGE_SIZE,
   MAX_LIST_PAGE_SIZE,
@@ -319,6 +321,19 @@ router.post(
       const { finalScore, criterionScores, feedback, reason } = req.body;
       const submission = await Submission.findById(req.params.id);
       if (!submission) return next(new AppError("Submission not found.", 404));
+
+      const tenantContext = await resolveEventTenantContext(req.user, submission.event);
+      if (!tenantContext.allowed) {
+        return next(new AppError(tenantContext.reason, tenantContext.status));
+      }
+      if (!tenantContext.permissions.has(PERMISSIONS.SUBMISSION_OVERRIDE)) {
+        return next(
+          new AppError(
+            "Not authorized to override evaluations for this event.",
+            403
+          )
+        );
+      }
 
       const overrideRecord = {
         judge: req.user._id,

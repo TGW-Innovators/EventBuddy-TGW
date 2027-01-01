@@ -5,6 +5,8 @@ const Event = require("../models/Event");
 const User = require("../models/User");
 const { hasMatchingEligibility, eligibleParticipantIds, filterEligibleSeekers } = require("../utils/matchingEligibility");
 const { protect, authorize } = require("../middlewares/auth");
+const { resolveEventTenantContext } = require("../middlewares/rbac");
+const { PERMISSIONS } = require("../utils/rbac");
 const { AppError } = require("../utils/errorHandler");
 const openRouterClient = require("../utils/openRouterClient");
 const { parseAiJson, sanitizeAiMatchResult } = require("../utils/aiMatchValidation");
@@ -93,6 +95,25 @@ router.get(
   protect,
   async (req, res, next) => {
     try {
+      const eventRecord = await Event.findById(req.params.eventId).select(
+        "_id status visibility"
+      );
+      if (!eventRecord) {
+        return next(new AppError("Event not found.", 404));
+      }
+      if (
+        eventRecord.status === "draft" ||
+        eventRecord.status === "cancelled" ||
+        eventRecord.visibility === "private"
+      ) {
+        const tenantContext = await resolveEventTenantContext(
+          req.user,
+          eventRecord._id
+        );
+        if (!tenantContext.allowed || !tenantContext.permissions.has(PERMISSIONS.MATCHING_READ)) {
+          return next(new AppError(tenantContext.reason || "Forbidden.", tenantContext.status || 403));
+        }
+      }
       const MAX_LIMIT = 50;
       const parsePositiveInteger = (value, fallback, name) => {
         if (value === undefined) return fallback;
