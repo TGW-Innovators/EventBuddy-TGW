@@ -9,6 +9,10 @@ const Registration = require("../models/Registration");
 const { protect } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyCommunityChannelAccess } = require("../socket");
+const {
+  validateSearchQuery,
+  buildChannelSearchFilter,
+} = require("../utils/communitySearch");
 
 const DEFAULT_MESSAGE_LIMIT = 50;
 const MAX_MESSAGE_LIMIT = 100;
@@ -353,6 +357,82 @@ router.get(
       const nextCursor =
         hasMore && messages.length > 0
           ? encodeMessageCursor(messages[0])
+          : null;
+
+      res.status(200).json({
+        success: true,
+        messages,
+        pagination: {
+          limit,
+          hasMore,
+          nextCursor,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/community/:communityId/channel/:channelId/messages/search
+// @desc    Bounded channel-scoped text search over non-deleted messages
+router.get(
+  "/:communityId/channel/:channelId/messages/search",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId } = req.params;
+
+      const access = await verifyCommunityChannelAccess(
+        communityId,
+        channelId,
+        req.user
+      );
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
+      const queryResult = validateSearchQuery(req.query.q);
+      if (!queryResult.valid) {
+        return next(new AppError(queryResult.message, 400));
+      }
+
+      const limitResult = parseMessageLimit(req.query.limit);
+      if (!limitResult.valid) {
+        return next(new AppError(limitResult.message, 400));
+      }
+      const limit = limitResult.value;
+
+      let cursor = null;
+      if (
+        req.query.before !== undefined &&
+        !(typeof req.query.before === "string" && req.query.before.trim() === "")
+      ) {
+        const cursorResult = decodeMessageCursor(req.query.before);
+        if (!cursorResult.valid) {
+          return next(new AppError(cursorResult.message, 400));
+        }
+        cursor = cursorResult;
+      }
+
+      const filter = buildChannelSearchFilter({
+        communityId,
+        channelId,
+        query: queryResult.value,
+        cursor,
+      });
+
+      const rawMessages = await Message.find(filter)
+        .populate("sender", "name avatar role")
+        .populate("replyTo", "content sender deletedAt")
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(limit + 1);
+
+      const hasMore = rawMessages.length > limit;
+      const messages = hasMore ? rawMessages.slice(0, limit) : rawMessages;
+      const nextCursor =
+        hasMore && messages.length > 0
+          ? encodeMessageCursor(messages[messages.length - 1])
           : null;
 
       res.status(200).json({

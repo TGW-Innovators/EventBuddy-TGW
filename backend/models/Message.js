@@ -52,5 +52,6 @@ const MessageSchema = new mongoose.Schema(
 );
 
 MessageSchema.index({ community: 1, channel: 1, createdAt: -1, _id: -1 });
+MessageSchema.index({ community: 1, channel: 1, content: "text" });
 
 module.exports = mongoose.model("Message", MessageSchema);
