@@ -1,4 +1,10 @@
+import policy from "../../../shared/communityMessagePolicy.json" with { type: "json" };
+
 export const DEFAULT_CHAT_PAGE_SIZE = 50;
+export const EDIT_WINDOW_MINUTES = policy.editWindowMinutes;
+export const MAX_MESSAGE_CONTENT_LENGTH = policy.maxContentLength;
+export const DELETED_MESSAGE_PLACEHOLDER = policy.deletedPlaceholder;
+const MODERATOR_ROLES = new Set(["admin", "organizer", "moderator"]);
 
 function messageKey(message) {
   return message && message._id != null ? String(message._id) : null;
@@ -123,6 +129,77 @@ export function mergeMessageReaction(existingMessages = [], messageId, reactions
   return existingMessages.map((msg) =>
     messageKey(msg) === targetId ? { ...msg, reactions } : msg
   );
+}
+
+/**
+ * Reconciles a live `message_updated` payload idempotently across messages and reply previews.
+ */
+export function mergeMessageUpdate(existingMessages = [], payload) {
+  if (!payload || payload.messageId == null) return existingMessages;
+  const targetId = String(payload.messageId);
+  return existingMessages.map((msg) => {
+    let next = msg;
+    if (messageKey(msg) === targetId) {
+      if (msg.deletedAt) return msg;
+      next = { ...msg, content: payload.content, editedAt: payload.editedAt };
+    }
+    if (msg.replyTo && messageKey(msg.replyTo) === targetId && !msg.replyTo.deletedAt) {
+      next = {
+        ...next,
+        replyTo: { ...msg.replyTo, content: payload.content },
+      };
+    }
+    return next;
+  });
+}
+
+/**
+ * Reconciles a live `message_deleted` tombstone idempotently across messages and reply previews.
+ */
+export function mergeMessageDelete(existingMessages = [], payload) {
+  if (!payload || payload.messageId == null) return existingMessages;
+  const targetId = String(payload.messageId);
+  return existingMessages.map((msg) => {
+    let next = msg;
+    if (messageKey(msg) === targetId) {
+      next = {
+        ...msg,
+        content: "",
+        attachments: [],
+        reactions: [],
+        deletedAt: payload.deletedAt,
+        deletedByRole: payload.deletedByRole || msg.deletedByRole || null,
+      };
+    }
+    if (msg.replyTo && messageKey(msg.replyTo) === targetId) {
+      next = {
+        ...next,
+        replyTo: {
+          ...msg.replyTo,
+          content: "",
+          deletedAt: payload.deletedAt,
+        },
+      };
+    }
+    return next;
+  });
+}
+
+export function canEditMessage(message, userId, now = Date.now()) {
+  if (!message || message.deletedAt || !userId) return false;
+  const senderId = message.sender?._id || message.sender;
+  if (!senderId || String(senderId) !== String(userId)) return false;
+  if (typeof EDIT_WINDOW_MINUTES === "number" && EDIT_WINDOW_MINUTES > 0 && message.createdAt) {
+    return now - new Date(message.createdAt).getTime() <= EDIT_WINDOW_MINUTES * 60 * 1000;
+  }
+  return true;
+}
+
+export function canDeleteMessage(message, userId, userRole, isOrganizer = false) {
+  if (!message || message.deletedAt || !userId) return false;
+  const senderId = message.sender?._id || message.sender;
+  if (senderId && String(senderId) === String(userId)) return true;
+  return Boolean(isOrganizer || MODERATOR_ROLES.has(userRole));
 }
 
 /**

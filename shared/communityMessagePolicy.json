@@ -1,0 +1,5 @@
+{
+  "editWindowMinutes": 15,
+  "maxContentLength": 2000,
+  "deletedPlaceholder": "This message was deleted"
+}
