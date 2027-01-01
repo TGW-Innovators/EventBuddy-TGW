@@ -16,6 +16,13 @@ const {
   promoteWaitlistedRegistrations,
   updateEventWithCapacityGuard,
 } = require("../utils/waitlistService");
+const EventAudit = require("../models/EventAudit");
+const {
+  AUDIT_ACTIONS,
+  AUDIT_ALLOWLIST,
+  recordEventAudit,
+} = require("../utils/eventAuditService");
+const { parsePaginationQuery } = require("../utils/pagination");
 
 const NEARBY_RESULTS_LIMIT = 100;
 const DEFAULT_DISCOVERY_PAGE_SIZE = 10;
@@ -210,6 +217,14 @@ router.post("/", protect, authorize("organizer", "admin"), async (req, res, next
     };
 
     const newEvent = await Event.create(eventData);
+    await recordEventAudit({
+      actorId: req.user._id,
+      eventId: newEvent._id,
+      action: AUDIT_ACTIONS.CREATED,
+      before: null,
+      after: newEvent,
+      fields: AUDIT_ALLOWLIST,
+    });
     res.status(201).json({
       success: true,
       event: newEvent
@@ -512,6 +527,58 @@ router.get("/recommended", protect, authorize("participant"), async (req, res, n
   } catch (err) { next(err); }
 });
 
+// @route   GET /api/events/:id/audit
+// @desc    Retrieve paginated event configuration history (owner/admin only)
+router.get("/:id/audit", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const event = await Event.findById(req.params.id).select("organizer");
+    if (!event) return next(new AppError("Event not found.", 404));
+    if (
+      req.user.role !== "admin" &&
+      event.organizer.toString() !== req.user._id.toString()
+    ) {
+      return next(new AppError("Not authorized to view this event history.", 403));
+    }
+
+    const pagination = parsePaginationQuery(req.query, {
+      defaultLimit: 20,
+      maxLimit: 100,
+      maxOffset: 10000,
+    });
+    if (pagination.error) return next(new AppError(pagination.error, 400));
+
+    const eventId = event._id;
+    const [totalCount, entries] = await Promise.all([
+      EventAudit.countDocuments({ event: eventId }),
+      EventAudit.find({ event: eventId })
+        .sort({ timestamp: -1, _id: -1 })
+        .skip(pagination.skip)
+        .limit(pagination.limit)
+        .lean(),
+    ]);
+
+    const totalPages = totalCount === 0 ? 0 : Math.ceil(totalCount / pagination.limit);
+    res.status(200).json({
+      success: true,
+      history: entries.map((entry) => ({
+        id: String(entry._id),
+        actorId: String(entry.actor),
+        eventId: String(entry.event),
+        action: entry.action,
+        timestamp: entry.timestamp,
+        changes: entry.changes,
+      })),
+      totalCount,
+      totalPages,
+      currentPage: pagination.page,
+      limit: pagination.limit,
+      hasMore: pagination.page < totalPages,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // @route   GET /api/events/:id
 // @desc    Retrieve single event details by ID
 router.get("/:id", async (req, res, next) => {
@@ -588,6 +655,7 @@ router.get("/:id", async (req, res, next) => {
             ],
             status: "registered",
           });
+
           isRegistered = !!reg;
         }
 
@@ -665,6 +733,14 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
     }
 
     const updatedEvent = updateResult.event;
+    await recordEventAudit({
+      actorId: req.user._id,
+      eventId: updatedEvent._id,
+      action: AUDIT_ACTIONS.UPDATED,
+      before: event,
+      after: updatedEvent,
+      fields: Object.keys(updatedData),
+    });
 
     // Capacity increases may make queued solo or team registrations eligible.
     try {
@@ -761,8 +837,17 @@ router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, 
     });
     if (destinationError) return next(new AppError(destinationError, 400));
 
+    const previousStatus = event.status;
     event.status = status;
     await event.save();
+    await recordEventAudit({
+      actorId: req.user._id,
+      eventId: event._id,
+      action: AUDIT_ACTIONS.STATUS_CHANGED,
+      before: { status: previousStatus },
+      after: { status },
+      fields: ["status"],
+    });
 
     // Reconcile live socket subscriptions after status change
     try {
@@ -881,8 +966,17 @@ router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
     const bannerUrl = await storageService.upload(req.file, "banners");
 
     try {
+      const previousBannerUrl = event.bannerUrl;
       event.bannerUrl = bannerUrl;
       await event.save();
+      await recordEventAudit({
+        actorId: req.user._id,
+        eventId: event._id,
+        action: AUDIT_ACTIONS.BANNER_UPDATED,
+        before: { bannerUrl: previousBannerUrl },
+        after: { bannerUrl },
+        fields: ["bannerUrl"],
+      });
     } catch (saveErr) {
       await storageService.delete(bannerUrl).catch((delErr) => {
         console.error("Failed to clean up orphaned banner upload:", delErr?.message || delErr);
@@ -927,8 +1021,17 @@ router.put("/:id/evaluation-criteria", protect, authorize("organizer", "admin"),
       return next(new AppError(validation.errorMessage, 400));
     }
 
+    const previousCriteria = event.evaluationCriteria;
     event.evaluationCriteria = validation.criteria;
     await event.save();
+    await recordEventAudit({
+      actorId: req.user._id,
+      eventId: event._id,
+      action: AUDIT_ACTIONS.RUBRIC_UPDATED,
+      before: { evaluationCriteria: previousCriteria },
+      after: { evaluationCriteria: event.evaluationCriteria },
+      fields: ["evaluationCriteria"],
+    });
 
     res.status(200).json({ success: true, evaluationCriteria: event.evaluationCriteria });
   } catch (err) {
@@ -957,6 +1060,7 @@ router.post("/:id/judges", protect, authorize("organizer", "admin"), async (req,
     const User = require("../models/User");
     const existingUser = await User.findOne({ email: email.toLowerCase() });
 
+    const previousJudges = event.judges.map((judge) => judge.toObject ? judge.toObject() : judge);
     event.judges.push({
       user: existingUser?._id || null,
       email: email.toLowerCase(),
@@ -964,6 +1068,14 @@ router.post("/:id/judges", protect, authorize("organizer", "admin"), async (req,
       invitedAt: new Date()
     });
     await event.save();
+    await recordEventAudit({
+      actorId: req.user._id,
+      eventId: event._id,
+      action: AUDIT_ACTIONS.JUDGE_ADDED,
+      before: { judges: previousJudges },
+      after: { judges: event.judges },
+      fields: ["judges"],
+    });
 
     res.status(200).json({ success: true, judges: event.judges });
   } catch (err) {
@@ -981,8 +1093,17 @@ router.delete("/:id/judges/:email", protect, authorize("organizer", "admin"), as
       return next(new AppError("Not authorized to manage judges for this event.", 403));
     }
 
+    const previousJudges = event.judges.map((judge) => judge.toObject ? judge.toObject() : judge);
     event.judges = event.judges.filter(j => j.email !== decodeURIComponent(req.params.email));
     await event.save();
+    await recordEventAudit({
+      actorId: req.user._id,
+      eventId: event._id,
+      action: AUDIT_ACTIONS.JUDGE_REMOVED,
+      before: { judges: previousJudges },
+      after: { judges: event.judges },
+      fields: ["judges"],
+    });
 
     try {
       const { reconcileEventSockets } = require("../socket");

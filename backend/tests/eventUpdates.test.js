@@ -1,9 +1,11 @@
 const { after, mock, test } = require("node:test");
 const assert = require("node:assert/strict");
 const Event = require("../models/Event");
+const EventAudit = require("../models/EventAudit");
 const waitlistService = require("../utils/waitlistService");
 
 mock.method(waitlistService, "promoteWaitlistedRegistrations", async () => []);
+mock.method(EventAudit, "create", async (data) => data);
 after(() => mock.restoreAll());
 
 const eventsRouter = require("../routes/events");
@@ -90,7 +92,7 @@ function capacityPayload(maxParticipants) {
 
 for (const maxParticipants of [-1, -100, 2.5]) {
   test(`create route rejects maxParticipants=${maxParticipants}`, async (t) => {
-    const create = t.mock.method(Event, "create", async (data) => data);
+    const create = t.mock.method(Event, "create", async (data) => ({ _id: "event", ...data }));
     const { response, error } = await invokeEventRoute("/", "post", {
       user: { role: "organizer", _id: "owner" },
       body: capacityPayload(maxParticipants),
@@ -121,7 +123,7 @@ for (const maxParticipants of [-1, -100, 2.5]) {
 
 for (const maxParticipants of [null, 0, 1, 500]) {
   test(`create route accepts maxParticipants=${maxParticipants}`, async (t) => {
-    const create = t.mock.method(Event, "create", async (data) => data);
+    const create = t.mock.method(Event, "create", async (data) => ({ _id: "event", ...data }));
     const { response, error } = await invokeEventRoute("/", "post", {
       user: { role: "organizer", _id: "owner" },
       body: capacityPayload(maxParticipants),
@@ -158,7 +160,7 @@ for (const field of ["minTeamSize", "maxTeamSize"]) {
       ["update", "/:id", "put"],
     ]) {
       test(`${label} route rejects ${field}=${value}`, async (t) => {
-        const create = t.mock.method(Event, "create", async (data) => data);
+        const create = t.mock.method(Event, "create", async (data) => ({ _id: "event", ...data }));
         const event = { _id: "event", organizer: "owner", status: "draft" };
         t.mock.method(Event, "findById", async () => event);
         const write = t.mock.method(Event, "findOneAndUpdate", () => {
@@ -186,7 +188,7 @@ for (const [minTeamSize, maxTeamSize] of [[1, 1], [2, 4], [3, 8]]) {
     ["update", "/:id", "put"],
   ]) {
     test(`${label} route accepts valid team sizes ${minTeamSize}-${maxTeamSize}`, async (t) => {
-      const create = t.mock.method(Event, "create", async (data) => data);
+      const create = t.mock.method(Event, "create", async (data) => ({ _id: "event", ...data }));
       const event = { _id: "event", organizer: "owner", status: "draft" };
       t.mock.method(Event, "findById", async () => event);
       const write = t.mock.method(Event, "findOneAndUpdate", (_filter, { $set }) => ({
@@ -211,7 +213,7 @@ for (const [label, path, method] of [
   ["update", "/:id", "put"],
 ]) {
   test(`${label} route accepts allowTeam=false without team-size configuration`, async (t) => {
-    const create = t.mock.method(Event, "create", async (data) => data);
+    const create = t.mock.method(Event, "create", async (data) => ({ _id: "event", ...data }));
     const event = { _id: "event", organizer: "owner", status: "draft" };
     t.mock.method(Event, "findById", async () => event);
     const write = t.mock.method(Event, "findOneAndUpdate", (_filter, { $set }) => ({
@@ -252,7 +254,7 @@ for (const [index, [eventType, location, virtualLink, valid]] of destinationCase
     test(`destination case ${index}: ${eventType} ${status} on create and edit`, async (t) => {
       const body = { ...details, eventType, location, virtualLink, status };
       const accepted = status === "draft" || valid;
-      const create = t.mock.method(Event, "create", async data => data);
+      const create = t.mock.method(Event, "create", async data => ({ _id: "event", ...data }));
       const event = { _id: "event", organizer: "owner", status: "draft" };
       t.mock.method(Event, "findById", async () => event);
       const write = t.mock.method(Event, "findOneAndUpdate", (_filter, { $set }) => ({
