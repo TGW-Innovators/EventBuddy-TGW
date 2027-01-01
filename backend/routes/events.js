@@ -8,6 +8,7 @@ const { validateEvaluationCriteria } = require("../utils/rubricResolver");
 const { parsePaginationParam } = require("../utils/pagination");
 const { z } = require("zod");
 const { getMaxTokens } = require("../utils/aiConfig");
+const { ideaRequestSchema, parseBlueprintResponse } = require("../utils/aiIdeaSchema");
 const rateLimit = require("express-rate-limit");
 const User = require("../models/User");
 const emailService = require("../utils/emailService");
@@ -788,12 +789,12 @@ router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, 
 router.post("/ai-generate-idea", aiLimiter, async (req, res, next) => {
   try {
     const openRouterClient = require("../utils/openRouterClient");
-    const { topic, category } = req.body;
-    
-    if (!topic) {
-      return next(new AppError("Topic or theme is required.", 400));
-    }
-
+   const request = ideaRequestSchema.safeParse(req.body ?? {});
+   if (!request.success) {
+  return next(new AppError(request.error.issues[0].message, 400));
+}
+const { topic, category } = request.data;
+  
     const systemPrompt = `
 You are a world-class hackathon architect. Based on the user's theme/topic, generate an exciting, modern hackathon blueprint.
 Return a raw JSON object (no markdown code blocks, no extra text) matching this format:
@@ -837,16 +838,24 @@ Return a raw JSON object (no markdown code blocks, no extra text) matching this 
       if (status === 402) return next(new AppError("AI credits exhausted. Please top up your OpenRouter balance.", 402));
       if (status === 429) return next(new AppError("AI rate limit reached. Please try again in a moment.", 429));
       if (aiErr.code === "ECONNABORTED" || aiErr.code === "ETIMEDOUT") return next(new AppError("AI request timed out. Please try again.", 504));
+      if (status === 401) {
+  return next(new AppError(
+    "AI authentication failed. Please check the AI provider configuration.",
+    502
+  ));
+}
       return next(aiErr);
     }
 
-    const content = aiResponse.choices[0].message.content;
-    const cleanedJson = content.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
-    const result = JSON.parse(cleanedJson);
+    const blueprint = parseBlueprintResponse(aiResponse);
+    if(!blueprint.ok){
+      console.error("AI idea generation returned unusable output:" , blueprint.reason);
+      return next(new AppError("AI returned an invalid response. Please Try again." , 502));
+    }
 
     res.status(200).json({
       success: true,
-      idea: result
+      idea: blueprint.idea
     });
   } catch (err) {
     next(err);
