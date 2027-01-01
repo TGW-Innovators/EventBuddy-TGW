@@ -4,10 +4,16 @@ const ChannelSchema = new mongoose.Schema({
   id: {
     type: String,
     required: true,
+    trim: true,
+    lowercase: true,
+    minlength: 2,
+    maxlength: 40,
   },
   name: {
     type: String,
     required: true,
+    trim: true,
+    maxlength: 50,
   },
   type: {
     type: String,
@@ -17,10 +23,25 @@ const ChannelSchema = new mongoose.Schema({
   description: {
     type: String,
     default: "",
+    trim: true,
+    maxlength: 200,
   },
   isDefault: {
     type: Boolean,
     default: false,
+  },
+  isArchived: {
+    type: Boolean,
+    default: false,
+  },
+  archivedAt: {
+    type: Date,
+    default: null,
+  },
+  archivedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "User",
+    default: null,
   },
 });
 

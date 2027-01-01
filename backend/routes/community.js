@@ -8,7 +8,17 @@ const Event = require("../models/Event");
 const Registration = require("../models/Registration");
 const { protect } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
-const { verifyCommunityChannelAccess } = require("../socket");
+const {
+  verifyCommunityChannelAccess,
+  reconcileCommunityChannels,
+} = require("../socket");
+const {
+  canManageCommunityChannels,
+  isDefaultChannel,
+  validateCreateChannelPayload,
+  validateUpdateChannelPayload,
+  validateArchiveChannelPayload,
+} = require("../utils/communityChannels");
 
 const DEFAULT_MESSAGE_LIMIT = 50;
 const MAX_MESSAGE_LIMIT = 100;
@@ -286,11 +296,203 @@ router.get("/event/:eventId", protect, async (req, res, next) => {
     res.status(200).json({
       success: true,
       community,
+      currentUserRole: authCheck.role || "member",
     });
   } catch (err) {
     next(err);
   }
 });
+
+/**
+ * Verifies that the authenticated user is an admin, event organizer, or
+ * assigned moderator for the given community.
+ */
+async function verifyCommunityManagerAccess(communityId, user) {
+  if (!mongoose.Types.ObjectId.isValid(communityId) && typeof communityId !== "string") {
+    return { allowed: false, status: 400, message: "Invalid community ID." };
+  }
+
+  const community = await Community.findById(communityId).populate(
+    "event",
+    "_id title organizer visibility status judges"
+  );
+
+  if (!community || !community.event) {
+    return { allowed: false, status: 404, message: "Community not found." };
+  }
+
+  const authCheck = await verifyCommunityEventAccess(community.event, user);
+  if (!authCheck.allowed) {
+    return {
+      allowed: false,
+      status: authCheck.status || 403,
+      message: authCheck.message,
+    };
+  }
+
+  if (!canManageCommunityChannels(authCheck.role)) {
+    return {
+      allowed: false,
+      status: 403,
+      message:
+        "Forbidden: Only organizers, moderators, and administrators can manage community channels.",
+    };
+  }
+
+  return { allowed: true, community, role: authCheck.role };
+}
+
+// @route   POST /api/community/:communityId/channels
+// @desc    Create a new non-default channel (Organizers, moderators, and admins only)
+router.post("/:communityId/channels", protect, async (req, res, next) => {
+  try {
+    const { communityId } = req.params;
+    const access = await verifyCommunityManagerAccess(communityId, req.user);
+    if (!access.allowed) {
+      return next(new AppError(access.message, access.status));
+    }
+
+    const { community } = access;
+    const validated = validateCreateChannelPayload(
+      req.body,
+      community.channels || []
+    );
+    if (validated.error) {
+      return next(new AppError(validated.error, validated.status || 400));
+    }
+
+    community.channels.push(validated.channel);
+    await community.save();
+
+    const createdChannel =
+      community.channels[community.channels.length - 1] || validated.channel;
+
+    await reconcileCommunityChannels(community._id, {
+      action: "created",
+      channelId: createdChannel.id,
+    });
+
+    res.status(201).json({
+      success: true,
+      channel: createdChannel,
+      channels: community.channels,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   PATCH /api/community/:communityId/channels/:channelId
+// @desc    Update a non-default channel's name, type, or description (Organizers, moderators, and admins only)
+router.patch(
+  "/:communityId/channels/:channelId",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId } = req.params;
+      const access = await verifyCommunityManagerAccess(communityId, req.user);
+      if (!access.allowed) {
+        return next(new AppError(access.message, access.status));
+      }
+
+      const { community } = access;
+      const channel =
+        community.channels &&
+        community.channels.find((c) => c.id === channelId);
+
+      if (!channel) {
+        return next(new AppError("Channel not found in this community.", 404));
+      }
+
+      if (isDefaultChannel(channel)) {
+        return next(
+          new AppError("Default channels cannot be modified or archived.", 400)
+        );
+      }
+
+      const validated = validateUpdateChannelPayload(req.body);
+      if (validated.error) {
+        return next(new AppError(validated.error, 400));
+      }
+
+      const { name, type, description } = validated.updates;
+      if (name !== undefined) channel.name = name;
+      if (type !== undefined) channel.type = type;
+      if (description !== undefined) channel.description = description;
+
+      await community.save();
+
+      await reconcileCommunityChannels(community._id, {
+        action: "updated",
+        channelId: channel.id,
+      });
+
+      res.status(200).json({
+        success: true,
+        channel,
+        channels: community.channels,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   PATCH /api/community/:communityId/channels/:channelId/archive
+// @desc    Archive or unarchive a non-default channel (Organizers, moderators, and admins only)
+router.patch(
+  "/:communityId/channels/:channelId/archive",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId } = req.params;
+      const access = await verifyCommunityManagerAccess(communityId, req.user);
+      if (!access.allowed) {
+        return next(new AppError(access.message, access.status));
+      }
+
+      const { community } = access;
+      const channel =
+        community.channels &&
+        community.channels.find((c) => c.id === channelId);
+
+      if (!channel) {
+        return next(new AppError("Channel not found in this community.", 404));
+      }
+
+      if (isDefaultChannel(channel)) {
+        return next(
+          new AppError("Default channels cannot be modified or archived.", 400)
+        );
+      }
+
+      const validated = validateArchiveChannelPayload(req.body);
+      if (validated.error) {
+        return next(new AppError(validated.error, 400));
+      }
+
+      const { isArchived } = validated;
+      channel.isArchived = isArchived;
+      channel.archivedAt = isArchived ? new Date() : null;
+      channel.archivedBy = isArchived ? req.user._id : null;
+
+      await community.save();
+
+      await reconcileCommunityChannels(community._id, {
+        action: isArchived ? "archived" : "unarchived",
+        channelId: channel.id,
+      });
+
+      res.status(200).json({
+        success: true,
+        channel,
+        channels: community.channels,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 // @route   GET /api/community/:communityId/channel/:channelId/messages
 // @desc    Get message history for channel (Authorized community members only)
@@ -395,8 +597,15 @@ router.post(
 
       // Restrict announcement channels to organizers, moderators, and administrators
       const channel =
-        access.community.channels &&
-        access.community.channels.find((c) => c.id === channelId);
+        access.channel ||
+        (access.community.channels &&
+          access.community.channels.find((c) => c.id === channelId));
+
+      if (channel && channel.isArchived) {
+        return next(
+          new AppError("Forbidden: This channel is archived and read-only.", 403)
+        );
+      }
 
       if (
         channel &&
@@ -475,6 +684,12 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
     );
     if (!access.allowed) {
       return next(new AppError(access.reason, access.status || 403));
+    }
+
+    if (access.channel?.isArchived) {
+      return next(
+        new AppError("Forbidden: This channel is archived and read-only.", 403)
+      );
     }
 
     const reactionIndex = message.reactions.findIndex((r) => r.emoji === emoji);
@@ -693,8 +908,15 @@ router.post(
 
       // Restrict poll creation in announcement channels
       const channel =
-        access.community.channels &&
-        access.community.channels.find((c) => c.id === channelId);
+        access.channel ||
+        (access.community.channels &&
+          access.community.channels.find((c) => c.id === channelId));
+
+      if (channel && channel.isArchived) {
+        return next(
+          new AppError("Forbidden: This channel is archived and read-only.", 403)
+        );
+      }
 
       if (
         channel &&
@@ -769,6 +991,12 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     );
     if (!access.allowed) {
       return next(new AppError(access.reason, access.status || 403));
+    }
+
+    if (access.channel?.isArchived) {
+      return next(
+        new AppError("Forbidden: This channel is archived and read-only.", 403)
+      );
     }
 
     if (poll.isClosed) return next(new AppError("This poll is closed.", 400));

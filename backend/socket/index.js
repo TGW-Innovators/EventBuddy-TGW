@@ -585,11 +585,11 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
     }
 
     // Verify channel exists in this community
-    const channelExists =
+    const channel =
       community.channels &&
-      community.channels.some((c) => c.id === channelId);
+      community.channels.find((c) => c.id === channelId);
 
-    if (!channelExists) {
+    if (!channel) {
       return {
         allowed: false,
         status: 404,
@@ -599,7 +599,7 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
 
     // 3. Admin override
     if (user.role === "admin") {
-      return { allowed: true, community, channelId, role: "admin" };
+      return { allowed: true, community, channel, channelId, role: "admin" };
     }
 
     // 4. Event organizer override
@@ -607,7 +607,7 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       community.event.organizer &&
       community.event.organizer.toString() === user._id.toString()
     ) {
-      return { allowed: true, community, channelId, role: "organizer" };
+      return { allowed: true, community, channel, channelId, role: "organizer" };
     }
 
     // 5. Assigned judge panel override
@@ -622,7 +622,7 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       );
 
     if (isJudge) {
-      return { allowed: true, community, channelId, role: "moderator" };
+      return { allowed: true, community, channel, channelId, role: "moderator" };
     }
 
     // 6. Active Registration Check: Even if an existing community membership record
@@ -665,7 +665,7 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       await community.save();
     }
 
-    return { allowed: true, community, channelId, role: "member" };
+    return { allowed: true, community, channel, channelId, role: "member" };
   } catch (err) {
     console.error("[Socket.io] verifyCommunityChannelAccess error:", err);
     return {
@@ -1120,6 +1120,72 @@ const reconcileEventSockets = async (eventId) => {
   }
 };
 
+/**
+ * Broadcasts updated channel metadata to connected community sockets and
+ * refreshes per-socket channel authorization state (e.g., revoking write/typing
+ * room memberships for archived or removed channels and revoking ineligible users).
+ */
+const reconcileCommunityChannels = async (communityId, actionMeta = {}) => {
+  if (!io || !communityId) return;
+  try {
+    const commId = communityId.toString();
+    const community = await Community.findById(commId).populate(
+      "event",
+      "organizer visibility status judges"
+    );
+
+    if (!community) return;
+
+    const channelMap = new Map(
+      (community.channels || []).map((c) => [c.id, c])
+    );
+    const firstCh =
+      (community.channels && community.channels[0]?.id) || "general";
+
+    const sockets = await io.in(`community_${commId}`).fetchSockets();
+    for (const socket of sockets) {
+      const socketUser = getSocketUser(socket);
+      const access = community.event
+        ? await verifyCommunityChannelAccess(commId, firstCh, socketUser)
+        : { allowed: false };
+
+      if (!access.allowed) {
+        if (await leaveSocketCommunityRooms(socket, community)) {
+          socket.emit("access_revoked", {
+            eventId: community.event?._id?.toString(),
+            reason: "community_access_revoked",
+          });
+        }
+        continue;
+      }
+
+      // Refresh per-channel room authorization state for archived or removed channels
+      if (socket.authorizedChannelMeta) {
+        for (const [roomName, meta] of Array.from(
+          socket.authorizedChannelMeta.entries()
+        )) {
+          if (String(meta.communityId) !== commId) continue;
+          const ch = channelMap.get(meta.channelId);
+          if (!ch || ch.isArchived) {
+            await socket.leave(roomName);
+            socket.authorizedChannels?.delete(roomName);
+            socket.authorizedChannelMeta.delete(roomName);
+          }
+        }
+      }
+
+      socket.emit("channels_updated", {
+        communityId: commId,
+        channels: community.channels,
+        currentUserRole: access.role,
+        ...actionMeta,
+      });
+    }
+  } catch (err) {
+    console.error("[Socket.io] reconcileCommunityChannels error:", err);
+  }
+};
+
 const initSocket = (httpServer) => {
   const clientUrl =
     process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
@@ -1437,14 +1503,15 @@ const initSocket = (httpServer) => {
           meta.channelId,
           socket.user
         );
-        if (!currentAccess.allowed) {
+        if (!currentAccess.allowed || currentAccess.channel?.isArchived) {
           socket.leave(targetRoom);
           socket.authorizedChannels.delete(targetRoom);
           socket.authorizedChannelMeta.delete(targetRoom);
           return socket.emit("socket_error", {
-            message:
-              currentAccess.reason ||
-              "Forbidden: Your access to this community channel has been revoked.",
+            message: currentAccess.channel?.isArchived
+              ? "Forbidden: This channel is archived and read-only."
+              : currentAccess.reason ||
+                "Forbidden: Your access to this community channel has been revoked.",
           });
         }
       }
@@ -1654,4 +1721,5 @@ module.exports = {
   revokeShortlistAccess,
   revokeShortlistAccessForRecord,
   reconcileEventSockets,
+  reconcileCommunityChannels,
 };

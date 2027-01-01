@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useContext } from "react";
 import {
   Hash, MessageSquare, Send, Smile, PlusCircle, BarChart2,
-  Users, Pin, ChevronRight, CheckCircle2, Clock, Sparkles,
-  Volume2, AlertCircle, Heart, ThumbsUp, Flame, Rocket, PartyPopper, Lightbulb
+  Users, Pin, ChevronRight, ChevronDown, CheckCircle2, Clock, Sparkles,
+  Volume2, AlertCircle, Heart, ThumbsUp, Flame, Rocket, PartyPopper, Lightbulb,
+  Pencil, Archive, RotateCcw, Lock
 } from "lucide-react";
 import api from "../../services/api";
 import { getPollAvailability } from "../../utils/pollStatus.js";
@@ -18,12 +19,23 @@ import {
   mergeMessageReaction,
   isNearBottom,
 } from "../../utils/communityMessages";
+import {
+  canManageCommunityChannels,
+  canPostInChannel,
+  isDefaultChannel,
+  slugifyChannelId,
+  validateChannelForm,
+  partitionChannels,
+  resolveActiveChannelId,
+  applyChannelsUpdate,
+} from "../../utils/communityChannels";
 
 const EMOJI_REACTIONS = ["👍", "🔥", "🚀", "❤️", "🎉", "💡"];
 
 const CommunityChat = ({ eventId, isOrganizer }) => {
   const { user } = useContext(AuthContext);
   const [community, setCommunity] = useState(null);
+  const [communityRole, setCommunityRole] = useState(null);
   const [activeChannel, setActiveChannel] = useState("general");
   const [messages, setMessages] = useState([]);
   const [polls, setPolls] = useState([]);
@@ -52,6 +64,18 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   const [pollOptions, setPollOptions] = useState(["", ""]);
   const [isSubmittingPoll, setIsSubmittingPoll] = useState(false);
 
+  // Channel Management State & Modal
+  const [showChannelModal, setShowChannelModal] = useState(false);
+  const [editingChannel, setEditingChannel] = useState(null);
+  const [channelForm, setChannelForm] = useState({
+    name: "",
+    id: "",
+    type: "text",
+    description: "",
+  });
+  const [isSubmittingChannel, setIsSubmittingChannel] = useState(false);
+  const [showArchivedChannels, setShowArchivedChannels] = useState(false);
+
   const socketRef = useRef(null);
   const messagesContainerRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -71,6 +95,12 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         const res = await api.get(`/community/event/${eventId}`);
         if (res.data?.success) {
           setCommunity(res.data.community);
+          if (res.data.currentUserRole) {
+            setCommunityRole(res.data.currentUserRole);
+          }
+          setActiveChannel((prev) =>
+            resolveActiveChannelId(res.data.community?.channels, prev)
+          );
         }
       } catch (err) {
         console.error("Failed to load community:", err);
@@ -184,6 +214,21 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       }
     };
 
+    const handleChannelsUpdated = (data) => {
+      if (
+        !data ||
+        String(data.communityId) !== String(community._id) ||
+        !Array.isArray(data.channels)
+      ) {
+        return;
+      }
+      setCommunity((prev) => applyChannelsUpdate(prev, data.channels));
+      if (data.currentUserRole) {
+        setCommunityRole(data.currentUserRole);
+      }
+      setActiveChannel((prev) => resolveActiveChannelId(data.channels, prev));
+    };
+
     socket.on("connect", joinChannelRoom);
     socket.on("socket_error", handleSocketError);
     socket.on("access_revoked", handleAccessRevoked);
@@ -193,6 +238,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socket.on("poll_voted", handlePollVoted);
     socket.on("user_typing", handleUserTyping);
     socket.on("user_stop_typing", handleUserStopTyping);
+    socket.on("channels_updated", handleChannelsUpdated);
 
     return () => {
       activeChannelRequestRef.current += 1;
@@ -213,6 +259,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.off("poll_voted", handlePollVoted);
       socket.off("user_typing", handleUserTyping);
       socket.off("user_stop_typing", handleUserStopTyping);
+      socket.off("channels_updated", handleChannelsUpdated);
     };
   }, [community?._id, activeChannel, eventId, user?.id]);
 
@@ -448,6 +495,97 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     }
   };
 
+  const openCreateChannelModal = () => {
+    setEditingChannel(null);
+    setChannelForm({ name: "", id: "", type: "text", description: "" });
+    setShowChannelModal(true);
+  };
+
+  const openEditChannelModal = (ch) => {
+    setEditingChannel(ch);
+    setChannelForm({
+      name: ch.name || "",
+      id: ch.id || "",
+      type: ch.type || "text",
+      description: ch.description || "",
+    });
+    setShowChannelModal(true);
+  };
+
+  const handleSaveChannel = async (e) => {
+    e.preventDefault();
+    if (!community?._id || isSubmittingChannel) return;
+
+    const isEdit = Boolean(editingChannel);
+    const validation = validateChannelForm(
+      { ...channelForm, isEdit },
+      community.channels || []
+    );
+    if (!validation.valid) {
+      toast.error(validation.error);
+      return;
+    }
+
+    setIsSubmittingChannel(true);
+    try {
+      const res = isEdit
+        ? await api.patch(
+            `/community/${community._id}/channels/${editingChannel.id}`,
+            validation.data
+          )
+        : await api.post(
+            `/community/${community._id}/channels`,
+            validation.data
+          );
+
+      if (res.data?.success) {
+        const nextChannels = res.data.channels || community.channels;
+        setCommunity((prev) => applyChannelsUpdate(prev, nextChannels));
+        if (!isEdit && res.data.channel?.id) {
+          setActiveChannel(res.data.channel.id);
+        }
+        toast.success(
+          isEdit ? "Channel updated!" : `Channel #${res.data.channel?.name} created!`
+        );
+        setShowChannelModal(false);
+        setEditingChannel(null);
+      }
+    } catch (err) {
+      toast.error(
+        err.response?.data?.message ||
+          (isEdit ? "Failed to update channel." : "Failed to create channel.")
+      );
+    } finally {
+      setIsSubmittingChannel(false);
+    }
+  };
+
+  const handleArchiveChannel = async (ch, nextArchived = true) => {
+    if (!community?._id || !ch?.id) return;
+    try {
+      const res = await api.patch(
+        `/community/${community._id}/channels/${ch.id}/archive`,
+        { isArchived: nextArchived }
+      );
+      if (res.data?.success) {
+        const nextChannels = res.data.channels || community.channels;
+        setCommunity((prev) => applyChannelsUpdate(prev, nextChannels));
+        if (nextArchived) {
+          setShowArchivedChannels(true);
+        }
+        toast.success(
+          nextArchived
+            ? `Channel #${ch.name} archived (read-only).`
+            : `Channel #${ch.name} restored.`
+        );
+      }
+    } catch (err) {
+      toast.error(
+        err.response?.data?.message || "Failed to update channel archive state."
+      );
+    }
+  };
+
   const formatTime = (d) => {
     if (!d) return "";
     return new Date(d).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -478,11 +616,22 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   }
 
   const channels = community?.channels || [
-    { id: "general", name: "general" },
-    { id: "announcements", name: "announcements" },
-    { id: "submissions", name: "submissions" },
-    { id: "results", name: "results" },
+    { id: "general", name: "general", type: "text", isDefault: true },
+    { id: "announcements", name: "announcements", type: "announcement", isDefault: true },
+    { id: "submissions", name: "submissions", type: "text", isDefault: true },
+    { id: "results", name: "results", type: "announcement", isDefault: true },
   ];
+
+  const canManage = canManageCommunityChannels({
+    userRole: user?.role,
+    communityRole,
+    isOrganizer,
+  });
+  const { activeChannels, archivedChannels } = partitionChannels(channels);
+  const activeChannelObj =
+    channels.find((c) => c.id === activeChannel) || activeChannels[0] || channels[0];
+  const isArchivedChannel = Boolean(activeChannelObj?.isArchived);
+  const canPost = canPostInChannel(activeChannelObj, canManage);
 
   return (
     <div className="glass-card border border-primary/30 rounded-3xl overflow-hidden shadow-2xl bg-gradient-to-br from-slate-900/95 via-slate-900/90 to-slate-950 flex flex-col md:flex-row h-[650px] relative">
@@ -507,39 +656,136 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
           </div>
 
           {/* Channels List */}
-          <div className="space-y-1">
-            <span className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500 px-2">
-              Channels
-            </span>
-            {channels.map((ch) => (
-              <button
-                key={ch.id}
-                onClick={() => setActiveChannel(ch.id)}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all ${
-                  activeChannel === ch.id
-                    ? "bg-primary text-white shadow-lg shadow-primary/20"
-                    : "text-slate-400 hover:text-white hover:bg-white/5"
-                }`}
-              >
-                <span className="flex items-center gap-2 truncate">
-                  <Hash className="h-3.5 w-3.5" />
-                  <span>{ch.name}</span>
-                </span>
-                {ch.type === "announcement" && (
-                  <span className="text-[8px] uppercase tracking-wider bg-amber-500/20 text-amber-400 px-1.5 py-0.5 rounded">
-                    Brdcst
-                  </span>
-                )}
-              </button>
-            ))}
+          <div className="space-y-1 overflow-y-auto max-h-[380px] pr-0.5">
+            <div className="flex items-center justify-between px-2 pb-1">
+              <span className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">
+                Channels
+              </span>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={openCreateChannelModal}
+                  aria-label="Create channel"
+                  title="Create channel"
+                  className="text-slate-400 hover:text-primary transition-colors p-0.5 rounded"
+                >
+                  <PlusCircle className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {activeChannels.map((ch) => {
+              const isDefault = isDefaultChannel(ch);
+              return (
+                <div
+                  key={ch.id}
+                  className={`group flex items-center gap-1 rounded-xl transition-all ${
+                    activeChannel === ch.id
+                      ? "bg-primary text-white shadow-lg shadow-primary/20"
+                      : "text-slate-400 hover:text-white hover:bg-white/5"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setActiveChannel(ch.id)}
+                    className="flex-1 min-w-0 flex items-center justify-between px-3 py-2 text-xs font-bold text-left"
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <Hash className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{ch.name}</span>
+                    </span>
+                    {ch.type === "announcement" && (
+                      <span className="text-[8px] uppercase tracking-wider bg-amber-500/20 text-amber-400 px-1.5 py-0.5 rounded shrink-0 ml-1">
+                        Brdcst
+                      </span>
+                    )}
+                  </button>
+
+                  {canManage && !isDefault && (
+                    <div className="flex items-center gap-0.5 pr-1.5 opacity-80 group-hover:opacity-100">
+                      <button
+                        type="button"
+                        onClick={() => openEditChannelModal(ch)}
+                        aria-label={`Edit channel ${ch.name}`}
+                        title="Edit channel"
+                        className="p-1 rounded hover:bg-white/15 transition-colors"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleArchiveChannel(ch, true)}
+                        aria-label={`Archive channel ${ch.name}`}
+                        title="Archive channel"
+                        className="p-1 rounded hover:bg-white/15 transition-colors"
+                      >
+                        <Archive className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Archived Channels */}
+            {archivedChannels.length > 0 && (
+              <div className="pt-3 mt-2 border-t border-white/5 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedChannels((prev) => !prev)}
+                  className="w-full flex items-center justify-between px-2 py-1 text-[9px] font-extrabold uppercase tracking-widest text-slate-500 hover:text-slate-300 transition-colors"
+                >
+                  <span>Archived ({archivedChannels.length})</span>
+                  {showArchivedChannels ? (
+                    <ChevronDown className="h-3 w-3" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3" />
+                  )}
+                </button>
+
+                {showArchivedChannels &&
+                  archivedChannels.map((ch) => (
+                    <div
+                      key={ch.id}
+                      className={`group flex items-center gap-1 rounded-xl transition-all ${
+                        activeChannel === ch.id
+                          ? "bg-slate-800 text-slate-200 border border-white/15"
+                          : "text-slate-500 hover:text-slate-300 hover:bg-white/5"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setActiveChannel(ch.id)}
+                        className="flex-1 min-w-0 flex items-center gap-2 px-3 py-1.5 text-xs font-semibold text-left"
+                      >
+                        <Archive className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{ch.name}</span>
+                      </button>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => handleArchiveChannel(ch, false)}
+                          aria-label={`Restore channel ${ch.name}`}
+                          title="Restore channel"
+                          className="p-1.5 mr-1 rounded hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Sidebar Footer: Create Poll button */}
         <div className="pt-3 border-t border-white/5">
           <button
+            type="button"
+            disabled={!canPost}
             onClick={() => setShowPollModal(true)}
-            className="w-full py-2 px-3 rounded-xl bg-secondary/15 hover:bg-secondary/25 border border-secondary/30 text-secondary text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-sm"
+            className="w-full py-2 px-3 rounded-xl bg-secondary/15 hover:bg-secondary/25 border border-secondary/30 text-secondary text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <BarChart2 className="h-4 w-4" />
             <span>Create Live Poll</span>
@@ -554,12 +800,28 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         
         {/* Channel Header Bar */}
         <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between bg-slate-950/40">
-          <div className="flex items-center gap-2">
-            <Hash className="h-4 w-4 text-primary" />
-            <h4 className="text-sm font-extrabold text-white capitalize">{activeChannel}</h4>
+          <div className="flex items-center gap-2 min-w-0">
+            {isArchivedChannel ? (
+              <Archive className="h-4 w-4 text-amber-400 shrink-0" />
+            ) : (
+              <Hash className="h-4 w-4 text-primary shrink-0" />
+            )}
+            <h4 className="text-sm font-extrabold text-white capitalize truncate">
+              {activeChannelObj?.name || activeChannel}
+            </h4>
+            {activeChannelObj?.type === "announcement" && (
+              <span className="text-[9px] uppercase tracking-wider bg-amber-500/20 text-amber-400 px-2 py-0.5 rounded-full font-bold shrink-0">
+                Announcement
+              </span>
+            )}
+            {isArchivedChannel && (
+              <span className="text-[9px] uppercase tracking-wider bg-slate-700/60 text-slate-300 px-2 py-0.5 rounded-full font-bold shrink-0">
+                Archived
+              </span>
+            )}
             <span className="text-xs text-slate-500">|</span>
             <p className="text-[11px] text-slate-400 truncate max-w-sm hidden sm:inline">
-              {channels.find((c) => c.id === activeChannel)?.description || "Live chat & collaboration"}
+              {activeChannelObj?.description || "Live chat & collaboration"}
             </p>
           </div>
         </div>
@@ -602,7 +864,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                           <button
                             key={opt.id}
                             type="button"
-                            disabled={availability !== "open"}
+                            disabled={availability !== "open" || isArchivedChannel}
                             onClick={() => handleVotePoll(poll._id, opt.id)}
                             className={`w-full relative overflow-hidden rounded-xl border p-2.5 text-left transition-all group disabled:cursor-not-allowed ${
                               isSelected
@@ -706,8 +968,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                       {msg.reactions?.map((r, rIdx) => (
                         <button
                           key={rIdx}
+                          disabled={isArchivedChannel}
                           onClick={() => handleReact(msg._id, r.emoji)}
-                          className={`px-2 py-0.5 rounded-full text-[10px] flex items-center gap-1 border transition-all ${
+                          className={`px-2 py-0.5 rounded-full text-[10px] flex items-center gap-1 border transition-all disabled:cursor-not-allowed ${
                             r.users?.includes(user?.id)
                               ? "bg-primary/20 border-primary text-primary"
                               : "bg-slate-900 border-white/10 text-slate-400 hover:text-white"
@@ -719,17 +982,19 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                       ))}
 
                       {/* Add Reaction Quick Triggers */}
-                      <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-slate-950/80 border border-white/10 rounded-full px-1.5 py-0.5">
-                        {EMOJI_REACTIONS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            onClick={() => handleReact(msg._id, emoji)}
-                            className="hover:scale-125 transition-transform p-0.5 text-xs"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                      </div>
+                      {!isArchivedChannel && (
+                        <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-slate-950/80 border border-white/10 rounded-full px-1.5 py-0.5">
+                          {EMOJI_REACTIONS.map((emoji) => (
+                            <button
+                              key={emoji}
+                              onClick={() => handleReact(msg._id, emoji)}
+                              className="hover:scale-125 transition-transform p-0.5 text-xs"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -749,26 +1014,165 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
           </div>
         )}
 
-        {/* Input Bar */}
-        <form onSubmit={handleSendMessage} className="p-3.5 border-t border-white/10 bg-slate-950/60 flex items-center gap-2">
-          <input
-            type="text"
-            value={inputText}
-            onChange={handleInputChange}
-            placeholder={`Message #${activeChannel}...`}
-            className="flex-1 bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-primary"
-          />
+        {/* Input Bar / Read-Only Notice */}
+        {isArchivedChannel ? (
+          <div className="p-3.5 border-t border-white/10 bg-slate-950/60 flex items-center justify-center gap-2 text-xs text-slate-400">
+            <Archive className="h-4 w-4 text-amber-400 shrink-0" />
+            <span>
+              This channel is archived. Historical messages and polls remain accessible in read-only mode.
+            </span>
+          </div>
+        ) : !canPost ? (
+          <div className="p-3.5 border-t border-white/10 bg-slate-950/60 flex items-center justify-center gap-2 text-xs text-amber-300/90">
+            <Lock className="h-4 w-4 shrink-0" />
+            <span>
+              Only organizers and moderators can post in announcement channels.
+            </span>
+          </div>
+        ) : (
+          <form onSubmit={handleSendMessage} className="p-3.5 border-t border-white/10 bg-slate-950/60 flex items-center gap-2">
+            <input
+              type="text"
+              value={inputText}
+              onChange={handleInputChange}
+              placeholder={`Message #${activeChannelObj?.name || activeChannel}...`}
+              className="flex-1 bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-primary"
+            />
 
-          <button
-            type="submit"
-            disabled={!inputText.trim() || isSending}
-            className="btn-primary p-2.5 rounded-xl disabled:opacity-40 transition-all flex items-center justify-center"
-          >
-            <Send className="h-4 w-4" />
-          </button>
-        </form>
+            <button
+              type="submit"
+              disabled={!inputText.trim() || isSending}
+              className="btn-primary p-2.5 rounded-xl disabled:opacity-40 transition-all flex items-center justify-center"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          </form>
+        )}
 
       </div>
+
+      {/* ==================================================== */}
+      {/* CHANNEL CREATE / EDIT MODAL */}
+      {/* ==================================================== */}
+      {showChannelModal && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+          <div className="glass-card border border-primary/30 p-6 rounded-2xl max-w-md w-full bg-slate-900 space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <Hash className="h-4 w-4 text-primary" />
+                <span>{editingChannel ? "Edit Channel" : "Create Channel"}</span>
+              </h4>
+              <button
+                type="button"
+                onClick={() => setShowChannelModal(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveChannel} className="space-y-3">
+              <div>
+                <label className="text-[10px] font-bold uppercase text-slate-400">
+                  Channel Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={50}
+                  value={channelForm.name}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setChannelForm((prev) => ({
+                      ...prev,
+                      name: nextName,
+                      ...(editingChannel ? {} : { id: slugifyChannelId(nextName) }),
+                    }));
+                  }}
+                  placeholder="e.g. Mentor Office Hours"
+                  className="w-full mt-1 bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white"
+                />
+              </div>
+
+              {!editingChannel && (
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-slate-400">
+                    Channel ID (Slug)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={channelForm.id}
+                    onChange={(e) =>
+                      setChannelForm((prev) => ({ ...prev, id: e.target.value }))
+                    }
+                    placeholder="e.g. mentor-office-hours"
+                    className="w-full mt-1 bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white font-mono"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="text-[10px] font-bold uppercase text-slate-400">
+                  Channel Type
+                </label>
+                <select
+                  value={channelForm.type}
+                  onChange={(e) =>
+                    setChannelForm((prev) => ({ ...prev, type: e.target.value }))
+                  }
+                  className="w-full mt-1 bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white"
+                >
+                  <option value="text">Text (All members can post)</option>
+                  <option value="announcement">
+                    Announcement (Organizers & moderators only)
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold uppercase text-slate-400">
+                  Description
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={200}
+                  value={channelForm.description}
+                  onChange={(e) =>
+                    setChannelForm((prev) => ({
+                      ...prev,
+                      description: e.target.value,
+                    }))
+                  }
+                  placeholder="What is this channel for?"
+                  className="w-full mt-1 bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowChannelModal(false)}
+                  className="px-3 py-1.5 rounded-xl border border-white/10 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingChannel}
+                  className="btn-primary px-4 py-1.5 text-xs font-bold"
+                >
+                  {isSubmittingChannel
+                    ? "Saving..."
+                    : editingChannel
+                    ? "Save Changes"
+                    : "Create Channel"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* ==================================================== */}
       {/* POLL CREATOR MODAL */}
