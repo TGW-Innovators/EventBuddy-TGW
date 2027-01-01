@@ -42,6 +42,15 @@ function matches(document, filter) {
             return actual != null && actual >= operand;
           case "$exists":
             return Object.prototype.hasOwnProperty.call(document, key) === operand;
+          case "$ne":
+            if (actual == null) return operand != null;
+            return String(actual) !== String(operand);
+          case "$nin":
+            if (actual == null) return true;
+            return !operand.some((value) => String(actual) === String(value));
+          case "$in":
+            if (actual == null) return false;
+            return operand.some((value) => String(actual) === String(value));
           default:
             throw new Error(`Unsupported mock query operator: ${operator}`);
         }
@@ -53,7 +62,60 @@ function matches(document, filter) {
   });
 }
 
+function resolvePipelineValue(value, document) {
+  if (
+    typeof value === "string" &&
+    value.startsWith("$") &&
+    !value.startsWith("$$")
+  ) {
+    return document[value.slice(1)];
+  }
+
+  if (
+    value &&
+    typeof value === "object" &&
+    !(value instanceof Date) &&
+    !Array.isArray(value)
+  ) {
+    const resolved = {};
+    for (const [key, nested] of Object.entries(value)) {
+      const nestedValue = resolvePipelineValue(nested, document);
+      if (nestedValue !== undefined) resolved[key] = nestedValue;
+    }
+    return resolved;
+  }
+
+  return value;
+}
+
+function applyPipelineUpdate(document, pipeline) {
+  for (const stage of pipeline) {
+    if (stage.$set) {
+      for (const [key, value] of Object.entries(stage.$set)) {
+        const resolved = resolvePipelineValue(value, document);
+        if (resolved === "$$REMOVE" || resolved === undefined) {
+          delete document[key];
+        } else {
+          document[key] = resolved;
+        }
+      }
+    }
+
+    if (stage.$unset) {
+      const keys = Array.isArray(stage.$unset)
+        ? stage.$unset
+        : Object.keys(stage.$unset);
+      for (const key of keys) delete document[key];
+    }
+  }
+}
+
 function applyUpdate(document, update) {
+  if (Array.isArray(update)) {
+    applyPipelineUpdate(document, update);
+    return;
+  }
+
   Object.assign(document, update.$set || {});
 
   for (const [key, increment] of Object.entries(update.$inc || {})) {

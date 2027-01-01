@@ -24,6 +24,15 @@ const evaluationResponseSchema = z.object({
   shortlistReason: z.string(),
 }).strict();
 
+function createCircuitOpenError() {
+  return Object.assign(
+    new Error(
+      "AI screening is temporarily paused because the OpenRouter circuit breaker is open. Please retry after the cooldown period."
+    ),
+    { code: "CIRCUIT_OPEN", statusCode: 503 }
+  );
+}
+
 function validateEvaluationResponse(response) {
   const result = evaluationResponseSchema.safeParse(response);
 
@@ -92,6 +101,19 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
       ? text.substring(0, MAX_EXTRACT_CHARS) + "\n\n[Content truncated due to length]"
       : text;
 
+    if (
+      typeof openRouterClient.isCircuitOpen === "function" &&
+      openRouterClient.isCircuitOpen()
+    ) {
+      throw createCircuitOpenError();
+    }
+    if (
+      typeof openRouterClient.tryAcquireCircuitRequest === "function" &&
+      !openRouterClient.tryAcquireCircuitRequest()
+    ) {
+      throw createCircuitOpenError();
+    }
+
     let response;
     try {
       response = await openRouterClient.chat.completions.create({
@@ -109,8 +131,14 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
         ],
         response_format: { type: "json_object" }
       });
+      if (typeof openRouterClient.recordSuccess === "function") {
+        openRouterClient.recordSuccess();
+      }
     } catch (aiErr) {
-      const status = aiErr?.status || aiErr?.response?.status;
+      if (typeof openRouterClient.recordFailure === "function") {
+        openRouterClient.recordFailure(aiErr);
+      }
+      const status = aiErr?.status || aiErr?.response?.status || aiErr?.statusCode;
       if (status === 402) throw Object.assign(new Error("AI credits exhausted. Please top up your OpenRouter balance."), { code: "INSUFFICIENT_CREDITS", statusCode: 402 });
       if (status === 429) throw Object.assign(new Error("AI rate limit reached. Please wait a moment before retrying."), { code: "RATE_LIMIT", statusCode: 429 });
       if (aiErr.code === "ECONNABORTED" || aiErr.code === "ETIMEDOUT") throw Object.assign(new Error("AI request timed out. Please try again."), { code: "TIMEOUT", statusCode: 504 });

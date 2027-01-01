@@ -1,5 +1,16 @@
 const mongoose = require("mongoose");
 
+const screeningDeadLetterMetaSchema = new mongoose.Schema(
+  {
+    attempts: { type: Number, default: null },
+    lastErrorCode: { type: String, default: null },
+    lastErrorStatus: { type: Number, default: null },
+    failedAt: { type: Date, default: null },
+    idempotencyKey: { type: String, default: null },
+  },
+  { _id: false }
+);
+
 const submissionSchema = new mongoose.Schema(
   {
     event: {
@@ -240,6 +251,34 @@ const submissionSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Idempotency metadata used to deduplicate repeated screening enqueues.
+    screeningIdempotencyKey: {
+      type: String,
+      default: null,
+    },
+    screeningRubricVersion: {
+      type: String,
+      default: null,
+    },
+    // Persistent dead-letter state for jobs that exhausted their retry budget.
+    // screeningStatus intentionally stays "failed" so existing progression and
+    // shortlist logic keeps working; these fields add recovery metadata.
+    screeningDeadLetter: {
+      type: Boolean,
+      default: false,
+    },
+    screeningDeadLetterAt: {
+      type: Date,
+      default: null,
+    },
+    screeningDeadLetterReason: {
+      type: String,
+      default: null,
+    },
+    screeningDeadLetterMeta: {
+      type: screeningDeadLetterMetaSchema,
+      default: null,
+    },
     submittedAt: {
       type: Date,
       default: Date.now,
@@ -258,6 +297,11 @@ submissionSchema.index({ event: 1, participant: 1, round: 1 }, { unique: true })
 submissionSchema.index(
   { event: 1, registration: 1, round: 1 },
   { unique: true, partialFilterExpression: { registration: { $exists: true } } }
+);
+// Partial index covering only submissions that actually carry an idempotency key.
+submissionSchema.index(
+  { screeningIdempotencyKey: 1 },
+  { partialFilterExpression: { screeningIdempotencyKey: { $type: "string" } } }
 );
 
 module.exports = mongoose.model("Submission", submissionSchema);

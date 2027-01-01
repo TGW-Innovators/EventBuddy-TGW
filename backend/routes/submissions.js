@@ -264,7 +264,18 @@ router.post(
       }
 
       // Trigger background screening process
-      screeningQueue.enqueue(submission._id);
+      const enqueueResult = await screeningQueue.enqueue(submission._id, {
+        roundId: submission.round ? submission.round.toString() : undefined,
+        evaluationCriteria: event.evaluationCriteria,
+      });
+      const screeningEnqueued = !isEnqueueFailure(enqueueResult);
+      if (!screeningEnqueued) {
+        console.error(
+          "[Submissions] Failed to enqueue screening for submission:",
+          submission._id,
+          enqueueResult.error || enqueueResult.reason || enqueueResult
+        );
+      }
 
       // Send confirmation email
       try {
@@ -289,8 +300,11 @@ router.post(
 
       res.status(201).json({
         success: true,
-        message: "Submission uploaded successfully! AI screening is now running in the background.",
+        message: screeningEnqueued
+          ? "Submission uploaded successfully! AI screening is now running in the background."
+          : "Submission uploaded successfully, but AI screening could not be queued right now.",
         submission,
+        screeningEnqueued,
       });
     } catch (err) {
       if (err.code === 11000) {
@@ -478,6 +492,25 @@ router.post(
   }
 );
 
+function isEnqueueFailure(result) {
+  return (
+    Boolean(result) &&
+    typeof result === "object" &&
+    result.enqueued === false &&
+    !result.deduplicated
+  );
+}
+
+function enqueueFailureToAppError(result) {
+  if (result?.reason === "active_screening") {
+    return new AppError("AI screening is already in progress for this submission.", 409);
+  }
+  if (result?.reason === "not_found") {
+    return new AppError("Submission not found.", 404);
+  }
+  return new AppError("Failed to queue AI screening for this submission.", 500);
+}
+
 async function queueSingleSubmissionScreening(req, res, next, successMessage) {
   try {
     const submission = await Submission.findById(req.params.id).populate("event");
@@ -520,6 +553,10 @@ async function queueSingleSubmissionScreening(req, res, next, successMessage) {
           screeningRetryAt: null,
           screeningLastError: null,
           screeningFailedAt: null,
+          screeningDeadLetter: false,
+          screeningDeadLetterAt: null,
+          screeningDeadLetterReason: null,
+          screeningDeadLetterMeta: null,
           manualDecision: {
             status: null,
             decidedBy: null,
@@ -548,7 +585,16 @@ async function queueSingleSubmissionScreening(req, res, next, successMessage) {
       }
     }
 
-    await screeningQueue.enqueue(updatedSubmission._id);
+    const enqueueResult = await screeningQueue.enqueue(updatedSubmission._id, {
+      force: true,
+      roundId: updatedSubmission.round
+        ? updatedSubmission.round.toString()
+        : undefined,
+      event: submission.event,
+    });
+    if (isEnqueueFailure(enqueueResult)) {
+      return next(enqueueFailureToAppError(enqueueResult));
+    }
 
     res.status(200).json({
       success: true,
@@ -722,14 +768,14 @@ router.post(
         });
       }
 
-      const screeningQueue = require("../utils/screeningQueue");
-
       // Atomically reset only records that have not already been claimed by
       // a worker. A second process may claim a submission after the event-wide
       // read above, so mutating and saving that stale document would allow a
       // duplicate worker claim.
       let enqueuedCount = 0;
       let skippedClaimedCount = 0;
+      let failedCount = 0;
+      const failed = [];
 
       for (const sub of submissions) {
         const transition = applySubmissionStatusTransition(sub, "screening_pending");
@@ -752,6 +798,10 @@ router.post(
               screeningRetryAt: null,
               screeningLastError: null,
               screeningFailedAt: null,
+              screeningDeadLetter: false,
+              screeningDeadLetterAt: null,
+              screeningDeadLetterReason: null,
+              screeningDeadLetterMeta: null,
               manualDecision: {
                 status: null,
                 decidedBy: null,
@@ -782,16 +832,49 @@ router.post(
             console.error("Socket revocation error on batch-screen reset:", revErr);
           }
         }
-        await screeningQueue.enqueue(sub._id);
+        const enqueueResult = await screeningQueue.enqueue(sub._id, {
+          force: true,
+          roundId: sub.round ? sub.round.toString() : undefined,
+          evaluationCriteria: event.evaluationCriteria,
+        });
+        if (isEnqueueFailure(enqueueResult)) {
+          if (enqueueResult.reason === "active_screening") {
+            skippedClaimedCount += 1;
+          } else {
+            failedCount += 1;
+            failed.push({
+              submissionId: sub._id,
+              reason: enqueueResult.reason || "enqueue_failed",
+              error: enqueueResult.error || "Failed to enqueue submission.",
+            });
+          }
+          continue;
+        }
         enqueuedCount += 1;
       }
 
-      res.status(200).json({
-        success: true,
-        message: `Successfully enqueued ${enqueuedCount} submissions for AI screening.`,
+      const statusCode =
+        enqueuedCount === 0 && failedCount > 0
+          ? 500
+          : enqueuedCount > 0 && failedCount > 0
+            ? 207
+            : 200;
+      const responseBody = {
+        success: failedCount === 0,
+        message:
+          statusCode === 500
+            ? `Failed to enqueue ${failedCount} submission${failedCount === 1 ? "" : "s"} for AI screening.`
+            : statusCode === 207
+              ? `Enqueued ${enqueuedCount} submissions for AI screening, but failed to enqueue ${failedCount}.`
+              : `Successfully enqueued ${enqueuedCount} submissions for AI screening.`,
         count: enqueuedCount,
         skippedClaimedCount,
-      });
+        failedCount,
+      };
+      if (failedCount > 0) {
+        responseBody.failed = failed;
+      }
+      res.status(statusCode).json(responseBody);
     } catch (err) {
       next(err);
     }
@@ -953,6 +1036,10 @@ router.put(
               screeningRetryAt: null,
               screeningLastError: null,
               screeningFailedAt: null,
+              screeningDeadLetter: false,
+              screeningDeadLetterAt: null,
+              screeningDeadLetterReason: null,
+              screeningDeadLetterMeta: null,
             }
           : {
               screeningClaimedAt: null,
@@ -988,7 +1075,16 @@ router.put(
       }
 
       if (status === "screening_pending") {
-        await screeningQueue.enqueue(updatedSubmission._id);
+        const enqueueResult = await screeningQueue.enqueue(updatedSubmission._id, {
+          force: true,
+          roundId: updatedSubmission.round
+            ? updatedSubmission.round.toString()
+            : undefined,
+          evaluationCriteria: updatedSubmission.event?.evaluationCriteria,
+        });
+        if (isEnqueueFailure(enqueueResult)) {
+          return next(enqueueFailureToAppError(enqueueResult));
+        }
       }
 
       // Revoke shortlist socket access if participant/team lost shortlisted eligibility
@@ -1312,6 +1408,150 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
     });
   } catch (err) { next(err); }
 });
+
+// @route   GET /api/submissions/event/:eventId/screening-dlq
+// @desc    List dead-lettered AI screening submissions for an event
+router.get(
+  "/event/:eventId/screening-dlq",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      if (!isObjectIdOrHexString(req.params.eventId)) {
+        return next(new AppError("Event not found.", 404));
+      }
+
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+
+      if (
+        req.user.role !== "admin" &&
+        event.organizer.toString() !== req.user._id.toString()
+      ) {
+        return next(
+          new AppError("Not authorized to view the screening DLQ for this event.", 403)
+        );
+      }
+
+      const deadLettered = await Submission.find({
+        event: event._id,
+        screeningDeadLetter: true,
+      }).select(
+        "_id projectTitle status screeningStatus screeningAttempts screeningLastError screeningFailedAt screeningDeadLetter screeningDeadLetterAt screeningDeadLetterReason screeningDeadLetterMeta screeningIdempotencyKey screeningRubricVersion round"
+      );
+
+      res.status(200).json({
+        success: true,
+        count: deadLettered.length,
+        submissions: deadLettered,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/submissions/:id/screening-dlq/replay
+// @desc    Reset a dead-lettered submission and re-enqueue it for AI screening
+router.post(
+  "/:id/screening-dlq/replay",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      if (!isObjectIdOrHexString(req.params.id)) {
+        return next(new AppError("Submission not found.", 404));
+      }
+
+      const submission = await Submission.findById(req.params.id).populate("event");
+      if (!submission) {
+        return next(new AppError("Submission not found.", 404));
+      }
+
+      if (
+        req.user.role !== "admin" &&
+        submission.event?.organizer?.toString() !== req.user._id.toString()
+      ) {
+        return next(
+          new AppError("Not authorized to replay screening for this submission.", 403)
+        );
+      }
+
+      if (submission.status === "screening") {
+        return next(
+          new AppError(
+            "Cannot replay screening while AI screening is actively in progress.",
+            409
+          )
+        );
+      }
+
+      if (!submission.screeningDeadLetter) {
+        return next(
+          new AppError("Submission is not in the screening dead-letter queue.", 404)
+        );
+      }
+
+      const replayed = await Submission.findOneAndUpdate(
+        {
+          _id: submission._id,
+          status: { $ne: "screening" },
+          screeningDeadLetter: true,
+        },
+        {
+          $set: {
+            status: "screening_pending",
+            shortlistStatus: "pending",
+            screeningStatus: "queued",
+            screeningAttempts: 0,
+            screeningClaimedAt: null,
+            screeningLeaseToken: null,
+            screeningRetryAt: null,
+            screeningLastError: null,
+            screeningFailedAt: null,
+            screeningDeadLetter: false,
+            screeningDeadLetterAt: null,
+            screeningDeadLetterReason: null,
+            screeningDeadLetterMeta: null,
+          },
+        },
+        { new: true }
+      );
+
+      if (!replayed) {
+        return next(
+          new AppError(
+            "Submission screening state changed and can no longer be replayed.",
+            409
+          )
+        );
+      }
+
+      const enqueueResult = await screeningQueue.enqueue(replayed._id, {
+        force: true,
+        roundId: replayed.round
+          ? replayed.round.toString()
+          : submission.round
+            ? submission.round.toString()
+            : undefined,
+        evaluationCriteria: submission.event?.evaluationCriteria,
+      });
+      if (isEnqueueFailure(enqueueResult)) {
+        return next(enqueueFailureToAppError(enqueueResult));
+      }
+
+      res.status(200).json({
+        success: true,
+        message: "Dead-lettered submission re-queued for AI screening.",
+        submission: replayed,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 module.exports = router;
 module.exports.isSubmissionShortlisted = isSubmissionShortlisted;
