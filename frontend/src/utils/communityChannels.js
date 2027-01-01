@@ -56,13 +56,19 @@ export function canPostInChannel(channel, canManage = false) {
  */
 export function slugifyChannelId(raw) {
   if (typeof raw !== "string") return "";
-  return raw
+  const normalized = raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, CHANNEL_ID_MAX)
-    .replace(/-+$/g, "");
+    .replace(/[^a-z0-9]+/g, "-");
+  let start = 0;
+  let end = normalized.length;
+  while (start < end && normalized[start] === "-") start += 1;
+  while (end > start && normalized[end - 1] === "-") end -= 1;
+  let sliced = normalized.slice(start, end).slice(0, CHANNEL_ID_MAX);
+  while (sliced.endsWith("-")) {
+    sliced = sliced.slice(0, -1);
+  }
+  return sliced;
 }
 
 /**
