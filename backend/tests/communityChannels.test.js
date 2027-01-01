@@ -296,8 +296,25 @@ describe("Community Channel Management (#394)", () => {
     Poll.findById = originals.PollFindById;
     Poll.castVote = originals.PollCastVote;
 
-    if (ioServer) ioServer.close();
-    if (server) await new Promise((resolve) => server.close(resolve));
+    if (ioServer) {
+      ioServer.disconnectSockets(true);
+      await new Promise((resolve) => ioServer.close(resolve));
+      if (Array.isArray(ioServer.redisClients)) {
+        await Promise.allSettled(
+          ioServer.redisClients.map((c) =>
+            c.isOpen ? c.quit() : Promise.resolve()
+          )
+        );
+      }
+    }
+    if (server) {
+      if (typeof server.closeAllConnections === "function") {
+        server.closeAllConnections();
+      }
+      if (server.listening) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    }
   });
 
   beforeEach(() => {
@@ -630,6 +647,7 @@ describe("Community Channel Management (#394)", () => {
     const client = Client(baseUrl, {
       auth: { token: memberToken },
       transports: ["websocket"],
+      reconnection: false,
     });
 
     try {
@@ -649,8 +667,15 @@ describe("Community Channel Management (#394)", () => {
         );
       });
 
-      const channelsUpdatedPromise = new Promise((resolve) => {
-        client.once("channels_updated", resolve);
+      const channelsUpdatedPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("Timed out waiting for channels_updated")),
+          5000
+        );
+        client.once("channels_updated", (payload) => {
+          clearTimeout(timer);
+          resolve(payload);
+        });
       });
 
       // Archive mentoring channel via HTTP
@@ -677,8 +702,15 @@ describe("Community Channel Management (#394)", () => {
       );
 
       // Typing in the archived channel is now rejected
-      const socketErrPromise = new Promise((resolve) => {
-        client.once("socket_error", resolve);
+      const socketErrPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("Timed out waiting for socket_error")),
+          5000
+        );
+        client.once("socket_error", (payload) => {
+          clearTimeout(timer);
+          resolve(payload);
+        });
       });
       client.emit("typing", { channelId: `${mockCommunity._id}_mentoring` });
       const errPayload = await socketErrPromise;
