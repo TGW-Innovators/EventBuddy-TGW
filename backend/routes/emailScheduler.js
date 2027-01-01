@@ -10,21 +10,22 @@ const {
   editScheduledEmail,
 } = require("../utils/scheduledEmailDispatcher");
 
+const {
+  validateCustomRecipients,
+  MAX_CUSTOM_RECIPIENTS,
+} = require("../utils/customRecipients");
+
 // Create and edit share these rules, so an edit cannot store what create would refuse.
 function readEmailFields({ subject, htmlContent, targetAudience, customRecipients, scheduledAt }) {
   if (!subject || !htmlContent || !scheduledAt) {
     throw new AppError("Subject, HTML content, and scheduled date are required.", 400);
   }
 
-  if (targetAudience === "custom" && (!Array.isArray(customRecipients) || customRecipients.length === 0)) {
-    throw new AppError("Custom recipients are required when target audience is 'custom'.", 400);
-  }
-
   return {
     subject,
     htmlContent,
     targetAudience: targetAudience || "all_registered",
-    customRecipients: targetAudience === "custom" ? customRecipients : [],
+    customRecipients: targetAudience === "custom" ? validateCustomRecipients(customRecipients) : [],
     scheduledAt: new Date(scheduledAt),
   };
 }
@@ -319,3 +320,5 @@ router.executeEmailSend = (scheduledEmail) =>
 module.exports = router;
 module.exports.DEFAULT_SCHEDULED_EMAIL_PAGE_SIZE = DEFAULT_SCHEDULED_EMAIL_PAGE_SIZE;
 module.exports.MAX_SCHEDULED_EMAIL_PAGE_SIZE = MAX_SCHEDULED_EMAIL_PAGE_SIZE;
+module.exports.MAX_CUSTOM_RECIPIENTS = MAX_CUSTOM_RECIPIENTS;
+module.exports.readEmailFields = readEmailFields;

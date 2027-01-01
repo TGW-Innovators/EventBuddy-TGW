@@ -6,6 +6,7 @@ import {
   mergeScheduledEmailPage,
   SCHEDULED_EMAIL_PAGE_SIZE,
 } from "../utils/scheduledEmailHistory";
+import { validateCustomRecipients } from "../utils/scheduledEmailEditing";
 import {
   Mail,
   Clock,
@@ -179,9 +180,12 @@ const EmailScheduler = () => {
       return;
     }
 
-    if (targetAudience === "custom" && !customEmails.trim()) {
-      toast.error("Please provide at least one custom recipient email.");
-      return;
+    if (targetAudience === "custom") {
+      const recipientError = validateCustomRecipients(parseCustomRecipients(customEmails));
+      if (recipientError) {
+        toast.error(recipientError);
+        return;
+      }
     }
 
     const payload = editing ? getEmailChanges(editing, form) : toEmailPayload(form);
@@ -222,9 +226,12 @@ const EmailScheduler = () => {
       return;
     }
 
-    if (targetAudience === "custom" && !customEmails.trim()) {
-      toast.error("Please provide at least one custom recipient email.");
-      return;
+    if (targetAudience === "custom") {
+      const recipientError = validateCustomRecipients(parseCustomRecipients(customEmails));
+      if (recipientError) {
+        toast.error(recipientError);
+        return;
+      }
     }
 
     try {
