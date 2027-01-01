@@ -11,6 +11,7 @@ const { AI_MAX_TOKENS } = require("../utils/aiConfig");
 const emailService = require("../utils/emailService");
 const { formDefinition } = require("../utils/formDefinition");
 const { validateFormAnswers } = require("../utils/formResponseValidation");
+const { summarizeFormResponses } = require("../utils/formResponseAnalytics");
 const { validateAiFormStructure, INVALID_AI_FORM_MESSAGE } = require("../utils/aiFormValidation");
 // Zod schema for generating a form
 const generateFormSchema = z.object({
@@ -408,6 +409,49 @@ router.get("/:formId/responses", protect, authorize("organizer", "admin"), async
     });
   } catch (err) {
     next(err);
+  }
+});
+
+// @route   GET /api/forms/:formId/analytics
+// @desc    Summarize all responses, including archived forms (owner/admin only)
+router.get("/:formId/analytics", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  let cursor;
+  try {
+    const form = await ownedForm(req);
+    // A bounded cursor keeps memory proportional to the configured form, not
+    // the response count. Calculate totals from the same scan as distributions.
+    cursor = FormResponse.find({ form: form._id })
+      .select({ answers: 1, _id: 0 })
+      .lean()
+      .cursor({ batchSize: CSV_CURSOR_BATCH_SIZE });
+
+    async function* connectedResponses() {
+      for await (const response of cursor) {
+        if (res.destroyed) return;
+        yield response;
+      }
+    }
+    const analytics = await summarizeFormResponses(form.fields, connectedResponses());
+    if (res.destroyed) return;
+
+    // A schema edit before the first submission may race the scan. Never pair
+    // an old field definition with responses to changed questions.
+    const current = await ownedForm(req);
+    if (current.__v !== form.__v) {
+      throw new AppError("Form changed. Refresh analytics to try again.", 409);
+    }
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ success: true, ...analytics });
+  } catch (err) {
+    if (!res.destroyed) next(err);
+  } finally {
+    if (cursor) {
+      try {
+        await cursor.close();
+      } catch (closeErr) {
+        console.error("Failed to close form analytics cursor:", closeErr);
+      }
+    }
   }
 });
 

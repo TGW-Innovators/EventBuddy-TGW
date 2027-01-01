@@ -22,6 +22,9 @@
       "name": "registrations"
     },
     {
+      "name": "rounds"
+    },
+    {
       "name": "submissions"
     },
     {
@@ -35,6 +38,10 @@
     },
     {
       "name": "System"
+    },
+    {
+      "name": "scheduling",
+      "description": "Event-scoped venue, speaker, and equipment reservations."
     }
   ],
   "components": {
@@ -334,12 +341,17 @@
             "default": true
           },
           "minTeamSize": {
-            "type": "number",
-            "default": 2
+            "type": "integer",
+            "minimum": 1,
+            "default": 1,
+            "description": "Minimum number of team members, including the team leader."
           },
           "maxTeamSize": {
-            "type": "number",
-            "default": 4
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "default": 4,
+            "description": "Maximum number of team members, including the team leader."
           }
         },
         "required": [
@@ -351,6 +363,34 @@
           "eventEnd"
         ],
         "description": "Event start precedes end; registration start precedes registration end, which cannot follow event start; submission deadline cannot follow event end. At least one participation format must be enabled."
+      },
+      "RoundRubricCriterion": {
+        "type": "object",
+        "required": [
+          "name",
+          "weight"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Trimmed non-empty criterion name (1-100 characters). Must be unique (case-insensitive) within the round's rubrics array."
+          },
+          "description": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 500,
+            "default": "",
+            "description": "Optional trimmed criterion guidance (max 500 characters; omitted or null normalizes to an empty string)."
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Finite numeric weight from 0 to 100. Numeric strings representing finite numbers in [0, 100] are also accepted on input and normalized to numbers. Non-empty rubric arrays must sum to 100 within +/-1% (99 to 101)."
+          }
+        }
       },
       "Round": {
         "type": "object",
@@ -451,7 +491,14 @@
           },
           "maxParticipants": {
             "type": "number",
+            "minimum": 0,
             "nullable": true
+          },
+          "acceptedParticipantCount": {
+            "type": "number",
+            "minimum": 0,
+            "nullable": true,
+            "default": null
           },
           "isPublic": {
             "type": "boolean",
@@ -460,21 +507,10 @@
           "rubrics": {
             "type": "array",
             "items": {
-              "type": "object",
-              "properties": {
-                "name": {
-                  "type": "string"
-                },
-                "weight": {
-                  "type": "number",
-                  "default": 25
-                },
-                "description": {
-                  "type": "string",
-                  "default": ""
-                }
-              }
-            }
+              "$ref": "#/components/schemas/RoundRubricCriterion"
+            },
+            "default": [],
+            "description": "Custom evaluation criteria for this round. Empty array [] indicates no custom round rubric (event/default rubric fallback semantics)."
           },
           "submissionRequirements": {
             "type": "object",
@@ -530,6 +566,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "minLength": 1,
             "maxLength": 100
           },
           "description": {
@@ -551,7 +588,7 @@
           "order": {
             "type": "number",
             "nullable": true,
-            "description": "Finite round order number (numeric strings are also accepted). Omit, pass null, or pass an empty string to auto-assign the next order."
+            "description": "Positive integer round order number (numeric strings are also accepted). Omit, pass null, or pass an empty string to auto-assign the next order."
           },
           "startDate": {
             "type": "string",
@@ -570,6 +607,7 @@
           },
           "maxParticipants": {
             "type": "number",
+            "minimum": 0,
             "nullable": true
           },
           "isPublic": {
@@ -604,6 +642,13 @@
             "maximum": 100,
             "default": 75,
             "description": "Finite score threshold in [0, 100] (numeric strings are also accepted)."
+          },
+          "rubrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoundRubricCriterion"
+            },
+            "description": "Optional custom rubric criteria for this round. Omitted defaults to []. Empty array [] configures no custom round rubric (event/default fallback semantics). Non-empty arrays must have unique case-insensitive criterion names and weights summing to 100 +/- 1%."
           }
         }
       },
@@ -612,6 +657,7 @@
         "properties": {
           "name": {
             "type": "string",
+            "minLength": 1,
             "maxLength": 100
           },
           "description": {
@@ -630,7 +676,7 @@
           },
           "order": {
             "type": "number",
-            "description": "Finite round order number (numeric strings are also accepted)."
+            "description": "Positive integer round order number unique within the event (numeric strings are also accepted)."
           },
           "startDate": {
             "type": "string",
@@ -649,6 +695,7 @@
           },
           "maxParticipants": {
             "type": "number",
+            "minimum": 0,
             "nullable": true
           },
           "isPublic": {
@@ -678,6 +725,13 @@
             "minimum": 0,
             "maximum": 100,
             "description": "Finite score threshold in [0, 100] (numeric strings are also accepted)."
+          },
+          "rubrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoundRubricCriterion"
+            },
+            "description": "Optional custom rubric criteria. Omitting rubrics preserves the existing round.rubrics array. Passing [] clears custom round rubrics (restoring event/default fallback semantics). Non-empty arrays replace round.rubrics and must satisfy criterion uniqueness and 100 +/- 1% total weight rules."
           }
         }
       },
@@ -715,6 +769,45 @@
             "$ref": "#/components/schemas/Round"
           }
         }
+      },
+      "ValidationError": {
+        "type": "object",
+        "required": [
+          "success",
+          "message"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": false
+          },
+          "message": {
+            "type": "string",
+            "example": "Total rubric weight must equal 100% (±1%). Current total: 80%."
+          },
+          "errors": {
+            "type": "array",
+            "description": "Field-level validation details returned for structured validation errors (such as round rubric validation).",
+            "items": {
+              "type": "object",
+              "required": [
+                "field",
+                "message"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "example": "rubrics.0.name"
+                },
+                "message": {
+                  "type": "string",
+                  "example": "Criterion name is required."
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
       },
       "RoundScoreBreakdown": {
         "type": "object",
@@ -1002,6 +1095,202 @@
           }
         },
         "additionalProperties": true
+      },
+      "SchedulingIdentifier": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "pattern": "\\S",
+        "description": "Use a consistent identifier across events. The server trims it (1–120 characters), normalizes Unicode, lowercases it, and collapses whitespace."
+      },
+      "ScheduleBooking": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "start",
+          "end",
+          "venue"
+        ],
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO timestamp with Z or an explicit UTC offset."
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO timestamp with Z or an explicit UTC offset. Must be after start and no more than 24 hours later."
+          },
+          "venue": {
+            "$ref": "#/components/schemas/SchedulingIdentifier"
+          },
+          "speakers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchedulingIdentifier"
+            },
+            "maxItems": 30,
+            "default": []
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchedulingIdentifier"
+            },
+            "maxItems": 30,
+            "default": []
+          },
+          "alternativeVenues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchedulingIdentifier"
+            },
+            "maxItems": 10,
+            "default": [],
+            "description": "Additional venues to consider for suggestions; these are not booked by this request."
+          }
+        },
+        "example": {
+          "start": "2027-01-15T10:00:00+05:30",
+          "end": "2027-01-15T11:00:00+05:30",
+          "venue": "Hall A",
+          "speakers": [
+            "Speaker 1"
+          ],
+          "resources": [
+            "Projector 1"
+          ],
+          "alternativeVenues": [
+            "Hall B"
+          ]
+        }
+      },
+      "ScheduleReservation": {
+        "type": "object",
+        "required": [
+          "_id",
+          "event",
+          "start",
+          "end",
+          "venue",
+          "speakers",
+          "resources",
+          "keys",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "_id": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          },
+          "event": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "venue": {
+            "type": "string"
+          },
+          "speakers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Canonical, prefixed resource keys for this reservation."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SchedulingAlternative": {
+        "type": "object",
+        "required": [
+          "venue",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "venue": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    },
+    "responses": {
+      "SchedulingUnauthorized": {
+        "description": "The bearer token is missing, invalid, expired, or no longer identifies a user.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "SchedulingForbidden": {
+        "description": "The account is unverified, has the wrong role, or the organizer does not own the event.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "SchedulingRateLimited": {
+        "description": "Production API rate limit exceeded.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "SchedulingServerError": {
+        "description": "Unexpected server error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     }
   },
@@ -4146,13 +4435,13 @@
     "/registrations/event/{eventId}/waitlist": {
       "get": {
         "summary": "List the FIFO waitlist for an event",
-        "description": "Requires a verified administrator or the verified organizer who owns the event. Entries are ordered by waitlist timestamp, then registration timestamp, then registration ID.",
+        "description": "Requires a verified administrator or the verified organizer who owns the event. Entries are ordered by waitlist timestamp, then registration timestamp, then registration ID. Use `page` and `limit` to read further pages; the order and the queue positions continue across pages.",
         "tags": [
           "event"
         ],
         "responses": {
           "200": {
-            "description": "Returns the waitlist and total number of waitlisted registrations.",
+            "description": "Returns one page of the waitlist and the total number of waitlisted registrations.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4160,7 +4449,12 @@
                   "required": [
                     "success",
                     "count",
-                    "waitlist"
+                    "waitlist",
+                    "totalCount",
+                    "totalPages",
+                    "currentPage",
+                    "limit",
+                    "hasMore"
                   ],
                   "properties": {
                     "success": {
@@ -4171,7 +4465,8 @@
                     },
                     "count": {
                       "type": "integer",
-                      "minimum": 0
+                      "minimum": 0,
+                      "description": "Total number of waitlisted registrations, same as `totalCount`. Not the number of entries on this page."
                     },
                     "waitlist": {
                       "type": "array",
@@ -4237,7 +4532,7 @@
                           "queuePosition": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "One-based position in the FIFO waitlist."
+                            "description": "One-based position in the whole FIFO waitlist, not only on this page."
                           },
                           "seatsRequired": {
                             "type": "integer",
@@ -4246,6 +4541,27 @@
                           }
                         }
                       }
+                    },
+                    "totalCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "totalPages": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "currentPage": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 50
+                    },
+                    "hasMore": {
+                      "type": "boolean",
+                      "description": "Whether another page follows this one."
                     }
                   }
                 }
@@ -4253,7 +4569,7 @@
             }
           },
           "400": {
-            "description": "Invalid event ID.",
+            "description": "Invalid event ID, page or limit.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4318,6 +4634,29 @@
               "pattern": "^[0-9a-fA-F]{24}$"
             },
             "description": "MongoDB event ID."
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "Page number (positive integer). Invalid values return 400. A page past the end returns an empty waitlist.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size (positive integer, maximum 50). Invalid or larger values return 400.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            }
           }
         ]
       }
@@ -5500,6 +5839,16 @@
               }
             }
           },
+          "409": {
+            "description": "AI screening is already in progress for this submission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Unexpected server error.",
             "content": {
@@ -5579,6 +5928,16 @@
           },
           "404": {
             "description": "Requested resource was not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "AI screening is already in progress for this submission.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6453,7 +6812,7 @@
       },
       "post": {
         "summary": "Create a round for an event",
-        "description": "Creates a new round for the event, including optional scoringMode (default elimination) and autoAdvanceThreshold (default 75). Required role: event organizer or admin.",
+        "description": "Creates a new round for the event, including optional scoringMode (default elimination), autoAdvanceThreshold (default 75), and custom round rubrics. Required role: event organizer or admin. When rubrics is omitted, the created round defaults to []. Passing rubrics: [] configures no custom round rubrics (event/default fallback semantics). Non-empty rubrics must contain objects with trimmed non-empty unique (case-insensitive) name (<= 100 chars), optional trimmed description (<= 500 chars), and finite weight in [0, 100] summing to 100 +/- 1%.",
         "tags": [
           "rounds"
         ],
@@ -6495,11 +6854,11 @@
             }
           },
           "400": {
-            "description": "Invalid round fields (status, scoringMode, autoAdvanceThreshold, dates, order, schedulePaused, or schema validation failure).",
+            "description": "Invalid round or rubric fields (status, scoringMode, autoAdvanceThreshold, dates, order, schedulePaused, rubrics, or schema validation failure).",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/ValidationError"
                 }
               }
             }
@@ -6560,7 +6919,7 @@
     "/rounds/{roundId}": {
       "put": {
         "summary": "Update a round",
-        "description": "Updates round metadata, schedule, status, scoringMode, or autoAdvanceThreshold. Required role: event organizer or admin.",
+        "description": "Updates round metadata, schedule, status, scoringMode, autoAdvanceThreshold, or custom round rubrics. Required role: event organizer or admin. Omitting rubrics preserves existing round.rubrics. Passing rubrics: [] clears custom round rubrics (restoring event/default fallback semantics). Non-empty rubrics replace round.rubrics and must satisfy trimmed non-empty unique (case-insensitive) name (<= 100 chars), optional trimmed description (<= 500 chars), and finite weight in [0, 100] summing to 100 +/- 1%.",
         "tags": [
           "rounds"
         ],
@@ -6602,11 +6961,11 @@
             }
           },
           "400": {
-            "description": "Invalid round fields (dates, schedulePaused, scoringMode, autoAdvanceThreshold, order, status, or CastError).",
+            "description": "Invalid round or rubric fields (dates, schedulePaused, scoringMode, autoAdvanceThreshold, order, status, rubrics, or CastError).",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/ValidationError"
                 }
               }
             }
@@ -7740,6 +8099,189 @@
         ]
       }
     },
+    "/forms/{formId}/analytics": {
+      "get": {
+        "summary": "Aggregate form response analytics",
+        "description": "Owning organizer or admin only. Includes closed/archived forms; returns only configured question/choice labels and counts, not respondent-level values. All response records are counted, independently of pagination.",
+        "tags": [
+          "{formId}"
+        ],
+        "responses": {
+          "200": {
+            "description": "Aggregate response counts.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "totalResponses",
+                    "fields"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "totalResponses": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "label",
+                          "type",
+                          "answeredCount",
+                          "unansweredCount",
+                          "unmappedCount"
+                        ],
+                        "properties": {
+                          "label": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "text",
+                              "email",
+                              "textarea",
+                              "dropdown",
+                              "radio",
+                              "checkbox"
+                            ]
+                          },
+                          "answeredCount": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Nonblank string or at least one recognized selection."
+                          },
+                          "unansweredCount": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Missing, null or blank value; empty checkbox selection."
+                          },
+                          "unmappedCount": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Malformed answer or no recognized choice."
+                          },
+                          "options": {
+                            "type": "array",
+                            "description": "Choice fields only; configured options and counts including zero. Each option counts at most once per response.",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "option",
+                                "count"
+                              ],
+                              "properties": {
+                                "option": {
+                                  "type": "string"
+                                },
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid form ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not authorized to view this form.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Form or event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Form changed during aggregation; refresh and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "formId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "MongoDB form ID."
+          }
+        ]
+      }
+    },
     "/forms/{formId}/export": {
       "get": {
         "summary": "Export form responses",
@@ -7966,6 +8508,316 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/scheduling/event/{eventId}": {
+      "parameters": [
+        {
+          "name": "eventId",
+          "in": "path",
+          "required": true,
+          "description": "Event ID (24 hexadecimal characters).",
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "createScheduleReservation",
+        "summary": "Reserve resources for an event",
+        "description": "Reserves the venue, speakers, and equipment together. The interval must fit within the event window; cancelled and completed events cannot accept bookings. Adjacent reservations are allowed. Requires a verified organizer who owns the event, or a verified admin for any event.",
+        "tags": [
+          "scheduling"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleBooking"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Reservation created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "reservation"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "reservation": {
+                      "$ref": "#/components/schemas/ScheduleReservation"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event ID or request body, or booking outside the active event window.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/SchedulingUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/SchedulingForbidden"
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An overlapping reservation uses a requested resource. Up to five advisory alternatives preserve duration, speakers, and equipment within the event window. They are not holds; submit the chosen slot as a new booking for an atomic availability check.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "message",
+                    "alternatives"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "Resource unavailable"
+                    },
+                    "alternatives": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SchedulingAlternative"
+                      },
+                      "maxItems": 5,
+                      "description": "May be empty. Suggestions consider alternate venues at the requested start and 15-minute increments up to 24 hours later."
+                    }
+                  }
+                },
+                "example": {
+                  "success": false,
+                  "message": "Resource unavailable",
+                  "alternatives": [
+                    {
+                      "venue": "hall b",
+                      "start": "2027-01-15T04:30:00.000Z",
+                      "end": "2027-01-15T05:30:00.000Z"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/SchedulingRateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/SchedulingServerError"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listScheduleReservations",
+        "summary": "List an event’s reservations",
+        "description": "Returns up to 500 reservations sorted by start and then by reservation ID, both ascending. Requires a verified organizer who owns the event, or a verified admin for any event.",
+        "tags": [
+          "scheduling"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reservations for this event; the array may be empty.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "reservations"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "reservations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ScheduleReservation"
+                      },
+                      "maxItems": 500
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/SchedulingUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/SchedulingForbidden"
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/SchedulingRateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/SchedulingServerError"
+          }
+        }
+      }
+    },
+    "/scheduling/event/{eventId}/{id}": {
+      "parameters": [
+        {
+          "name": "eventId",
+          "in": "path",
+          "required": true,
+          "description": "Event ID (24 hexadecimal characters).",
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Reservation ID (24 hexadecimal characters).",
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{24}$"
+          }
+        }
+      ],
+      "delete": {
+        "operationId": "releaseScheduleReservation",
+        "summary": "Release a reservation",
+        "description": "Releases only a reservation belonging to the specified event. Requires a verified organizer who owns the event, or a verified admin for any event.",
+        "tags": [
+          "scheduling"
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reservation released.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event or reservation ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/SchedulingUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/SchedulingForbidden"
+          },
+          "404": {
+            "description": "Event not found, or no matching reservation in this event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/SchedulingRateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/SchedulingServerError"
           }
         }
       }

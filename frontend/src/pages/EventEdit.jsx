@@ -9,7 +9,9 @@ import {
   Award, Eye, Filter, Sparkles, AlertCircle, RefreshCw, Settings
 } from "lucide-react";
 import EvaluationRubricEditor from "../components/features/EvaluationRubricEditor";
+import StatusBadge from "../components/ui/StatusBadge";
 import RoundManager from "../components/features/RoundManager";
+import ResourceScheduler from "../components/features/ResourceScheduler";
 import { canManageEvent } from "../utils/eventPermissions";
 import { formatEventDateInputs, resolveEventDateInputs } from "../utils/eventDateInputs";
 
@@ -18,13 +20,18 @@ import SubmissionLoadMore from "../components/features/SubmissionLoadMore";
 import { keepExistingFilter, submissionPageParams } from "../utils/submissionFilters.js";
 import { mergeSubmissionPage } from "../utils/submissionPages.js";
 
+const screeningStates = ["screening_pending", "screening", "screened"];
+const submissionFilters = [
+  "all", "submitted", ...screeningStates, "under_review", "shortlisted", "rejected", "winner",
+];
+
 const EventEdit = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useContext(AuthContext);
 
   // Tab State
-  const [activeTab, setActiveTab] = useState("settings"); // "settings" | "submissions"
+  const [activeTab, setActiveTab] = useState("settings"); // "settings" | "rubric" | "scheduling" | "submissions"
 
   // Loading States
   const [isLoading, setIsLoading] = useState(true);
@@ -50,7 +57,7 @@ const EventEdit = () => {
     visibility: "public",
     allowSolo: true,
     allowTeam: true,
-    minTeamSize: 2,
+    minTeamSize: 1,
     maxTeamSize: 4
   });
 
@@ -103,7 +110,7 @@ const EventEdit = () => {
           visibility: ev.visibility || "public",
           allowSolo: ev.allowSolo !== undefined ? ev.allowSolo : true,
           allowTeam: ev.allowTeam !== undefined ? ev.allowTeam : true,
-          minTeamSize: ev.minTeamSize !== undefined ? ev.minTeamSize : 2,
+          minTeamSize: ev.minTeamSize !== undefined ? ev.minTeamSize : 1,
           maxTeamSize: ev.maxTeamSize !== undefined ? ev.maxTeamSize : 4,
           evaluationCriteria: ev.evaluationCriteria || []
         });
@@ -234,7 +241,7 @@ const EventEdit = () => {
         ...formData,
         ...Object.fromEntries(Object.entries(eventDates).map(([field, date]) => [field, date?.toISOString() ?? null])),
         maxParticipants: formData.maxParticipants ? parseInt(formData.maxParticipants) : null,
-        minTeamSize: formData.allowTeam ? parseInt(formData.minTeamSize) : 2,
+        minTeamSize: formData.allowTeam ? parseInt(formData.minTeamSize) : 1,
         maxTeamSize: formData.allowTeam ? parseInt(formData.maxTeamSize) : 4,
       };
 
@@ -398,17 +405,6 @@ const EventEdit = () => {
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
-  const statusBadgeColor = (status) => {
-    const map = {
-      submitted: "bg-blue-500/20 text-blue-400 border-blue-500/30",
-      under_review: "bg-yellow-500/20 text-yellow-400 border-yellow-500/30",
-      shortlisted: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30",
-      rejected: "bg-red-500/20 text-red-400 border-red-500/30",
-      winner: "bg-amber-500/20 text-amber-300 border-amber-500/30",
-    };
-    return map[status] || "bg-slate-500/20 text-slate-400 border-slate-500/30";
-  };
-
   const filteredSubmissions = submissions.filter((sub) => {
     if (submissionFilter === "all") return true;
     return sub.status === submissionFilter;
@@ -448,7 +444,7 @@ const EventEdit = () => {
           </div>
 
           {/* Tab Selection */}
-          <div className="flex bg-slate-900/50 border border-white/10 rounded-2xl p-1 shrink-0">
+          <div className="flex flex-wrap bg-slate-900/50 border border-white/10 rounded-2xl p-1 shrink-0">
             <button
               onClick={() => setActiveTab("settings")}
               className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wider uppercase transition-all duration-200 ${
@@ -470,6 +466,16 @@ const EventEdit = () => {
               AI Rubric &amp; Rounds
             </button>
             <button
+              onClick={() => setActiveTab("scheduling")}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wider uppercase transition-all duration-200 ${
+                activeTab === "scheduling"
+                  ? "bg-primary text-white shadow-lg shadow-primary/20"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Scheduling
+            </button>
+            <button
               onClick={() => setActiveTab("submissions")}
               className={`px-4 py-2 rounded-xl text-xs font-semibold tracking-wider uppercase transition-all duration-200 ${
                 activeTab === "submissions"
@@ -483,7 +489,14 @@ const EventEdit = () => {
         </div>
 
         {/* Tab content view switching */}
-        {activeTab === "rubric" ? (
+        {activeTab === "scheduling" ? (
+          // ================= SCHEDULING TAB =================
+          <ResourceScheduler
+            eventId={id}
+            event={savedEvent.current}
+            canManage={canManageEvent(user, { organizer })}
+          />
+        ) : activeTab === "rubric" ? (
           // ================= AI RUBRIC & ROUNDS TAB =================
           <div className="space-y-8">
             <div className="glass-card p-6 sm:p-8">
@@ -762,7 +775,7 @@ const EventEdit = () => {
                         name="minTeamSize"
                         value={formData.minTeamSize}
                         onChange={handleChange}
-                        min="2"
+                        min="1"
                         className="w-full rounded-lg bg-slate-900 border border-white/10 px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-primary"
                         disabled={isSubmitting}
                       />
@@ -774,7 +787,8 @@ const EventEdit = () => {
                         name="maxTeamSize"
                         value={formData.maxTeamSize}
                         onChange={handleChange}
-                        min="2"
+                        min="1"
+                        max="8"
                         className="w-full rounded-lg bg-slate-900 border border-white/10 px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-1 focus:ring-primary"
                         disabled={isSubmitting}
                       />
@@ -983,9 +997,11 @@ const EventEdit = () => {
                 <span>Filter loaded submissions:</span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {["all", "submitted", "under_review", "shortlisted", "rejected", "winner"].map((status) => (
+                {submissionFilters.map((status) => (
                   <button
                     key={status}
+                    type="button"
+                    aria-pressed={submissionFilter === status}
                     onClick={() => setSubmissionFilter(status)}
                     className={`px-3 py-1 rounded-xl text-xs font-semibold capitalize transition-all duration-200 ${
                       submissionFilter === status
@@ -1033,9 +1049,7 @@ const EventEdit = () => {
                         
                         {/* Badge header */}
                         <div className="flex items-center gap-3 flex-wrap">
-                          <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${statusBadgeColor(sub.status)}`}>
-                            {sub.status.replace("_", " ")}
-                          </span>
+                          <StatusBadge status={sub.status} />
                           {sub.track?.name ? (
                             <span className="text-[10px] font-bold uppercase tracking-wider bg-white/5 border border-white/10 px-2 py-0.5 rounded text-slate-400">
                               Track: {sub.track.name}
@@ -1184,6 +1198,9 @@ const EventEdit = () => {
                             onChange={(e) => handleGradeSubmission(sub._id, e.target.value)}
                             className="w-full bg-slate-950 border border-white/10 hover:border-white/20 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all cursor-pointer"
                           >
+                            {screeningStates.includes(sub.status) && (
+                              <option value={sub.status} disabled>{sub.status.replace("_", " ")}</option>
+                            )}
                             <option value="submitted">Submitted</option>
                             <option value="under_review">Under Review</option>
                             <option value="shortlisted">Shortlisted</option>

@@ -16,12 +16,26 @@ import {
   ChevronUp,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
 } from "lucide-react";
 import StatusBadge from "../ui/StatusBadge";
+import RoundRubricEditor from "./RoundRubricEditor";
 import { RoundSettingsBadges, RoundSettingsFields } from "./RoundSettings";
 import { manageModalFocus } from "../ui/modalFocus";
 import { formatRoundDateInputs } from "../../utils/roundDateInputs";
 import { normalizeRoundSettings } from "../../utils/roundSettings";
+import {
+  DEFAULT_ROUND_SUBMISSION_REQUIREMENTS,
+  SUBMISSION_REQUIREMENT_OPTIONS,
+  normalizeRoundSubmissionRequirements,
+} from "../../utils/roundRequirements.js";
+import {
+  calculateRoundRubricTotalWeight,
+  cloneRoundRubrics,
+  mapRoundRubricServerErrors,
+  serializeRoundRubricsPayload,
+  validateRoundRubrics,
+} from "../../utils/roundRubrics";
 import {
   SCORING_MODE_OPTIONS,
   getScoringModeOption,
@@ -382,6 +396,26 @@ const RoundCard = ({
         </p>
       )}
 
+      {round.submissionRequirements && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-3">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+            Required:
+          </span>
+          {SUBMISSION_REQUIREMENT_OPTIONS.some((opt) => round.submissionRequirements[opt.key]) ? (
+            SUBMISSION_REQUIREMENT_OPTIONS.filter((opt) => round.submissionRequirements[opt.key]).map((opt) => (
+              <span
+                key={opt.key}
+                className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-primary/10 text-primary border border-primary/20"
+              >
+                {opt.label}
+              </span>
+            ))
+          ) : (
+            <span className="text-[10px] text-slate-500">None</span>
+          )}
+        </div>
+      )}
+
       {isOrganizer && <RoundSettingsBadges round={round} />}
 
       <div className="flex flex-wrap gap-4 text-[10px] text-slate-500 font-mono mb-4 border-t border-white/5 pt-3">
@@ -398,6 +432,38 @@ const RoundCard = ({
           </span>
         )}
       </div>
+
+      {Array.isArray(round.rubrics) && round.rubrics.length > 0 ? (
+        <div className="mb-4 rounded-xl border border-cyan-500/20 bg-cyan-500/5 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-cyan-300">
+              <SlidersHorizontal className="h-3 w-3" />
+              Custom Rubric ({round.rubrics.length}{" "}
+              {round.rubrics.length === 1 ? "criterion" : "criteria"})
+            </span>
+            <span className="font-mono font-semibold text-emerald-300">
+              {calculateRoundRubricTotalWeight(round.rubrics)}% total
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {round.rubrics.map((criterion, idx) => (
+              <span
+                key={`${criterion.name}-${idx}`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-white/10 bg-slate-900/70 text-[11px] text-slate-200"
+              >
+                <span className="font-medium">{criterion.name}</span>
+                <span className="text-cyan-300 font-mono">{criterion.weight}%</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="mb-4">
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-white/10 bg-white/[0.02] text-[10px] font-medium text-slate-400">
+            Rubric: Event / Default Fallback
+          </span>
+        </div>
+      )}
 
       {isOrganizer && (
         <div className="space-y-2">
@@ -527,17 +593,33 @@ const roundFormValues = (round) => ({
   order: round.order ?? "",
   scoringMode: round.scoringMode || "elimination",
   autoAdvanceThreshold: round.autoAdvanceThreshold ?? 75,
+  rubrics: cloneRoundRubrics(round.rubrics || []),
   ...normalizeRoundSettings(round),
   ...formatRoundDateInputs(round),
+  submissionRequirements: normalizeRoundSubmissionRequirements(
+    round.submissionRequirements
+  ),
 });
 
-const RoundForm = ({ initial, onSave, onCancel, saving }) => {
+const RoundForm = ({
+  initial,
+  onSave,
+  onCancel,
+  saving,
+  serverErrors = {},
+  onClearServerErrors,
+}) => {
   const idPrefix = useId();
   const fieldId = (name) => `${idPrefix}-${name}`;
 
   const [form, setForm] = useState(() =>
     initial
-      ? roundFormValues(initial)
+      ? {
+          ...roundFormValues(initial),
+          submissionRequirements: normalizeRoundSubmissionRequirements(
+            initial.submissionRequirements
+          ),
+        }
       : {
           name: "",
           description: "",
@@ -548,12 +630,24 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
           submissionDeadline: "",
           maxParticipants: "",
           status: "upcoming",
+          isPublic: true,
           scoringMode: "elimination",
           autoAdvanceThreshold: 75,
+          rubrics: [],
           ...normalizeRoundSettings(),
+          submissionRequirements: { ...DEFAULT_ROUND_SUBMISSION_REQUIREMENTS },
         }
   );
   const [fieldErrors, setFieldErrors] = useState({});
+  const [rubricErrors, setRubricErrors] = useState({});
+  const [hasSubmitted, setHasSubmitted] = useState(false);
+
+  useEffect(() => {
+    if (serverErrors && Object.keys(serverErrors).length > 0) {
+      setRubricErrors(serverErrors);
+      setHasSubmitted(true);
+    }
+  }, [serverErrors]);
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -573,20 +667,57 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
     });
   };
 
+  const handleRequirementToggle = (key) => {
+    setForm((prev) => ({
+      ...prev,
+      submissionRequirements: {
+        ...normalizeRoundSubmissionRequirements(prev.submissionRequirements),
+        [key]: !prev.submissionRequirements?.[key],
+      },
+    }));
+  };
+
+  const handleRubricsChange = (nextRubrics) => {
+    setForm((prev) => ({ ...prev, rubrics: nextRubrics }));
+    if (onClearServerErrors) onClearServerErrors();
+    if (hasSubmitted || Object.keys(rubricErrors).length > 0) {
+      const validation = validateRoundRubrics(nextRubrics);
+      setRubricErrors(validation.errorsByField);
+    }
+  };
+
   const handleSubmit = (e) => {
     e.preventDefault();
+    setHasSubmitted(true);
     const validation = validateRoundConfig(form, initial || {});
+    const rubricValidation = validateRoundRubrics(form.rubrics || []);
+    setRubricErrors(rubricValidation.errorsByField);
+
     if (!validation.valid) {
       setFieldErrors(validation.errors);
       toast.error(validation.firstError);
       return;
     }
     setFieldErrors({});
-    onSave(form, validation.resolvedDates);
+
+    if (!rubricValidation.valid) {
+      toast.error(
+        rubricValidation.fieldErrorsList[0]?.message ||
+          "Please fix the round rubric errors before saving."
+      );
+      return;
+    }
+
+    onSave(
+      {
+        ...form,
+        rubrics: serializeRoundRubricsPayload(form.rubrics || []),
+      },
+      validation.resolvedDates
+    );
   };
 
   const selectedModeOption = getScoringModeOption(form.scoringMode);
-
   return (
     <form
       onSubmit={handleSubmit}
@@ -924,6 +1055,36 @@ const RoundForm = ({ initial, onSave, onCancel, saving }) => {
         />
       </div>
 
+      <div className="space-y-2 border-t border-white/5 pt-3">
+        <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+          Submission Deliverables Required
+        </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {SUBMISSION_REQUIREMENT_OPTIONS.map(({ key, label }) => (
+            <label
+              key={key}
+              className="flex items-center gap-2 rounded-xl bg-slate-900/70 border border-white/10 px-3 py-2 text-xs text-slate-200 cursor-pointer hover:border-white/20"
+            >
+              <input
+                type="checkbox"
+                name={`submissionRequirements.${key}`}
+                checked={Boolean(form.submissionRequirements?.[key])}
+                onChange={() => handleRequirementToggle(key)}
+                className="rounded border-white/20 bg-slate-950 text-primary focus:ring-primary/50"
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+      </div>
+
+      <RoundRubricEditor
+        rubrics={form.rubrics}
+        onChange={handleRubricsChange}
+        errors={rubricErrors}
+        disabled={saving}
+      />
+
       <RoundSettingsFields values={form} onChange={handleChange} disabled={saving} />
 
       <div className="flex gap-3 pt-2">
@@ -954,29 +1115,35 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
   const [showForm, setShowForm] = useState(false);
   const [editingRound, setEditingRound] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [serverRubricErrors, setServerRubricErrors] = useState({});
 
   const [confirmRoundId, setConfirmRoundId] = useState(null);
   const [advancingRoundIds, setAdvancingRoundIds] = useState({});
   const [advancementResults, setAdvancementResults] = useState({});
   const [advancementErrors, setAdvancementErrors] = useState({});
 
-  const fetchRounds = async () => {
-    if (!eventId || eventId === "undefined") {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await api.get(`/rounds/event/${eventId}`);
-      if (res.data?.success) setRounds(res.data.rounds);
-    } catch (_) {}
-    setLoading(false);
-  };
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const reload = () => setRevision(value => value + 1);
 
   useEffect(() => {
-    if (eventId && eventId !== "undefined") fetchRounds();
-    else setLoading(false);
-  }, [eventId]);
+    let active = true;
+    async function load() {
+      setLoading(true);
+      setLoadFailed(false);
+      try {
+        const { data } = await api.get(`/rounds/event/${eventId}`);
+        if (!data?.success || !Array.isArray(data.rounds)) throw new Error("Invalid round list");
+        if (active) setRounds(data.rounds);
+      } catch {
+        if (active) setLoadFailed(true);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, [eventId, revision]);
 
   const handleSave = async (formData, preResolvedDates = null) => {
     if (!isOrganizer) return;
@@ -985,7 +1152,17 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
       toast.error(validation.firstError);
       return;
     }
+    const rubricValidation = validateRoundRubrics(formData.rubrics || []);
+    if (!rubricValidation.valid) {
+      setServerRubricErrors(rubricValidation.errorsByField);
+      toast.error(
+        rubricValidation.fieldErrorsList[0]?.message ||
+          "Please fix the round rubric errors before saving."
+      );
+      return;
+    }
 
+    const serializedRubrics = serializeRoundRubricsPayload(formData.rubrics || []);
     const payload = {
       ...buildRoundPayload(
         formData,
@@ -993,15 +1170,38 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
         preResolvedDates || validation.resolvedDates
       ),
       ...normalizeRoundSettings(formData),
+      submissionRequirements: normalizeRoundSubmissionRequirements(
+        formData.submissionRequirements
+      ),
     };
     // The scheduler or another editor may have changed the round since it was
     // loaded. Only send fields changed in this form so stale values cannot undo that.
     if (editingRound) {
       const initial = roundFormValues(editingRound);
       for (const field of Object.keys(payload)) {
-        if (formData[field] === initial[field]) delete payload[field];
+        if (field === "submissionRequirements") {
+          const curReqs = normalizeRoundSubmissionRequirements(
+            formData.submissionRequirements
+          );
+          const initReqs = initial.submissionRequirements;
+          if (
+            SUBMISSION_REQUIREMENT_OPTIONS.every(
+              ({ key }) => Boolean(curReqs[key]) === Boolean(initReqs[key])
+            )
+          ) {
+            delete payload[field];
+          }
+        } else if (formData[field] === initial[field]) {
+          delete payload[field];
+        }
       }
+      if (Array.isArray(editingRound.rubrics) || serializedRubrics.length > 0) {
+        payload.rubrics = serializedRubrics;
+      }
+    } else {
+      payload.rubrics = serializedRubrics;
     }
+    setServerRubricErrors({});
     setSaving(true);
     try {
       if (editingRound) {
@@ -1031,7 +1231,12 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
       }
       setShowForm(false);
       setEditingRound(null);
+      setServerRubricErrors({});
     } catch (err) {
+      const mappedErrors = mapRoundRubricServerErrors(err.response?.data);
+      if (Object.keys(mappedErrors).length > 0) {
+        setServerRubricErrors(mappedErrors);
+      }
       toast.error(err.response?.data?.message || "Failed to save round.");
     }
     setSaving(false);
@@ -1054,6 +1259,7 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
     if (!isOrganizer) return;
     setConfirmRoundId(null);
     setEditingRound(round);
+    setServerRubricErrors({});
     setShowForm(true);
   };
 
@@ -1132,11 +1338,16 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
             Structure your event into multiple phases (Online → Shortlist → Finals)
           </p>
         </div>
-        {!showForm && isOrganizer && (
+        {isOrganizer && !showForm && !loadFailed && (
+          <button type="button" onClick={reload} disabled={loading || saving}
+            className="text-xs text-slate-300 disabled:opacity-50">Refresh</button>
+        )}
+        {!showForm && isOrganizer && !loadFailed && !loading && (
           <button
             type="button"
             onClick={() => {
               setEditingRound(null);
+              setServerRubricErrors({});
               setShowForm(true);
             }}
             className="btn-primary px-4 py-2 text-xs font-bold flex items-center gap-1.5"
@@ -1155,16 +1366,26 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
           onCancel={() => {
             setShowForm(false);
             setEditingRound(null);
+            setServerRubricErrors({});
           }}
           saving={saving}
+          serverErrors={serverRubricErrors}
+          onClearServerErrors={() => setServerRubricErrors({})}
         />
       )}
 
-      {loading ? (
+      {loadFailed && (
+        <div role="alert" className="flex items-center gap-3 text-sm text-rose-300">
+          Could not load rounds.{rounds.length > 0 && " Showing the last loaded rounds."}
+          <button type="button" onClick={reload} className="font-bold underline">Retry</button>
+        </div>
+      )}
+
+      {loading && rounds.length === 0 ? (
         <div className="flex justify-center py-8">
           <div className="h-6 w-6 animate-spin rounded-full border-4 border-primary border-t-transparent" />
         </div>
-      ) : rounds.length === 0 ? (
+      ) : rounds.length === 0 && !loadFailed ? (
         <div className="border border-dashed border-white/10 rounded-xl p-8 text-center bg-white/[0.01]">
           <p className="text-xs text-slate-500">
             No rounds defined yet.
@@ -1200,4 +1421,8 @@ const RoundManager = ({ eventId, isOrganizer = false }) => {
   );
 };
 
-export default RoundManager;
+// Reset cached rounds and forms when navigating between events.
+export default function EventRounds(props) {
+  if (!props.eventId || props.eventId === "undefined") return null;
+  return <RoundManager key={props.eventId} {...props} />;
+}

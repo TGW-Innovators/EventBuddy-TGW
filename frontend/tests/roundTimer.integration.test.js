@@ -11,8 +11,22 @@ import { build } from "vite";
 const exec = promisify(execFile);
 
 async function findBrowser() {
-  for (const executable of [process.env.CHROME_BIN, process.env.CHROMIUM_BIN,
-    "google-chrome", "google-chrome-stable", "chromium", "chromium-browser"].filter(Boolean)) {
+  const localChrome = process.env.LOCALAPPDATA
+    ? join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe")
+    : null;
+  for (const executable of [
+    process.env.CHROME_BIN,
+    process.env.CHROMIUM_BIN,
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    localChrome,
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
+  ].filter(Boolean)) {
     try {
       await exec(executable, ["--version"], { timeout: 10000 });
       return executable;

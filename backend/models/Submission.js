@@ -64,19 +64,19 @@ const submissionSchema = new mongoose.Schema(
     },
     fileUrl: {
       type: String,
-      required: [true, "Submission file is required"],
+      default: "",
     },
     fileName: {
       type: String,
-      required: [true, "File name is required"],
+      default: "",
     },
     fileSize: {
       type: Number,
-      required: [true, "File size is required"],
+      default: 0,
     },
     fileType: {
       type: String,
-      required: [true, "File type is required"],
+      default: "",
     },
     aiScorecard: {
       criterionScores: [
@@ -136,6 +136,31 @@ const submissionSchema = new mongoose.Schema(
       shortlistRecommendation: { type: Boolean, default: false },
       shortlistReason: { type: String, default: "" },
       screenedAt: { type: Date, default: null },
+      screeningRunId: { type: String, default: null },
+      rubricSnapshot: {
+        type: new mongoose.Schema(
+          {
+            source: {
+              type: String,
+              enum: ["round", "event", "default"],
+            },
+            roundId: { type: String, default: null },
+            eventId: { type: String, default: null },
+            version: { type: String, default: null },
+            criteria: [
+              {
+                _id: false,
+                name: { type: String },
+                description: { type: String, default: "" },
+                weight: { type: Number },
+              },
+            ],
+            resolvedAt: { type: Date, default: null },
+          },
+          { _id: false }
+        ),
+        default: null,
+      },
       screeningHistory: { type: Array, default: [] }
     },
     shortlistStatus: {

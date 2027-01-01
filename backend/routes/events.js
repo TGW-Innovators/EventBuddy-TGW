@@ -4,12 +4,14 @@ const Event = require("../models/Event");
 const Track = require("../models/Track");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const { validateEvaluationCriteria } = require("../utils/rubricResolver");
 const { parsePaginationParam } = require("../utils/pagination");
 const { z } = require("zod");
 const { getMaxTokens } = require("../utils/aiConfig");
 const rateLimit = require("express-rate-limit");
 const User = require("../models/User");
 const emailService = require("../utils/emailService");
+const { MAX_TEAM_SIZE } = require("../constants/teamSize");
 const {
   promoteWaitlistedRegistrations,
   updateEventWithCapacityGuard,
@@ -137,8 +139,8 @@ const eventValidationSchema = z.object({
   visibility: z.enum(["public", "private"]).optional().default("public"),
   allowSolo: z.boolean().optional().default(true),
   allowTeam: z.boolean().optional().default(true),
-  minTeamSize: z.number().optional().default(2),
-  maxTeamSize: z.number().optional().default(4)
+  minTeamSize: z.number().int("Minimum team size must be a whole number").min(1, "Minimum team size must be at least 1").optional().default(1),
+  maxTeamSize: z.number().int("Maximum team size must be a whole number").min(1, "Maximum team size must be at least 1").max(MAX_TEAM_SIZE, `Maximum team size cannot exceed ${MAX_TEAM_SIZE}`).optional().default(4)
 }).refine(data => {
   const start = new Date(data.eventStart);
   const end = new Date(data.eventEnd);
@@ -911,15 +913,6 @@ router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
 
 // @route   PUT /api/events/:id/evaluation-criteria
 // @desc    Set custom evaluation rubric/criteria for an event (Organizer only)
-const evaluationCriteriaSchema = z.array(z.object({
-  name: z.string().trim().min(1, "Criterion name is required."),
-  description: z.string().trim().nullish().transform(value => value ?? ""),
-  weight: z.preprocess(
-    value => typeof value === "string" && value.trim() !== "" ? Number(value) : value,
-    z.number().finite().min(0).max(100)
-  ),
-}));
-
 router.put("/:id/evaluation-criteria", protect, authorize("organizer", "admin"), async (req, res, next) => {
   try {
     const event = await Event.findById(req.params.id);
@@ -929,25 +922,12 @@ router.put("/:id/evaluation-criteria", protect, authorize("organizer", "admin"),
     }
 
     const { criteria } = req.body;
-    if (!Array.isArray(criteria)) {
-      return next(new AppError("Please provide an array of evaluation criteria.", 400));
+    const validation = validateEvaluationCriteria(criteria, { allowEmpty: true });
+    if (!validation.valid) {
+      return next(new AppError(validation.errorMessage, 400));
     }
 
-    const parsed = evaluationCriteriaSchema.safeParse(criteria);
-    if (!parsed.success) {
-      const { path, message } = parsed.error.issues[0];
-      const [index, field] = path;
-      const fieldLabel = field ? ` ${field}` : "";
-      return next(new AppError(`Invalid evaluation criterion ${index + 1}${fieldLabel}. ${message}`, 400));
-    }
-
-    // Check the same normalized weights that will be saved.
-    const totalWeight = parsed.data.reduce((sum, criterion) => sum + criterion.weight, 0);
-    if (criteria.length > 0 && Math.abs(totalWeight - 100) > 1) {
-      return next(new AppError(`Evaluation criteria weights must sum to 100. Current total: ${totalWeight}`, 400));
-    }
-
-    event.evaluationCriteria = parsed.data;
+    event.evaluationCriteria = validation.criteria;
     await event.save();
 
     res.status(200).json({ success: true, evaluationCriteria: event.evaluationCriteria });

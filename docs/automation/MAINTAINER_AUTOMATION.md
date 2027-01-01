@@ -9,7 +9,7 @@ This document describes the automated GitHub Actions workflows, helper scripts, 
 | Workflow File | Trigger | Purpose | Permissions | Invoked Script |
 |---|---|---|---|---|
 | `.github/workflows/ci.yml` | `push` (`main`), `pull_request` (`main`: `opened`, `reopened`, `synchronize`, `ready_for_review`) | Runs backend syntax check & tests (Node 22.x & 24.x), frontend tests & build (Node 22.x & 24.x), automation unit tests, workflow security check, and SHA-256 verified `actionlint` (configured via `.github/actionlint.yaml`). | `contents: read` | `node --test .github/scripts-tests/*.test.mjs`, `node .github/scripts-tests/validate-workflows.mjs` |
-| `.github/workflows/codeql.yml` | `push` (`main`), `pull_request` (`main`), weekly Monday `06:00 UTC` cron | Runs CodeQL security and quality analysis across `javascript-typescript` and `actions` (workflow files). | `actions: read`, `contents: read`, `security-events: write` | GitHub `codeql-action` (`v4.39.5` SHA-pinned) |
+| `.github/workflows/codeql.yml` | `push` (`main`), `pull_request` (`main`), weekly Monday `06:00 UTC` cron | Runs CodeQL security and quality analysis across `javascript-typescript` and `actions` (workflow files). | `actions: read`, `contents: read`, `security-events: write` | GitHub `codeql-action` (`v4.39.7`, pinned to `536ab0cf61cdc964bbc218ac93b5274e7c297b2c`) |
 | `.github/workflows/issue-intake.yml` | `issues: [opened]` | Posts one idempotent onboarding welcome comment on human-created issues using marker `<!-- eventbuddy:issue-intake:v1 -->`, strict `github-actions[bot]` authorship verification, and marker-reconciled recovery. Ignores bots and PRs. | `contents: read`, `issues: write` | `.github/scripts/issue-intake.mjs` |
 | `.github/workflows/issue-commands.yml` | `issue_comment: [created]` | Processes standalone contributor and maintainer commands under a serialized repository-wide concurrency queue (`issue-commands-${{ github.repository }}`, `queue: max`, `cancel-in-progress: false`). Dispatches PR policy revalidation on assignment/label changes. | `contents: read`, `issues: write`, `pull-requests: write`, `actions: write` | `.github/scripts/issue-command.mjs` |
 | `.github/workflows/issue-assignment-expiry.yml` | `schedule: ['0 * * * *']`, `workflow_dispatch` | Hourly scanner sharing the repo-wide `issue-commands-${{ github.repository }}` (`queue: max`) lock. Releases expired WOCS automated `/claim` assignments (144 hours / 6 days without a timely qualifying PR), recovers incomplete expiry notifications, preserves manual maintainer assignments and voluntary `/unclaim` releases, and dispatches PR policy revalidation. | `contents: read`, `issues: write`, `pull-requests: read`, `actions: write` | `.github/scripts/issue-assignment-expiry.mjs` |
@@ -84,6 +84,8 @@ Run the automation test suite and static workflow checks locally from the reposi
 node --test .github/scripts-tests/*.test.mjs
 node .github/scripts-tests/validate-workflows.mjs
 ```
+
+When Dependabot updates `.github/workflows/codeql.yml`, verify the `codeql-action` version tag and 40-character commit SHA in the Workflow Inventory table above match `.github/workflows/codeql.yml` (enforced by `validate-workflows.mjs`).
 
 ### Troubleshooting Failed Automation
 - **Automatic maintainer review skipped with warning**: Configure repository variable `PR_REVIEWER` (`Settings -> Secrets and variables -> Actions -> Variables`) with the maintainer's GitHub username (without `@`), ensuring that account has repository collaborator access so GitHub permits review requests.

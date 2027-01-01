@@ -205,7 +205,7 @@ notifications are best effort. Reloading fetches persisted state.
 
 Event owners and admins can use the form builder to edit a saved form, close
 or reopen submissions, and archive a retired form. Closing is reversible.
-Archiving is permanent. Both keep the response table and CSV export available.
+Archiving is permanent. Both keep the response table, aggregate analytics and CSV export available.
 
 - `PATCH /api/forms/:formId` accepts a subset of the form definition. Send the
   last observed `__v` as `version` to detect stale edits. Set `isPublished` to
@@ -216,6 +216,26 @@ Archiving is permanent. Both keep the response table and CSV export available.
   the questions before its response is written. If that write fails, the lock
   remains. Forms with existing responses also reject question changes. Create
   a new form to collect answers to different questions.
+- `GET /api/forms/:formId/analytics` is available to the event's owning organizer
+  or an admin, including closed/archived forms. It returns `totalResponses` and
+  ordered `fields` with `label`, `type`, `answeredCount`, `unansweredCount`, and
+  `unmappedCount`. Dropdown/radio/checkbox fields additionally return `options`
+  (configured option and count pairs, including zeros). Each checkbox option
+  counts at most once per response. Percentages in the workspace divide by all
+  responses, so multi-select totals can exceed 100%.
+- Text, email and textarea summaries count nonblank strings only; they never
+  include answer text, email values, response IDs or timestamps. Missing/blank
+  values are unanswered; malformed values or answers with no recognized choice
+  are unmapped. Older checkbox values not in the current definition are ignored
+  while recognized choices still count. Unknown/deleted question labels are
+  ignored. The three field counts sum to `totalResponses`; an unsupported legacy
+  field type is omitted.
+- The endpoint scans responses through a bounded cursor, rather than the
+  paginated table or a full in-memory result set. Counts reflect one scan (not a
+  transactional snapshot of concurrent submissions); a change to the form
+  version during the scan returns 409. Missing forms/events return 404. The
+  workspace's Analytics action offers refresh and works independently of the
+  existing respondent-level table and CSV export.
 
 ## Editing scheduled emails
 

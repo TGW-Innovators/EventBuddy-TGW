@@ -37,6 +37,7 @@ EventBuddy addresses these operational challenges by consolidating the entire ev
 - **Event Lifecycle Tracking**: Support for `draft`, `published`, `ongoing`, `completed`, and `cancelled` states.
 - **Multi-Track Competitions**: Create specialized tracks (e.g., AI/ML, Web3, FinTech) with custom problem statements.
 - **Multi-Stage Rounds**: Configure sequential rounds (e.g., Idea Submission, Prototype, Grand Finale) with individual deadlines. Participants and teams can submit once per round; submissions not tied to a round are limited to one per event.
+- **Round loading**: [Retry a failed request](docs/round-load-error.png) to reload the event rounds. Refresh keeps the last loaded list visible if the server is unavailable.
 - **Live Team Monitoring**: [Load registrations and submissions separately](docs/monitoring-pages.png). Load all pages of both lists to filter confirmed teams without submissions.
 - **Banner Customization**: Organizer banner uploads with server-side magic-byte image validation.
 
@@ -49,6 +50,7 @@ EventBuddy addresses these operational challenges by consolidating the entire ev
 ### AI-Assisted Workflows (OpenRouter / OpenAI SDK)
 - **Event Blueprint Generation**: Generate hackathon themes, tracks, problem statements, and prize suggestions on demand.
 - **Submission Pre-Screening**: Automated document parsing (PDF and PPTX) with AI-powered relevance and scoring analysis.
+- **Screening filters**: In the organizer Submissions tab, choose [Screening Pending, Screening or Screened](docs/screening-filters.png) to narrow the loaded projects. All restores the full loaded list.
 - **Candidate Shortlisting**: Natural-language prompt-guided shortlisting of project deliverables.
 
 ### Custom Form Engine

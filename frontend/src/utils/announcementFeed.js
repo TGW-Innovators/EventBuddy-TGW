@@ -157,3 +157,149 @@ export function subscribeToEventAnnouncements(socket, eventId, onAnnouncement) {
     socket.off(ANNOUNCEMENT_LIVE_EVENT, handleLiveAnnouncement);
   };
 }
+
+export const VALID_ANNOUNCEMENT_PRIORITIES = ["normal", "important", "urgent"];
+export const VALID_ANNOUNCEMENT_AUDIENCES = ["all", "registered", "shortlisted"];
+export const MAX_ANNOUNCEMENT_TITLE_LENGTH = 200;
+
+export const DEFAULT_ANNOUNCEMENT_FORM = Object.freeze({
+  title: "",
+  body: "",
+  priority: "normal",
+  visibleTo: "registered",
+  isPinned: false,
+  sendEmail: false,
+});
+
+function userIdOf(user) {
+  if (!user || typeof user !== "object") return null;
+  if (user.id != null) return String(user.id);
+  if (user._id != null) return String(user._id);
+  return null;
+}
+
+/**
+ * Mirrors the backend PUT/DELETE /api/announcements/:id authorization rule:
+ * admins may manage any announcement, while organizers may manage only
+ * announcements they authored.
+ */
+export function canEditAnnouncement(
+  announcement,
+  { isOrganizer = false, currentUser = null } = {}
+) {
+  if (!announcement || typeof announcement !== "object") return false;
+
+  if (currentUser && typeof currentUser === "object") {
+    if (currentUser.role === "admin") return true;
+    if (!isOrganizer) return false;
+
+    const authorId =
+      idOf(announcement.author) ??
+      (announcement.author && typeof announcement.author === "object" && announcement.author.id != null
+        ? String(announcement.author.id)
+        : null);
+    const currentUserId = userIdOf(currentUser);
+    if (authorId && currentUserId) {
+      return authorId === currentUserId;
+    }
+    return true;
+  }
+
+  return Boolean(isOrganizer);
+}
+
+/**
+ * Extracts editable form fields from an existing announcement, preserving
+ * valid priority, audience, and pinned settings.
+ */
+export function getAnnouncementEditValues(announcement) {
+  if (!announcement || typeof announcement !== "object") {
+    return {
+      title: DEFAULT_ANNOUNCEMENT_FORM.title,
+      body: DEFAULT_ANNOUNCEMENT_FORM.body,
+      priority: DEFAULT_ANNOUNCEMENT_FORM.priority,
+      visibleTo: DEFAULT_ANNOUNCEMENT_FORM.visibleTo,
+      isPinned: DEFAULT_ANNOUNCEMENT_FORM.isPinned,
+    };
+  }
+
+  const priority = VALID_ANNOUNCEMENT_PRIORITIES.includes(announcement.priority)
+    ? announcement.priority
+    : DEFAULT_ANNOUNCEMENT_FORM.priority;
+  const visibleTo = VALID_ANNOUNCEMENT_AUDIENCES.includes(announcement.visibleTo)
+    ? announcement.visibleTo
+    : DEFAULT_ANNOUNCEMENT_FORM.visibleTo;
+
+  return {
+    title: typeof announcement.title === "string" ? announcement.title : "",
+    body: typeof announcement.body === "string" ? announcement.body : "",
+    priority,
+    visibleTo,
+    isPinned: Boolean(announcement.isPinned),
+  };
+}
+
+/**
+ * Validates and normalizes announcement form values before create/update API calls.
+ */
+export function validateAnnouncementForm({
+  title = "",
+  body = "",
+  priority = DEFAULT_ANNOUNCEMENT_FORM.priority,
+  visibleTo = DEFAULT_ANNOUNCEMENT_FORM.visibleTo,
+  isPinned = DEFAULT_ANNOUNCEMENT_FORM.isPinned,
+} = {}) {
+  const trimmedTitle = typeof title === "string" ? title.trim() : "";
+  const trimmedBody = typeof body === "string" ? body.trim() : "";
+
+  if (!trimmedTitle || !trimmedBody) {
+    return { valid: false, error: "Title and body are required", payload: null };
+  }
+  if (trimmedTitle.length > MAX_ANNOUNCEMENT_TITLE_LENGTH) {
+    return {
+      valid: false,
+      error: `Title cannot exceed ${MAX_ANNOUNCEMENT_TITLE_LENGTH} characters`,
+      payload: null,
+    };
+  }
+  if (!VALID_ANNOUNCEMENT_PRIORITIES.includes(priority)) {
+    return { valid: false, error: "Invalid priority level", payload: null };
+  }
+  if (!VALID_ANNOUNCEMENT_AUDIENCES.includes(visibleTo)) {
+    return { valid: false, error: "Invalid target audience", payload: null };
+  }
+
+  return {
+    valid: true,
+    error: null,
+    payload: {
+      title: trimmedTitle,
+      body: trimmedBody,
+      priority,
+      visibleTo,
+      isPinned: Boolean(isPinned),
+    },
+  };
+}
+
+/**
+ * Extracts a user-facing error message from an Axios/API failure response.
+ */
+export function getAnnouncementMutationErrorMessage(
+  error,
+  fallbackMessage = "Failed to save announcement"
+) {
+  const apiMessage =
+    error?.response?.data?.message || error?.response?.data?.error;
+  if (typeof apiMessage === "string" && apiMessage.trim()) {
+    return apiMessage.trim();
+  }
+  const status = error?.response?.status;
+  if (status === 403) {
+    return "Not authorized to update this announcement.";
+  }
+  if (status === 404) {
+    return "Announcement not found.";
+  }
+  return fallbackMessage;
+}

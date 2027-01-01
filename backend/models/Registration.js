@@ -40,13 +40,15 @@ const registrationSchema = new mongoose.Schema(
     ],
     status: {
       type: String,
-      enum: ["pending", "registered", "cancelled", "waitlisted"],
+      enum: ["pending", "registered", "cancelled", "waitlisted", "offered"],
       default: "registered",
     },
     registeredAt: {
       type: Date,
       default: Date.now,
     },
+    promotionExpiresAt: { type: Date, default: null },
+    promotionToken: { type: String, default: null, select: false },
     waitlistedAt: {
       type: Date,
       default: null,
@@ -59,6 +61,9 @@ const registrationSchema = new mongoose.Schema(
 
 // Compound index: ensure a participant can only be the main registrant for an event once
 registrationSchema.index({ event: 1, participant: 1 }, { unique: true });
-registrationSchema.index({ event: 1, status: 1, waitlistedAt: 1, registeredAt: 1 });
+// _id completes the FIFO waitlist order; without it every page would load and sort the whole queue
+registrationSchema.index({ event: 1, status: 1, waitlistedAt: 1, registeredAt: 1, _id: 1 });
+
+registrationSchema.index({ status: 1, promotionExpiresAt: 1 });
 
 module.exports = mongoose.model("Registration", registrationSchema);

@@ -11,6 +11,10 @@ import {
   mergeFetchedAnnouncements,
   subscribeToEventAnnouncements,
   subscribeToEventAnnouncementChanges,
+  canEditAnnouncement,
+  getAnnouncementEditValues,
+  validateAnnouncementForm,
+  getAnnouncementMutationErrorMessage,
 } from "../src/utils/announcementFeed.js";
 
 function createFakeSocket() {
@@ -189,5 +193,124 @@ describe("Announcement feed live updates (#196)", () => {
     unsubscribe();
     assert.equal(socket.listenerCount(ANNOUNCEMENT_UPDATED_EVENT), 0);
     assert.equal(socket.listenerCount(ANNOUNCEMENT_DELETED_EVENT), 0);
+  });
+});
+
+
+describe("Announcement edit helpers (#397)", () => {
+  test("canEditAnnouncement allows admins on any announcement and organizers only on their own", () => {
+    const owned = { _id: "a1", author: { _id: "org-1", name: "Alice" } };
+    const other = { _id: "a2", author: { _id: "org-2", name: "Bob" } };
+
+    assert.equal(
+      canEditAnnouncement(owned, { isOrganizer: true, currentUser: { id: "org-1", role: "organizer" } }),
+      true
+    );
+    assert.equal(
+      canEditAnnouncement(other, { isOrganizer: true, currentUser: { id: "org-1", role: "organizer" } }),
+      false
+    );
+    assert.equal(
+      canEditAnnouncement(other, { isOrganizer: false, currentUser: { id: "admin-1", role: "admin" } }),
+      true
+    );
+    assert.equal(
+      canEditAnnouncement(owned, { isOrganizer: false, currentUser: { id: "part-1", role: "participant" } }),
+      false
+    );
+    assert.equal(canEditAnnouncement(owned, { isOrganizer: true }), true);
+    assert.equal(canEditAnnouncement(owned, { isOrganizer: false }), false);
+  });
+
+  test("getAnnouncementEditValues populates editable fields and normalizes invalid enum values", () => {
+    const values = getAnnouncementEditValues({
+      _id: "a1",
+      title: "Schedule shift",
+      body: "Demo starts at 4 PM",
+      priority: "urgent",
+      visibleTo: "shortlisted",
+      isPinned: true,
+    });
+    assert.deepEqual(values, {
+      title: "Schedule shift",
+      body: "Demo starts at 4 PM",
+      priority: "urgent",
+      visibleTo: "shortlisted",
+      isPinned: true,
+    });
+
+    const fallback = getAnnouncementEditValues({
+      _id: "a2",
+      title: "Note",
+      body: "Details",
+      priority: "unknown",
+      visibleTo: "secret",
+      isPinned: 0,
+    });
+    assert.deepEqual(fallback, {
+      title: "Note",
+      body: "Details",
+      priority: "normal",
+      visibleTo: "registered",
+      isPinned: false,
+    });
+  });
+
+  test("validateAnnouncementForm trims valid input and rejects missing or invalid fields", () => {
+    const ok = validateAnnouncementForm({
+      title: "  Updated Title  ",
+      body: "  Updated Body  ",
+      priority: "important",
+      visibleTo: "all",
+      isPinned: true,
+    });
+    assert.equal(ok.valid, true);
+    assert.deepEqual(ok.payload, {
+      title: "Updated Title",
+      body: "Updated Body",
+      priority: "important",
+      visibleTo: "all",
+      isPinned: true,
+    });
+
+    assert.equal(validateAnnouncementForm({ title: "   ", body: "Body" }).valid, false);
+    assert.equal(validateAnnouncementForm({ title: "Title", body: "   " }).valid, false);
+    assert.equal(validateAnnouncementForm({ title: "a".repeat(201), body: "Body" }).valid, false);
+    assert.equal(validateAnnouncementForm({ title: "T", body: "B", priority: "critical" }).valid, false);
+    assert.equal(validateAnnouncementForm({ title: "T", body: "B", visibleTo: "everyone" }).valid, false);
+  });
+
+  test("getAnnouncementMutationErrorMessage surfaces API error messages and status fallbacks", () => {
+    assert.equal(
+      getAnnouncementMutationErrorMessage({ response: { status: 400, data: { message: "Title too long" } } }),
+      "Title too long"
+    );
+    assert.equal(
+      getAnnouncementMutationErrorMessage({ response: { status: 403 } }),
+      "Not authorized to update this announcement."
+    );
+    assert.equal(
+      getAnnouncementMutationErrorMessage({ response: { status: 404 } }),
+      "Announcement not found."
+    );
+    assert.equal(
+      getAnnouncementMutationErrorMessage(new Error("network"), "Fallback"),
+      "Fallback"
+    );
+  });
+
+  test("REST update followed by live announcement_updated event reconciles without duplicates", () => {
+    const initial = [
+      { _id: "a1", event: EVENT_ID, title: "Old", body: "Old body", priority: "normal", visibleTo: "registered", isPinned: false, createdAt: "2026-01-01T08:00:00Z" },
+      { _id: "a2", event: EVENT_ID, title: "Second", body: "Body 2", priority: "normal", visibleTo: "all", isPinned: false, createdAt: "2026-01-01T09:00:00Z" },
+    ];
+    const saved = { ...initial[0], title: "Corrected", isPinned: true };
+
+    const afterRest = applyAnnouncementUpdate(initial, saved);
+    const afterSocket = applyAnnouncementUpdate(afterRest, { ...saved });
+
+    assert.deepEqual(afterSocket.map((a) => a._id), ["a1", "a2"]);
+    assert.equal(afterSocket[0].title, "Corrected");
+    assert.equal(afterSocket.length, 2);
   });
 });

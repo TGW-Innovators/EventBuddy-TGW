@@ -2,11 +2,19 @@ const express = require("express");
 const router = express.Router();
 const TeamRequest = require("../models/TeamRequest");
 const Event = require("../models/Event");
-const { hasMatchingEligibility, filterEligibleSeekers } = require("../utils/matchingEligibility");
+const User = require("../models/User");
+const { hasMatchingEligibility, eligibleParticipantIds, filterEligibleSeekers } = require("../utils/matchingEligibility");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const openRouterClient = require("../utils/openRouterClient");
 const { parseAiJson, sanitizeAiMatchResult } = require("../utils/aiMatchValidation");
+const {
+  AI_MATCH_SYSTEM_PROMPT,
+  getAiMatchBudget,
+  buildAiMatchUserPrompt,
+  selectAiMatchCandidates,
+  isProviderContextLimitError,
+} = require("../utils/aiMatchCandidates");
 
 // @route   POST /api/matching/event/:eventId
 // @desc    Create or update a team-seeking request (Participant only)
@@ -79,24 +87,88 @@ router.get(
 );
 
 // @route   GET /api/matching/event/:eventId/seekers
-// @desc    List all seeking participants for an event (any registered user)
+// @desc    List eligible seeking participants for an event with pagination and filters
 router.get(
   "/event/:eventId/seekers",
   protect,
   async (req, res, next) => {
     try {
-      const requests = await TeamRequest.find({
+      const MAX_LIMIT = 50;
+      const parsePositiveInteger = (value, fallback, name) => {
+        if (value === undefined) return fallback;
+        const parsed = Number(value);
+        if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(parsed) || parsed < 1) {
+          throw new AppError(`${name} must be a positive safe integer.`, 400);
+        }
+        return parsed;
+      };
+      const page = parsePositiveInteger(req.query.page, 1, "page");
+      const requestedLimit = parsePositiveInteger(req.query.limit, 20, "limit");
+      const limit = Math.min(MAX_LIMIT, requestedLimit);
+      const experienceValues = ["beginner", "intermediate", "advanced", "expert"];
+      const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const readTextFilter = (name) => {
+        const value = req.query[name];
+        if (value === undefined || value === "") return "";
+        if (typeof value !== "string" || value.trim().length > 100) {
+          throw new AppError(`${name} must be a text value of at most 100 characters.`, 400);
+        }
+        return value.trim();
+      };
+      const skill = readTextFilter("skill");
+      const lookingFor = readTextFilter("lookingFor");
+      const preferredTrack = readTextFilter("preferredTrack");
+      const experience = readTextFilter("experience");
+      if (experience && !experienceValues.includes(experience)) {
+        throw new AppError("experience must be beginner, intermediate, advanced, or expert.", 400);
+      }
+
+      const seekerFilter = {
         event: req.params.eventId,
         status: "seeking",
-      })
+      };
+      if (skill) seekerFilter.skills = { $regex: `^${escapeRegex(skill)}$`, $options: "i" };
+      if (lookingFor) seekerFilter.lookingFor = { $regex: `^${escapeRegex(lookingFor)}$`, $options: "i" };
+      if (experience) seekerFilter.experience = experience;
+      if (preferredTrack) seekerFilter.preferredTrack = { $regex: escapeRegex(preferredTrack), $options: "i" };
+
+      // Check eligibility only for people who are actually seeking teammates
+      // (and match the filters), instead of loading every registration for
+      // the event. The registration query is scoped to these seeker ids and
+      // their emails, covering main registrants, accepted linked team
+      // members, and accepted legacy (email-only) team members.
+      const seekerIds = await TeamRequest.distinct("participant", seekerFilter);
+      const seekerUsers = seekerIds.length
+        ? await User.find({ _id: { $in: seekerIds } }).select("_id email").lean()
+        : [];
+      const eligibleIds = await eligibleParticipantIds(req.params.eventId, seekerUsers);
+      seekerFilter.participant = { $in: [...eligibleIds] };
+
+      const skip = (page - 1) * limit;
+      if (!Number.isSafeInteger(skip)) {
+        throw new AppError("page is too large.", 400);
+      }
+
+      const total = eligibleIds.size
+        ? await TeamRequest.countDocuments(seekerFilter)
+        : 0;
+      const seekers = total ? await TeamRequest.find(seekerFilter)
         .populate("participant", "name email avatar")
-        .sort({ createdAt: -1 });
-      const seekers = await filterEligibleSeekers(req.params.eventId, requests);
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit) : [];
 
       res.status(200).json({
         success: true,
         count: seekers.length,
         seekers,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+          hasMore: page * limit < total,
+        },
       });
     } catch (err) {
       next(err);
@@ -161,29 +233,38 @@ router.post(
         preferredTrack: myRequest.preferredTrack
       };
 
+      const selection = selectAiMatchCandidates(
+        myProfile,
+        seekerProfiles,
+        getAiMatchBudget()
+      );
+      const evaluatedSeekers = allSeekers.filter((seeker) =>
+        selection.candidates.some((candidate) => candidate.id === seeker._id.toString())
+      );
+
+      if (selection.candidates.length === 0) {
+        return res.status(200).json({
+          success: true,
+          suggestions: [],
+          overallAdvice: "",
+          bounded: true,
+          evaluatedCount: 0,
+          eligibleCount: selection.eligibleCount,
+          rationale: "No candidate fit inside the configured prompt budget.",
+        });
+      }
+
       const response = await openRouterClient.chat.completions.create({
         model: "openai/gpt-4o",
         max_tokens: 1024,
         messages: [
           {
             role: "system",
-            content: `You are an expert hackathon team matchmaker. Given a participant's profile and a list of potential teammates, rank the best matches based on skill complementarity (the user's "lookingFor" should overlap with the candidate's "skills" and vice versa), compatible experience levels, shared track preferences, and overall team synergy.
-
-Return a raw JSON object (no markdown, no code blocks) matching this exact format:
-{
-  "rankedMatches": [
-    {
-      "id": "<team request ID>",
-      "compatibilityScore": <number 1-100>,
-      "reason": "<1-2 sentence explanation of why this is a good match>"
-    }
-  ],
-  "overallAdvice": "<1-2 sentence general advice for the participant>"
-}`
+            content: AI_MATCH_SYSTEM_PROMPT
           },
           {
             role: "user",
-            content: `My Profile:\n${JSON.stringify(myProfile, null, 2)}\n\nAvailable Candidates:\n${JSON.stringify(seekerProfiles, null, 2)}`
+            content: buildAiMatchUserPrompt(myProfile, selection.candidates)
           }
         ],
         response_format: { type: "json_object" }
@@ -191,7 +272,7 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
 
       // Validate model output: only candidates we supplied, valid scores, bounded text
       const content = response?.choices?.[0]?.message?.content;
-      const seekersById = new Map(allSeekers.map(s => [s._id.toString(), s]));
+      const seekersById = new Map(evaluatedSeekers.map(s => [s._id.toString(), s]));
       const result = sanitizeAiMatchResult(parseAiJson(content), [...seekersById.keys()]);
 
       if (!result) {
@@ -215,9 +296,18 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
       res.status(200).json({
         success: true,
         suggestions: rankedSeekers,
-        overallAdvice: result.overallAdvice || ""
+        overallAdvice: result.overallAdvice || "",
+        bounded: selection.bounded,
+        evaluatedCount: selection.evaluatedCount,
+        eligibleCount: selection.eligibleCount,
       });
     } catch (err) {
+      if (isProviderContextLimitError(err)) {
+        return next(new AppError(
+          "AI matching exceeded the provider context limit. Try again after the candidate budget is reduced.",
+          502
+        ));
+      }
       next(err);
     }
   }

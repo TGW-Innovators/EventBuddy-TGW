@@ -12,6 +12,10 @@ const {
   ROUND_DATE_FIELDS,
   parseAndValidateRoundDates,
 } = require("../utils/roundDates");
+const { parseRoundSubmissionRequirements } = require("../utils/roundRequirements");
+const {
+  validateAndNormalizeRoundRubrics,
+} = require("../utils/roundRubricValidation");
 const { evaluateRoundProgression } = require("../utils/roundProgression");
 
 const MAX_AUTO_ORDER_ATTEMPTS = 5;
@@ -374,6 +378,7 @@ router.post(
         status,
         scoringMode,
         autoAdvanceThreshold,
+        rubrics,
       } = req.body;
 
       if (status !== undefined && !ROUND_STATUSES.includes(status)) {
@@ -434,6 +439,26 @@ router.post(
         return next(new AppError("schedulePaused must be a boolean.", 400));
       }
 
+      const reqCheck = parseRoundSubmissionRequirements(req.body.submissionRequirements);
+      if (reqCheck.error) {
+        return next(new AppError(reqCheck.error, 400));
+      }
+
+      let normalizedRubrics;
+      if (rubrics !== undefined) {
+        const rubricCheck = validateAndNormalizeRoundRubrics(rubrics);
+        if (!rubricCheck.valid) {
+          return next(
+            new AppError(
+              rubricCheck.errors[0].message,
+              400,
+              rubricCheck.errors
+            )
+          );
+        }
+        normalizedRubrics = rubricCheck.value;
+      }
+
       const roundData = {
         event: req.params.eventId,
         name,
@@ -445,6 +470,7 @@ router.post(
         submissionDeadline: dateCheck.dates.submissionDeadline,
         maxParticipants,
         isPublic: isPublic !== undefined ? isPublic : true,
+        submissionRequirements: reqCheck.value,
       };
 
       // Omitted status, scoringMode, and autoAdvanceThreshold keep model defaults.
@@ -456,6 +482,12 @@ router.post(
       }
       if (parsedThreshold !== undefined) {
         roundData.autoAdvanceThreshold = parsedThreshold;
+      }
+
+      // Only attach rubrics when explicitly provided so omitted POST requests keep
+      // the payload shape expected by existing route mocks and schema defaults.
+      if (rubrics !== undefined) {
+        roundData.rubrics = normalizedRubrics;
       }
 
       for (let attempt = 0; attempt < MAX_AUTO_ORDER_ATTEMPTS; attempt++) {
@@ -521,6 +553,36 @@ router.put(
 
       if (req.body.schedulePaused !== undefined && typeof req.body.schedulePaused !== "boolean") {
         return next(new AppError("schedulePaused must be a boolean.", 400));
+      }
+
+      const existingReqs =
+        round.submissionRequirements && typeof round.submissionRequirements.toObject === "function"
+          ? round.submissionRequirements.toObject()
+          : round.submissionRequirements;
+      const reqCheck = parseRoundSubmissionRequirements(req.body.submissionRequirements, {
+        base: existingReqs || undefined,
+        omitIfUndefined: true,
+      });
+      if (reqCheck.error) {
+        return next(new AppError(reqCheck.error, 400));
+      }
+      if (reqCheck.value !== undefined) {
+        round.submissionRequirements = reqCheck.value;
+      }
+
+      let normalizedRubrics;
+      if (req.body.rubrics !== undefined) {
+        const rubricCheck = validateAndNormalizeRoundRubrics(req.body.rubrics);
+        if (!rubricCheck.valid) {
+          return next(
+            new AppError(
+              rubricCheck.errors[0].message,
+              400,
+              rubricCheck.errors
+            )
+          );
+        }
+        normalizedRubrics = rubricCheck.value;
       }
 
       if (
@@ -591,6 +653,10 @@ router.put(
           round[field] = dateCheck.dates[field];
         }
       });
+
+      if (req.body.rubrics !== undefined) {
+        round.rubrics = normalizedRubrics;
+      }
 
 
       try {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext } from "react";
+import React, { useState, useEffect, useContext, useRef } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import api from "../services/api";
 import { canManageEvent } from "../utils/eventPermissions";
@@ -17,6 +17,7 @@ import RoundManager from '../components/features/RoundManager';
 import JudgePanel from '../components/features/JudgePanel';
 import DualLiveTimer from '../components/live/DualLiveTimer';
 import { selectActiveRound, getNoActiveRoundState } from '../utils/activeRound';
+import { EMPTY_WAITLIST, loadNextWaitlistPage, WAITLIST_PAGE_SIZE } from '../utils/waitlistPages';
 import LiveAnnouncementBanner from '../components/live/LiveAnnouncementBanner';
 import TeamMonitoringDrawer from '../components/live/TeamMonitoringDrawer';
 import CommunityChat from '../components/community/CommunityChat';
@@ -36,8 +37,10 @@ const EventDetail = () => {
   const [isRegistered, setIsRegistered] = useState(false);
   const [isPending, setIsPending] = useState(false);
   const [isWaitlisted, setIsWaitlisted] = useState(false);
-  const [waitlist, setWaitlist] = useState([]);
+  const [waitlist, setWaitlist] = useState(EMPTY_WAITLIST);
   const [waitlistLoading, setWaitlistLoading] = useState(false);
+  const [waitlistError, setWaitlistError] = useState(false);
+  const waitlistRequestRef = useRef(null);
   const [checkingRegistration, setCheckingRegistration] = useState(false);
   const [showTeamDrawer, setShowTeamDrawer] = useState(false);
   const [socket, setSocket] = useState(null);
@@ -103,39 +106,37 @@ const EventDetail = () => {
     checkRegistration();
   }, [id, isAuthenticated, user]);
 
-  useEffect(() => {
-    const organizerId = event?.organizer?._id || event?.organizer;
-    const canViewWaitlist =
-      user?.role === "admin" ||
-      (user?.role === "organizer" && String(organizerId) === String(user?.id));
+  const loadWaitlist = async (loaded) => {
+    waitlistRequestRef.current?.abort();
+    const controller = new AbortController();
+    waitlistRequestRef.current = controller;
+    setWaitlistLoading(true);
+    setWaitlistError(false);
 
-    if (!event || !isAuthenticated || !canViewWaitlist) {
-      setWaitlist([]);
-      return;
+    try {
+      setWaitlist(await loadNextWaitlistPage(api, id, loaded, controller.signal));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error("Failed to load event waitlist:", error);
+      setWaitlistError(true);
+    } finally {
+      if (!controller.signal.aborted) setWaitlistLoading(false);
     }
+  };
 
-    let active = true;
-    const fetchWaitlist = async () => {
-      try {
-        setWaitlistLoading(true);
-        const response = await api.get(`/registrations/event/${id}/waitlist`);
-        if (active && response.data?.success) {
-          setWaitlist(response.data.waitlist || []);
-        }
-      } catch (error) {
-        if (active) {
-          console.error("Failed to load event waitlist:", error);
-        }
-      } finally {
-        if (active) setWaitlistLoading(false);
-      }
-    };
+  const organizerId = event?.organizer?._id || event?.organizer;
+  const canViewWaitlist = Boolean(event && isAuthenticated) && (
+    user?.role === "admin" ||
+    (user?.role === "organizer" && String(organizerId) === String(user?.id))
+  );
 
-    fetchWaitlist();
-    return () => {
-      active = false;
-    };
-  }, [event, id, isAuthenticated, user]);
+  useEffect(() => {
+    setWaitlist(EMPTY_WAITLIST);
+    if (!canViewWaitlist) return;
+
+    loadWaitlist(EMPTY_WAITLIST);
+    return () => waitlistRequestRef.current?.abort();
+  }, [id, canViewWaitlist]);
 
   // Socket connection & Round fetching for Live Timer
   useEffect(() => {
@@ -473,18 +474,20 @@ const EventDetail = () => {
                   FIFO queue. Team entries are promoted only when every team seat fits.
                 </p>
               </div>
-              <span className="text-xs font-bold text-violet-200 bg-violet-500/10 border border-violet-500/20 px-3 py-1.5 rounded-lg">
-                {waitlist.length} waiting
-              </span>
+              {waitlist.pages.length > 0 && (
+                <span className="text-xs font-bold text-violet-200 bg-violet-500/10 border border-violet-500/20 px-3 py-1.5 rounded-lg">
+                  {waitlist.totalCount} waiting
+                </span>
+              )}
             </div>
 
-            {waitlistLoading ? (
+            {waitlistLoading && waitlist.pages.length === 0 ? (
               <p className="text-xs text-slate-500">Loading waitlist...</p>
-            ) : waitlist.length === 0 ? (
-              <p className="text-xs text-slate-500 italic">No participants are currently waitlisted.</p>
+            ) : waitlist.entries.length === 0 ? (
+              !waitlistError && <p className="text-xs text-slate-500 italic">No participants are currently waitlisted.</p>
             ) : (
               <div className="space-y-2">
-                {waitlist.map((entry) => {
+                {waitlist.entries.map((entry) => {
                   const participant = entry.participant || {};
                   const label =
                     entry.registrationType === "team"
@@ -514,6 +517,34 @@ const EventDetail = () => {
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {(waitlistError || waitlist.hasMore || waitlist.totalCount > WAITLIST_PAGE_SIZE) && (
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+                <div className="space-y-1 text-xs text-center sm:text-left">
+                  {waitlist.pages.length > 0 && (
+                    <p role="status" className="text-slate-400">
+                      Showing {waitlist.entries.length} of {waitlist.totalCount} waitlist entries
+                    </p>
+                  )}
+                  {waitlistError && (
+                    <p role="alert" className="text-amber-300">
+                      Unable to load {waitlist.pages.length > 0 ? "more entries" : "the waitlist"} right now.
+                    </p>
+                  )}
+                </div>
+                {(waitlistError || waitlist.hasMore) && (
+                  // aria-disabled instead of disabled, which would drop keyboard focus on every load
+                  <button
+                    type="button"
+                    onClick={() => !waitlistLoading && loadWaitlist(waitlist)}
+                    aria-disabled={waitlistLoading}
+                    className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white transition-all aria-disabled:opacity-50"
+                  >
+                    {waitlistLoading ? "Loading..." : waitlistError ? "Try again" : "Load more waitlist entries"}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -653,7 +684,7 @@ const EventDetail = () => {
             <Info className="h-5 w-5" />
             <span>Announcements</span>
           </h3>
-          <AnnouncementsFeed eventId={id} isOrganizer={isOrganizer} socket={socket} />
+          <AnnouncementsFeed eventId={id} isOrganizer={canManageEvent(user, event)} currentUser={user} socket={socket} />
         </div>
 
         {/* Native Event Community & Live Chat System */}
