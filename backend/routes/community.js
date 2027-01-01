@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const express = require("express");
+const { z } = require("zod");
 const router = express.Router();
 const Community = require("../models/Community");
 const Message = require("../models/Message");
@@ -268,7 +269,7 @@ router.get("/event/:eventId", protect, async (req, res, next) => {
 
     // Check if current authorized user is in members list; if not, add with appropriate role
     const isMember = community.members.some(
-      (m) => m.user && m.user.toString() === req.user._id.toString()
+      (m) => m.user && (m.user._id || m.user).toString() === req.user._id.toString()
     );
 
     if (!isMember) {
@@ -804,6 +805,154 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     res.status(200).json({
       success: true,
       poll: serializePoll(updatedPoll),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const memberRoleUpdateSchema = z.object({
+  role: z.enum(["moderator", "member"], {
+    errorMap: () => ({
+      message: "Invalid role: only 'moderator' or 'member' can be assigned.",
+    }),
+  }),
+});
+
+// @route   PATCH /api/community/:communityId/members/:userId/role
+// @desc    Promote a community member to moderator or revoke moderator role (Event owner or platform admin only)
+router.patch("/:communityId/members/:userId/role", protect, async (req, res, next) => {
+  try {
+    if (!req.user || req.user.isVerified === false) {
+      return next(
+        new AppError("Verified authentication required to manage community roles.", 401)
+      );
+    }
+
+    const communityId = typeof req.params.communityId === "string" ? req.params.communityId.trim() : "";
+    const targetUserId = typeof req.params.userId === "string" ? req.params.userId.trim() : "";
+    if (!communityId || !targetUserId) {
+      return next(new AppError("Both communityId and userId are required.", 400));
+    }
+
+    const parsedBody = memberRoleUpdateSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      const firstIssue = parsedBody.error.issues?.[0];
+      return next(
+        new AppError(
+          firstIssue?.message || "Invalid role: only 'moderator' or 'member' can be assigned.",
+          400
+        )
+      );
+    }
+    const { role } = parsedBody.data;
+
+    const community = await Community.findById(communityId).populate(
+      "event",
+      "_id organizer status visibility judges"
+    );
+    if (!community) {
+      return next(new AppError("Community not found.", 404));
+    }
+    if (!community.event || !community.event._id) {
+      return next(new AppError("Associated event for this community was not found.", 404));
+    }
+
+    const isPlatformAdmin = req.user.role === "admin";
+    const organizerId = community.event.organizer
+      ? (community.event.organizer._id || community.event.organizer).toString()
+      : null;
+    const isEventOwner = organizerId !== null && organizerId === req.user._id.toString();
+
+    if (!isPlatformAdmin && !isEventOwner) {
+      return next(
+        new AppError(
+          "Forbidden: Only the event owner or a platform administrator can manage community member roles.",
+          403
+        )
+      );
+    }
+
+    if (organizerId !== null && organizerId === targetUserId) {
+      return next(
+        new AppError(
+          "Forbidden: Cannot modify or demote the event owner's community role.",
+          403
+        )
+      );
+    }
+
+    const targetMember =
+      Array.isArray(community.members) &&
+      community.members.find(
+        (m) => m.user && (m.user._id || m.user).toString() === targetUserId
+      );
+
+    if (!targetMember) {
+      return next(new AppError("User is not a member of this community.", 404));
+    }
+
+    if (targetMember.role === "admin") {
+      return next(
+        new AppError(
+          "Forbidden: Cannot modify or demote a protected community admin role.",
+          403
+        )
+      );
+    }
+
+    const updatedCommunity = await Community.findOneAndUpdate(
+      {
+        _id: communityId,
+        members: {
+          $elemMatch: {
+            user: targetUserId,
+            role: { $ne: "admin" },
+          },
+        },
+      },
+      {
+        $set: { "members.$.role": role },
+      },
+      { new: true }
+    );
+
+    if (!updatedCommunity) {
+      return next(
+        new AppError(
+          "Conflict: Member role could not be updated because the membership state changed concurrently.",
+          409
+        )
+      );
+    }
+
+    if (typeof updatedCommunity.populate === "function") {
+      await updatedCommunity.populate("members.user", "name avatar role");
+    }
+
+    const updatedMember = Array.isArray(updatedCommunity.members)
+      ? updatedCommunity.members.find(
+          (m) => m.user && (m.user._id || m.user).toString() === targetUserId
+        )
+      : null;
+
+    try {
+      const socketModule = require("../socket");
+      if (typeof socketModule.reconcileCommunityMemberRole === "function") {
+        await socketModule.reconcileCommunityMemberRole(
+          updatedCommunity._id,
+          targetUserId,
+          role
+        );
+      }
+    } catch (sErr) {
+      console.error("Socket role reconciliation error:", sErr);
+    }
+
+    res.status(200).json({
+      success: true,
+      member: updatedMember,
+      community: updatedCommunity,
     });
   } catch (err) {
     next(err);

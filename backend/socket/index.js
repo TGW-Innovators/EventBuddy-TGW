@@ -649,23 +649,26 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       };
     }
 
-    // User is confirmed registered: ensure recorded in members list
-    const isMember =
+    // User is confirmed registered: ensure recorded in members list and respect
+    // promoted community moderator roles without elevating to platform admin.
+    const existingMember =
       community.members &&
-      community.members.some(
-        (m) => m.user && m.user.toString() === user._id.toString()
+      community.members.find(
+        (m) => m.user && (m.user._id || m.user).toString() === user._id.toString()
       );
 
-    if (!isMember) {
+    if (!existingMember) {
       community.members.push({
         user: user._id,
         role: "member",
         joinedAt: new Date(),
       });
       await community.save();
+      return { allowed: true, community, channelId, role: "member" };
     }
 
-    return { allowed: true, community, channelId, role: "member" };
+    const memberRole = existingMember.role === "moderator" ? "moderator" : "member";
+    return { allowed: true, community, channelId, role: memberRole };
   } catch (err) {
     console.error("[Socket.io] verifyCommunityChannelAccess error:", err);
     return {
@@ -1120,6 +1123,104 @@ const reconcileEventSockets = async (eventId) => {
   }
 };
 
+/**
+ * Reconciles connected sockets for a user whose community member role changed
+ * (e.g., promoted to moderator or demoted to member).
+ * Re-evaluates channel permissions, updates authorizedChannelMeta, revokes
+ * any channels that are no longer authorized, and notifies connected clients.
+ */
+const reconcileCommunityMemberRole = async (communityId, userId, newRole) => {
+  if (!io || !communityId || !userId) return;
+
+  try {
+    const commId = communityId.toString();
+    const targetUserId = userId.toString();
+
+    const community = await Community.findById(commId)
+      .select("_id channels event members")
+      .populate("event", "_id organizer visibility status judges")
+      .catch(() => null);
+
+    const sockets = await fetchSocketsForUsers([targetUserId]);
+    let effectiveRole = newRole;
+
+    for (const socket of sockets) {
+      const socketUser = getSocketUser(socket);
+      if (!socketUser || !socketUser._id || socketUser.isVerified === false) {
+        continue;
+      }
+
+      const channelIdsToCheck = new Set();
+      if (socket.authorizedChannelMeta instanceof Map) {
+        for (const [, meta] of socket.authorizedChannelMeta.entries()) {
+          if (meta && meta.communityId && meta.communityId.toString() === commId) {
+            channelIdsToCheck.add(meta.channelId);
+          }
+        }
+      }
+      if (socket.rooms) {
+        const prefix = `channel_${commId}_`;
+        for (const roomName of socket.rooms) {
+          if (typeof roomName === "string" && roomName.startsWith(prefix)) {
+            channelIdsToCheck.add(roomName.slice(prefix.length));
+          }
+        }
+      }
+
+      let revokedAny = false;
+      for (const chId of channelIdsToCheck) {
+        const roomName = `channel_${commId}_${chId}`;
+        const access = await verifyCommunityChannelAccess(commId, chId, socketUser);
+        if (!access.allowed) {
+          await socket.leave(roomName);
+          socket.authorizedChannels?.delete(roomName);
+          socket.authorizedChannelMeta?.delete(roomName);
+          revokedAny = true;
+        } else {
+          effectiveRole = access.role;
+          socket.authorizedChannels?.add(roomName);
+          socket.authorizedChannelMeta?.set(roomName, {
+            communityId: commId,
+            channelId: chId,
+            role: access.role,
+          });
+        }
+      }
+
+      if (revokedAny) {
+        const stillInCommunityChannel =
+          socket.authorizedChannelMeta instanceof Map &&
+          Array.from(socket.authorizedChannelMeta.values()).some(
+            (m) => m && m.communityId && m.communityId.toString() === commId
+          );
+        if (!stillInCommunityChannel) {
+          await socket.leave(`community_${commId}`);
+          socket.emit("access_revoked", {
+            eventId: community?.event?._id?.toString() || null,
+            communityId: commId,
+            reason: "community_access_revoked",
+          });
+          continue;
+        }
+      }
+
+      socket.emit("community_role_updated", {
+        communityId: commId,
+        userId: targetUserId,
+        role: effectiveRole,
+      });
+    }
+
+    io.to(`community_${commId}`).emit("community_member_role_updated", {
+      communityId: commId,
+      userId: targetUserId,
+      role: effectiveRole,
+    });
+  } catch (err) {
+    console.error("[Socket.io] reconcileCommunityMemberRole error:", err);
+  }
+};
+
 const initSocket = (httpServer) => {
   const clientUrl =
     process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
@@ -1360,14 +1461,24 @@ const initSocket = (httpServer) => {
 
         // Bind verified channel room to socket authorization state
         socket.authorizedChannels.add(roomName);
-        socket.authorizedChannelMeta.set(roomName, { communityId, channelId });
+        socket.authorizedChannelMeta.set(roomName, {
+          communityId,
+          channelId,
+          role: access.role,
+        });
 
         console.log(
           `[Socket.io] Socket ${socket.id} (${socket.user?.name}) joined ${roomName}`
         );
 
         if (typeof callback === "function") {
-          callback({ success: true, communityId, channelId, room: roomName });
+          callback({
+            success: true,
+            communityId,
+            channelId,
+            room: roomName,
+            role: access.role,
+          });
         }
       } catch (err) {
         console.error("[Socket.io] join_channel error:", err);
@@ -1654,4 +1765,5 @@ module.exports = {
   revokeShortlistAccess,
   revokeShortlistAccessForRecord,
   reconcileEventSockets,
+  reconcileCommunityMemberRole,
 };
