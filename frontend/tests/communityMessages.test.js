@@ -8,6 +8,10 @@ import {
   applySubmittedMessage,
   prependOlderMessages,
   mergeMessageReaction,
+  mergeMessageUpdate,
+  mergeMessageDelete,
+  canEditMessage,
+  canDeleteMessage,
   isNearBottom,
 } from "../src/utils/communityMessages.js";
 
@@ -145,5 +149,56 @@ describe("Community chat message state utilities (#112)", () => {
       targetChannelId: "general",
     });
     assert.strictEqual(afterDuplicate, afterValid);
+  });
+
+  test("mergeMessageUpdate and mergeMessageDelete reconcile messages and replyTo idempotently", () => {
+    const initial = [
+      { _id: "m1", content: "Original", editedAt: null, deletedAt: null },
+      {
+        _id: "m2",
+        content: "Reply to m1",
+        replyTo: { _id: "m1", content: "Original", deletedAt: null },
+      },
+    ];
+
+    const updated = mergeMessageUpdate(initial, {
+      messageId: "m1",
+      content: "Edited",
+      editedAt: "2027-01-01T12:05:00.000Z",
+    });
+    assert.equal(updated[0].content, "Edited");
+    assert.equal(updated[1].replyTo.content, "Edited");
+
+    const deleted = mergeMessageDelete(updated, {
+      messageId: "m1",
+      deletedAt: "2027-01-01T12:06:00.000Z",
+      deletedByRole: "organizer",
+    });
+    assert.equal(deleted[0].content, "");
+    assert.ok(deleted[0].deletedAt);
+    assert.ok(deleted[1].replyTo.deletedAt);
+
+    // Subsequent stale edit cannot resurrect a deleted message
+    const afterStaleEdit = mergeMessageUpdate(deleted, {
+      messageId: "m1",
+      content: "Stale edit",
+      editedAt: "2027-01-01T12:07:00.000Z",
+    });
+    assert.equal(afterStaleEdit[0].content, "");
+    assert.ok(afterStaleEdit[0].deletedAt);
+  });
+
+  test("canEditMessage and canDeleteMessage enforce role and edit window", () => {
+    const now = Date.now();
+    const ownMsg = { _id: "m1", sender: { _id: "u1" }, createdAt: new Date(now - 60_000), deletedAt: null };
+    const expiredMsg = { _id: "m2", sender: { _id: "u1" }, createdAt: new Date(now - 30 * 60_000), deletedAt: null };
+
+    assert.equal(canEditMessage(ownMsg, "u1", now), true);
+    assert.equal(canEditMessage(ownMsg, "u2", now), false);
+    assert.equal(canEditMessage(expiredMsg, "u1", now), false);
+
+    assert.equal(canDeleteMessage(ownMsg, "u1", "participant", false), true);
+    assert.equal(canDeleteMessage(ownMsg, "u2", "participant", false), false);
+    assert.equal(canDeleteMessage(ownMsg, "u2", "organizer", true), true);
   });
 });

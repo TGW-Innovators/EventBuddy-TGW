@@ -19,8 +19,28 @@ const MessageSchema = new mongoose.Schema(
     },
     content: {
       type: String,
-      required: true,
+      required: function () {
+        return !this.deletedAt;
+      },
       trim: true,
+    },
+    editedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    deletedByRole: {
+      type: String,
+      enum: ["member", "moderator", "organizer", "admin", null],
+      default: null,
     },
     attachments: [
       {

@@ -2,7 +2,8 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useContext } from 
 import {
   Hash, MessageSquare, Send, Smile, PlusCircle, BarChart2,
   Users, Pin, ChevronRight, CheckCircle2, Clock, Sparkles,
-  Volume2, AlertCircle, Heart, ThumbsUp, Flame, Rocket, PartyPopper, Lightbulb
+  Volume2, AlertCircle, Heart, ThumbsUp, Flame, Rocket, PartyPopper, Lightbulb,
+  Pencil, Trash2, Check, X
 } from "lucide-react";
 import api from "../../services/api";
 import { getPollAvailability } from "../../utils/pollStatus.js";
@@ -11,11 +12,16 @@ import { getSocket } from "../../services/socket";
 import { toast } from "react-hot-toast";
 import {
   DEFAULT_CHAT_PAGE_SIZE,
+  DELETED_MESSAGE_PLACEHOLDER,
   mergeInitialMessages,
   mergeLiveMessage,
   applySubmittedMessage,
   prependOlderMessages,
   mergeMessageReaction,
+  mergeMessageUpdate,
+  mergeMessageDelete,
+  canEditMessage,
+  canDeleteMessage,
   isNearBottom,
 } from "../../utils/communityMessages";
 
@@ -44,6 +50,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   const [nextCursor, setNextCursor] = useState(null);
   const [authError, setAuthError] = useState(null);
   const [isSending, setIsSending] = useState(false);
+  const [editingMessageId, setEditingMessageId] = useState(null);
+  const [editingContent, setEditingContent] = useState("");
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [typingUsers, setTypingUsers] = useState(new Set());
   
   // Poll Creator Modal
@@ -157,6 +166,28 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       );
     };
 
+    const handleMessageUpdated = (data) => {
+      if (
+        data?.channelId === activeChannel &&
+        (!data.communityId || String(data.communityId) === String(community._id))
+      ) {
+        setMessages((prev) => mergeMessageUpdate(prev, data));
+      }
+    };
+
+    const handleMessageDeleted = (data) => {
+      if (
+        data?.channelId === activeChannel &&
+        (!data.communityId || String(data.communityId) === String(community._id))
+      ) {
+        setMessages((prev) => mergeMessageDelete(prev, data));
+        if (String(editingMessageId) === String(data.messageId)) {
+          setEditingMessageId(null);
+          setEditingContent("");
+        }
+      }
+    };
+
     const handlePollCreated = (poll) => {
       if (poll.channel === activeChannel) {
         setPolls((prev) => [poll, ...prev]);
@@ -189,6 +220,8 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socket.on("access_revoked", handleAccessRevoked);
     socket.on("chat_message", handleNewMessage);
     socket.on("message_reaction", handleReaction);
+    socket.on("message_updated", handleMessageUpdated);
+    socket.on("message_deleted", handleMessageDeleted);
     socket.on("poll_created", handlePollCreated);
     socket.on("poll_voted", handlePollVoted);
     socket.on("user_typing", handleUserTyping);
@@ -209,6 +242,8 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.off("access_revoked", handleAccessRevoked);
       socket.off("chat_message", handleNewMessage);
       socket.off("message_reaction", handleReaction);
+      socket.off("message_updated", handleMessageUpdated);
+      socket.off("message_deleted", handleMessageDeleted);
       socket.off("poll_created", handlePollCreated);
       socket.off("poll_voted", handlePollVoted);
       socket.off("user_typing", handleUserTyping);
@@ -402,7 +437,71 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         );
       }
     } catch (err) {
-      toast.error("Reaction failed.");
+      toast.error(err.response?.data?.message || "Reaction failed.");
+    }
+  };
+
+  const handleStartEdit = (msg) => {
+    setEditingMessageId(msg._id);
+    setEditingContent(msg.content || "");
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMessageId(null);
+    setEditingContent("");
+  };
+
+  const handleSaveEdit = async (messageId) => {
+    const trimmed = editingContent.trim();
+    if (!trimmed) {
+      toast.error("Message content cannot be empty.");
+      return;
+    }
+    if (!community?._id) return;
+
+    try {
+      setIsSavingEdit(true);
+      const res = await api.patch(
+        `/community/${community._id}/channel/${activeChannel}/messages/${messageId}`,
+        { content: trimmed }
+      );
+      if (res.data?.success && res.data.message) {
+        setMessages((prev) =>
+          mergeMessageUpdate(prev, {
+            messageId: res.data.message._id,
+            content: res.data.message.content,
+            editedAt: res.data.message.editedAt,
+          })
+        );
+        handleCancelEdit();
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to update message.");
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const handleDeleteMessage = async (messageId) => {
+    if (!community?._id) return;
+    try {
+      const res = await api.delete(
+        `/community/${community._id}/channel/${activeChannel}/messages/${messageId}`
+      );
+      if (res.data?.success && res.data.message) {
+        setMessages((prev) =>
+          mergeMessageDelete(prev, {
+            messageId: res.data.message._id,
+            deletedAt: res.data.message.deletedAt,
+            deletedByRole: res.data.message.deletedByRole,
+          })
+        );
+        if (String(editingMessageId) === String(messageId)) {
+          handleCancelEdit();
+        }
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to delete message.");
     }
   };
 
@@ -662,6 +761,10 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
               )}
               {messages.map((msg) => {
               const isSelf = msg.sender?._id === user?.id;
+              const isDeleted = Boolean(msg.deletedAt);
+              const isEditing = editingMessageId === msg._id;
+              const allowEdit = canEditMessage(msg, user?.id);
+              const allowDelete = canDeleteMessage(msg, user?.id, user?.role, isOrganizer);
 
               return (
                 <div
@@ -689,48 +792,117 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                         </span>
                       )}
                       <span className="text-slate-500 font-mono">{formatTime(msg.createdAt)}</span>
+                      {!isDeleted && msg.editedAt && (
+                        <span className="text-[9px] text-slate-400 italic">(edited)</span>
+                      )}
                     </div>
 
-                    <div
-                      className={`p-3 rounded-2xl text-xs leading-relaxed inline-block text-left shadow-md ${
-                        isSelf
-                          ? "bg-primary text-white rounded-tr-none"
-                          : "bg-slate-800/80 border border-white/10 text-slate-200 rounded-tl-none"
-                      }`}
-                    >
-                      {msg.content}
-                    </div>
+                    {msg.replyTo && (
+                      <div className="px-2.5 py-1 rounded-lg bg-slate-950/60 border border-white/10 text-[10px] text-slate-400 italic truncate max-w-xs">
+                        {msg.replyTo.deletedAt
+                          ? "Original message was deleted"
+                          : msg.replyTo.content}
+                      </div>
+                    )}
 
-                    {/* Reactions Tray */}
-                    <div className={`flex items-center gap-1 flex-wrap ${isSelf ? "justify-end" : "justify-start"}`}>
-                      {msg.reactions?.map((r, rIdx) => (
+                    {isEditing && !isDeleted ? (
+                      <div className="flex items-center gap-1.5 bg-slate-900 border border-primary/40 rounded-xl p-1.5">
+                        <input
+                          type="text"
+                          value={editingContent}
+                          onChange={(e) => setEditingContent(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") handleSaveEdit(msg._id);
+                            if (e.key === "Escape") handleCancelEdit();
+                          }}
+                          disabled={isSavingEdit}
+                          className="bg-transparent text-xs text-white px-2 py-1 focus:outline-none min-w-[180px]"
+                        />
                         <button
-                          key={rIdx}
-                          onClick={() => handleReact(msg._id, r.emoji)}
-                          className={`px-2 py-0.5 rounded-full text-[10px] flex items-center gap-1 border transition-all ${
-                            r.users?.includes(user?.id)
-                              ? "bg-primary/20 border-primary text-primary"
-                              : "bg-slate-900 border-white/10 text-slate-400 hover:text-white"
-                          }`}
+                          type="button"
+                          onClick={() => handleSaveEdit(msg._id)}
+                          disabled={isSavingEdit}
+                          title="Save edit"
+                          className="p-1 rounded-lg bg-primary/20 text-primary hover:bg-primary/30"
                         >
-                          <span>{r.emoji}</span>
-                          <span className="font-mono">{r.users?.length}</span>
+                          <Check className="h-3.5 w-3.5" />
                         </button>
-                      ))}
+                        <button
+                          type="button"
+                          onClick={handleCancelEdit}
+                          disabled={isSavingEdit}
+                          title="Cancel edit"
+                          className="p-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        className={`p-3 rounded-2xl text-xs leading-relaxed inline-block text-left shadow-md ${
+                          isDeleted
+                            ? "bg-slate-900/60 border border-white/5 text-slate-500 italic"
+                            : isSelf
+                            ? "bg-primary text-white rounded-tr-none"
+                            : "bg-slate-800/80 border border-white/10 text-slate-200 rounded-tl-none"
+                        }`}
+                      >
+                        {isDeleted ? DELETED_MESSAGE_PLACEHOLDER : msg.content}
+                      </div>
+                    )}
 
-                      {/* Add Reaction Quick Triggers */}
-                      <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-slate-950/80 border border-white/10 rounded-full px-1.5 py-0.5">
-                        {EMOJI_REACTIONS.map((emoji) => (
+                    {/* Reactions & Actions Tray */}
+                    {!isDeleted && (
+                      <div className={`flex items-center gap-1 flex-wrap ${isSelf ? "justify-end" : "justify-start"}`}>
+                        {msg.reactions?.map((r, rIdx) => (
                           <button
-                            key={emoji}
-                            onClick={() => handleReact(msg._id, emoji)}
-                            className="hover:scale-125 transition-transform p-0.5 text-xs"
+                            key={rIdx}
+                            onClick={() => handleReact(msg._id, r.emoji)}
+                            className={`px-2 py-0.5 rounded-full text-[10px] flex items-center gap-1 border transition-all ${
+                              r.users?.includes(user?.id)
+                                ? "bg-primary/20 border-primary text-primary"
+                                : "bg-slate-900 border-white/10 text-slate-400 hover:text-white"
+                            }`}
                           >
-                            {emoji}
+                            <span>{r.emoji}</span>
+                            <span className="font-mono">{r.users?.length}</span>
                           </button>
                         ))}
+
+                        {/* Add Reaction & Edit/Delete Quick Triggers */}
+                        <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-slate-950/80 border border-white/10 rounded-full px-1.5 py-0.5">
+                          {EMOJI_REACTIONS.map((emoji) => (
+                            <button
+                              key={emoji}
+                              onClick={() => handleReact(msg._id, emoji)}
+                              className="hover:scale-125 transition-transform p-0.5 text-xs"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                          {allowEdit && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(msg)}
+                              title="Edit message"
+                              className="p-1 text-slate-400 hover:text-white transition-colors"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                          )}
+                          {allowDelete && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMessage(msg._id)}
+                              title="Delete message"
+                              className="p-1 text-slate-400 hover:text-rose-400 transition-colors"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 </div>
               );

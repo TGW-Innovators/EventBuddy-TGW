@@ -9,6 +9,11 @@ const Registration = require("../models/Registration");
 const { protect } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyCommunityChannelAccess } = require("../socket");
+const {
+  validateEditContent,
+  evaluateEditPermission,
+  evaluateDeletePermission,
+} = require("../utils/communityMessages");
 
 const DEFAULT_MESSAGE_LIMIT = 50;
 const MAX_MESSAGE_LIMIT = 100;
@@ -343,7 +348,7 @@ router.get(
 
       const rawMessages = await Message.find(filter)
         .populate("sender", "name avatar role")
-        .populate("replyTo", "content sender")
+        .populate("replyTo", "content sender deletedAt")
         .sort({ createdAt: -1, _id: -1 })
         .limit(limit + 1);
 
@@ -423,7 +428,7 @@ router.post(
       // Populate sender with sanitized public profile fields (no email)
       await message.populate("sender", "name avatar role");
       if (replyTo) {
-        await message.populate("replyTo", "content sender");
+        await message.populate("replyTo", "content sender deletedAt");
       }
 
       // Emit real-time message via socket
@@ -455,6 +460,173 @@ router.post(
   }
 );
 
+// @route   PATCH /api/community/:communityId/channel/:channelId/messages/:messageId
+// @desc    Edit a channel message (Original sender only, within edit window)
+router.patch(
+  "/:communityId/channel/:channelId/messages/:messageId",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId, messageId } = req.params;
+
+      const access = await verifyCommunityChannelAccess(
+        communityId,
+        channelId,
+        req.user
+      );
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
+      const contentCheck = validateEditContent(req.body?.content);
+      if (!contentCheck.valid) {
+        return next(new AppError(contentCheck.message, 400));
+      }
+
+      const existing = await Message.findOne({
+        _id: messageId,
+        community: communityId,
+        channel: channelId,
+      });
+      const permission = evaluateEditPermission(existing, req.user._id);
+      if (!permission.allowed) {
+        return next(new AppError(permission.message, permission.status));
+      }
+
+      const editedAt = new Date();
+      const updated = await Message.findOneAndUpdate(
+        {
+          _id: messageId,
+          community: communityId,
+          channel: channelId,
+          deletedAt: null,
+        },
+        {
+          $set: {
+            content: contentCheck.value,
+            editedAt,
+          },
+        },
+        { returnDocument: "after" }
+      )
+        .populate("sender", "name avatar role")
+        .populate("replyTo", "content sender deletedAt");
+
+      if (!updated) {
+        return next(new AppError("Deleted messages cannot be edited.", 409));
+      }
+
+      try {
+        const { getIO } = require("../socket");
+        const io = getIO();
+        if (io) {
+          io.to(`channel_${communityId}_${channelId}`).emit("message_updated", {
+            communityId: String(communityId),
+            channelId,
+            messageId: String(updated._id),
+            content: updated.content,
+            editedAt: updated.editedAt,
+          });
+        }
+      } catch (sErr) {
+        console.error("Socket message_updated emit error:", sErr);
+      }
+
+      res.status(200).json({
+        success: true,
+        message: updated,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   DELETE /api/community/:communityId/channel/:channelId/messages/:messageId
+// @desc    Tombstone-delete a channel message (Sender or Moderator/Organizer/Admin)
+router.delete(
+  "/:communityId/channel/:channelId/messages/:messageId",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId, messageId } = req.params;
+
+      const access = await verifyCommunityChannelAccess(
+        communityId,
+        channelId,
+        req.user
+      );
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
+      const existing = await Message.findOne({
+        _id: messageId,
+        community: communityId,
+        channel: channelId,
+      });
+      const permission = evaluateDeletePermission(
+        existing,
+        req.user._id,
+        access.role
+      );
+      if (!permission.allowed) {
+        return next(new AppError(permission.message, permission.status));
+      }
+
+      const deletedAt = new Date();
+      const deleted = await Message.findOneAndUpdate(
+        {
+          _id: messageId,
+          community: communityId,
+          channel: channelId,
+          deletedAt: null,
+        },
+        {
+          $set: {
+            content: "",
+            attachments: [],
+            reactions: [],
+            deletedAt,
+            deletedBy: req.user._id,
+            deletedByRole: access.role,
+          },
+        },
+        { returnDocument: "after" }
+      )
+        .populate("sender", "name avatar role")
+        .populate("replyTo", "content sender deletedAt");
+
+      if (!deleted) {
+        return next(new AppError("Message has already been deleted.", 409));
+      }
+
+      try {
+        const { getIO } = require("../socket");
+        const io = getIO();
+        if (io) {
+          io.to(`channel_${communityId}_${channelId}`).emit("message_deleted", {
+            communityId: String(communityId),
+            channelId,
+            messageId: String(deleted._id),
+            deletedAt: deleted.deletedAt,
+            deletedByRole: deleted.deletedByRole,
+          });
+        }
+      } catch (sErr) {
+        console.error("Socket message_deleted emit error:", sErr);
+      }
+
+      res.status(200).json({
+        success: true,
+        message: deleted,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // @route   POST /api/community/messages/:messageId/react
 // @desc    Toggle an emoji reaction on a message (Authorized members only)
 router.post("/messages/:messageId/react", protect, async (req, res, next) => {
@@ -466,6 +638,9 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
 
     const message = await Message.findById(messageId);
     if (!message) return next(new AppError("Message not found.", 404));
+    if (message.deletedAt) {
+      return next(new AppError("Cannot react to a deleted message.", 409));
+    }
 
     // Verify user authorization for this community and channel
     const access = await verifyCommunityChannelAccess(
