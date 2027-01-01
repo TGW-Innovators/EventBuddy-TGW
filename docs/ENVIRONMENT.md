@@ -30,6 +30,9 @@ This document provides a comprehensive reference for all environment variables u
 | `JWT_SECRET` | Secret key for signing and verifying JSON Web Tokens | **Required in production** | *None* | `auth.js`, `User.js`, `middlewares/auth.js` | Must be a strong, cryptographically random string (32+ characters). Required for production boot. |
 | `JWT_EXPIRES_IN` | Token validity duration | Optional | `7d` | `User.js` | Expressed in zeit/ms format (e.g., `1d`, `7d`, `30d`). |
 | `EMAIL_SERVICE` | Active transactional email provider | Optional | `smtp` | `utils/emailService.js` | Options: `smtp`, `sendgrid`, `resend`. |
+| `ANNOUNCEMENT_EMAIL_CONCURRENCY` | Maximum concurrent provider requests for immediate announcement email broadcasts | Optional | `5` | `utils/announcementEmailSender.js` | Positive integer clamped to `1..50`; missing or non-numeric values fall back to `5`. Bounds the immediate announcement fan-out only; `ScheduledEmail` campaigns use their own dispatcher. |
+| `ANNOUNCEMENT_EMAIL_LEASE_MS` | Lease duration in milliseconds for an active announcement email delivery worker | Optional | `300000` (5 min) | `utils/announcementEmailSender.js` | Expired `sending` leases are atomically reclaimed by the recovery worker without re-sending already settled recipients. |
+| `ANNOUNCEMENT_EMAIL_SCAN_INTERVAL_MS` | Interval in milliseconds between recovery scans for queued/stale announcement email jobs | Optional | `30000` (30 sec) | `utils/announcementEmailSender.js` | Controls periodic scanning after server restart. |
 | `EMAIL_FROM` | Sender address in outbound emails | Optional | `noreply@eventbuddy.com` | `utils/emailService.js` | Should match a verified sender domain in your email provider. |
 | `EMAIL_API_KEY` | API Key for SendGrid or Resend | Optional (Required if SendGrid/Resend) | *None* | `utils/emailService.js` | Used when `EMAIL_SERVICE` is `sendgrid` or `resend`. |
 | `RESEND_API_KEY` | Backwards-compatible alias for Resend | Optional | *None* | `utils/emailService.js` | Automatically sets provider to Resend if configured. |
@@ -55,6 +58,10 @@ This document provides a comprehensive reference for all environment variables u
 | `FACEBOOK_APP_ID` | Facebook OAuth App ID | Optional | *None* | `utils/passport.js` | Obtained from Meta Developers Console. |
 | `FACEBOOK_APP_SECRET` | Facebook OAuth App Secret | Optional | *None* | `utils/passport.js` | Obtained from Meta Developers Console. |
 | `SMS_ENABLED` | Toggle mobile OTP requirement | Optional | `false` | `routes/auth.js` | When `false`, mobile OTP is bypassed or logged to server console for local testing. |
+
+### Announcement Email Concurrency
+
+Immediate announcement broadcasts (`POST /api/announcements/event/:eventId` with `sendEmail: true`) are delivered asynchronously by a bounded-concurrency sender in `backend/utils/announcementEmailSender.js`. `ANNOUNCEMENT_EMAIL_CONCURRENCY` caps how many provider mail calls run at once (default `5`, clamped to the safe range `1..50`). Announcement delivery state is stored on the `Announcement` document under `emailDelivery` and can be checked via `GET /api/announcements/:announcementId/email-delivery`. This immediate fan-out path is separate from `ScheduledEmail` campaign dispatch.
 
 ### File Storage Provider Selection
 
