@@ -1226,9 +1226,12 @@ router.get(
         PDFDocument = require("pdfkit");
       }
 
-      const submissions = await Submission.find({ event: req.params.eventId, shortlistStatus: "shortlisted" })
+      const filter = { event: req.params.eventId, shortlistStatus: "shortlisted" };
+      const total = await Submission.countDocuments(filter);
+      const cursor = Submission.find(filter)
         .populate("participant", "name email")
-        .populate("track", "name");
+        .populate("track", "name")
+        .cursor();
 
       const doc = new PDFDocument({ margin: 50 });
       
@@ -1243,14 +1246,16 @@ router.get(
       doc.text(`Generated on: ${new Date().toLocaleDateString()}`, { align: "center" });
       doc.moveDown(2);
 
-      doc.fillColor("#0f172a").fontSize(14).text(`Shortlisted Finalists (${submissions.length} total)`, { underline: true });
+      doc.fillColor("#0f172a").fontSize(14).text(`Shortlisted Finalists (${total} total)`, { underline: true });
       doc.moveDown();
 
-      if (submissions.length === 0) {
+      if (total === 0) {
         doc.fontSize(12).fillColor("#ef4444").text("No submissions have been added to the shortlist yet.");
       } else {
-        submissions.forEach((sub, index) => {
-          doc.fontSize(12).fillColor("#8b5cf6").text(`${index + 1}. ${sub.projectTitle}`);
+        let index = 0;
+        for await (const sub of cursor) {
+          if (res.destroyed) break;
+          doc.fontSize(12).fillColor("#8b5cf6").text(`${++index}. ${sub.projectTitle}`);
           doc.fontSize(10).fillColor("#0f172a").text(`   Team: ${sub.teamName || "Solo"} | Track: ${sub.track?.name || "General"}`);
           doc.text(`   Lead Participant: ${sub.participant?.name || "N/A"} (${sub.participant?.email || "N/A"})`);
           doc.text(`   AI Assessment Score: ${sub.aiScore !== null ? sub.aiScore : "N/A"}/100`);
@@ -1261,11 +1266,12 @@ router.get(
             doc.fillColor("#475569").text(`   Summary: "${sub.aiAnalysis.summary}"`);
           }
           doc.moveDown();
-        });
+        }
       }
 
       doc.end();
     } catch (err) {
+      if (res.headersSent) return res.destroy(err);
       next(err);
     }
   }
