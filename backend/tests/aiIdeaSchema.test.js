@@ -1,8 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { ideaRequestSchema , parseBlueprintResponse} = require("../utils/aiIdeaSchema");
-const Message = require("../models/Message");
-const { response } = require("express");
 
 const valid = () => ({
   title: "Green Hack",
