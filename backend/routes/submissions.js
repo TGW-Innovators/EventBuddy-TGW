@@ -28,6 +28,7 @@ const {
 } = require("../utils/screeningHistory");
 const { validateSubmissionAgainstRound } = require("../utils/roundRequirements");
 const { sendMailHelper } = require("../utils/emailService");
+const { notifySubmissionStatus } = require("../utils/submissionStatusNotifications");
 const {
   getRegistrationSeatCount,
   getSubmissionSeatCount,
@@ -1012,13 +1013,11 @@ router.put(
         }
       }
 
-      if (updatedSubmission.participant && updatedSubmission.participant.email) {
-        sendMailHelper({
-          to: updatedSubmission.participant.email,
-          subject: `New Status Update for ${updatedSubmission.projectTitle}`,
-          text: `Your submission status for ${updatedSubmission.projectTitle} has been updated to: ${status}.`
-        }).catch(console.error);
-      }
+      // Notifications are best-effort and must not delay or roll back the
+      // committed organizer decision. Outcome logging contains counts only.
+      void notifySubmissionStatus(updatedSubmission, status).catch(() => {
+        console.warn("Submission status notification unexpectedly failed");
+      });
 
       res.status(200).json({
         success: true,

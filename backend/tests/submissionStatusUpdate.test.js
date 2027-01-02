@@ -2,6 +2,7 @@ const { describe, test, beforeEach, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 const Submission = require("../models/Submission");
+const Registration = require("../models/Registration");
 const screeningQueue = require("../utils/screeningQueue");
 const emailService = require("../utils/emailService");
 const submissionsRouter = require("../routes/submissions");
@@ -38,17 +39,25 @@ function invokeUpdateStatus({ id, body, user }) {
   });
 }
 
+function registrationQuery(rows) {
+  const query = { select: () => query, populate: () => query, limit: () => query, lean: async () => rows };
+  return query;
+}
+
 describe("PUT /api/submissions/:id/status screening synchronization", () => {
   let origFindById;
   let origFindOneAndUpdate;
   let origEnqueue;
   let origSendMail;
+  let origFindRegistrations;
 
   beforeEach(() => {
     origFindById = Submission.findById;
     origFindOneAndUpdate = Submission.findOneAndUpdate;
     origEnqueue = screeningQueue.enqueue;
     origSendMail = emailService.sendMailHelper;
+    origFindRegistrations = Registration.find;
+    Registration.find = () => registrationQuery([]);
     emailService.sendMailHelper = async () => {};
   });
 
@@ -57,6 +66,7 @@ describe("PUT /api/submissions/:id/status screening synchronization", () => {
     Submission.findOneAndUpdate = origFindOneAndUpdate;
     screeningQueue.enqueue = origEnqueue;
     emailService.sendMailHelper = origSendMail;
+    Registration.find = origFindRegistrations;
   });
 
   test("rejects invalid submission ID and invalid status via Zod", async () => {
@@ -151,4 +161,49 @@ describe("PUT /api/submissions/:id/status screening synchronization", () => {
     assert.equal(capturedUpdate.$set.screeningLastError, null);
     assert.equal(enqueuedId, subId);
   });
+
+  test("returns success after committing status even when team notification delivery fails", async () => {
+    const subId = new mongoose.Types.ObjectId().toString();
+    const organizerId = new mongoose.Types.ObjectId();
+    const eventId = new mongoose.Types.ObjectId();
+    const registrationId = new mongoose.Types.ObjectId();
+    let updates = 0;
+    let filter;
+    const sent = [];
+    const existing = {
+      _id: subId, projectTitle: "Team project", status: "submitted", shortlistStatus: "pending",
+      registration: registrationId, event: { _id: eventId, organizer: organizerId },
+      participant: { _id: new mongoose.Types.ObjectId(), email: "lead@example.com" },
+      teamMembers: [{ email: "stale@example.com" }],
+    };
+    Submission.findById = () => ({ populate: () => ({ populate: async () => existing }) });
+    Submission.findOneAndUpdate = (_filter, update) => {
+      updates++;
+      return { populate: () => ({ populate: async () => ({ ...existing, ...update.$set }) }) };
+    };
+    Registration.find = (query) => {
+      filter = query;
+      return registrationQuery([{
+        participant: { email: "lead@example.com" }, registrationType: "team",
+        teamMembers: [
+          { email: "accepted@example.com", status: "accepted" },
+          { email: "pending@example.com", status: "pending" },
+        ],
+      }]);
+    };
+    emailService.sendMailHelper = async ({ to }) => {
+      sent.push(to);
+      if (to === "lead@example.com") throw new Error("provider reported lead@example.com");
+    };
+    const res = await invokeUpdateStatus({
+      id: subId, body: { status: "under_review" }, user: { _id: organizerId, role: "organizer" },
+    });
+    await new Promise(setImmediate);
+    assert.equal(res.status, 200);
+    assert.equal(res.data.submission.status, "under_review");
+    assert.equal(updates, 1);
+    assert.deepEqual(filter, { event: eventId, status: "registered", _id: registrationId });
+    assert.deepEqual(sent, ["lead@example.com", "accepted@example.com"]);
+  });
+
 });

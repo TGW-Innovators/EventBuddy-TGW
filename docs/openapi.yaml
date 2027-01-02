@@ -6199,7 +6199,7 @@
     "/submissions/{id}/status": {
       "put": {
         "summary": "Update submission status",
-        "description": " Required role: organizer or admin.",
+        "description": "Required role: organizer or admin. Best-effort status emails are sent individually to the current confirmed registration lead and accepted team members; pending and declined invitees are excluded. Notification failures do not roll back the status change.",
         "tags": [
           "{id}"
         ],

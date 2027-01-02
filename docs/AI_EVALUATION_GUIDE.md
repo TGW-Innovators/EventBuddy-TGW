@@ -38,6 +38,17 @@ The `status` field is separate from `shortlistStatus`.
 
 The separate `shortlistStatus` field can be `pending`, `shortlisted`, or `rejected`. The backend keeps it aligned when status transitions are made through the submission status route: `shortlisted` and `winner` map to shortlist status `shortlisted`; `rejected` maps to `rejected`; other statuses map to `pending`.
 
+Manual organizer status updates (`PUT /api/submissions/:id/status`) send
+individual, best-effort status emails to the current confirmed registration
+lead and accepted team members, deduplicated by normalized email. Pending and
+declined invitees are excluded. The route never uses the submission's copied
+team-member addresses for delivery. Legacy submissions without a registration
+reference are matched by current lead/accepted membership in the same event.
+Missing, inactive or ambiguous registrations are skipped rather than sending
+to an unverified recipient. Delivery or lookup failures do not change the
+successful status response, and logs contain aggregate outcome counts only.
+
+
 ## 2. AI assessment and result fields
 
 The screening prompt asks the AI service for a structured assessment containing:
