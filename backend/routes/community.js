@@ -370,11 +370,25 @@ router.get(
   }
 );
 
+async function limitCommunityWrite(req, res, next) {
+  const reliability = require("../socket").getIO()?.roomReliability;
+  if (!reliability) return next();
+  try {
+    const result = await reliability.limit(String(req.user._id));
+    if (result.success) return next();
+    res.set("Retry-After", String(Math.ceil(result.retryAfterMs / 1000)));
+    return res.status(429).json(result);
+  } catch {
+    return res.status(503).json({ success: false, code: "SERVICE_UNAVAILABLE" });
+  }
+}
+
 // @route   POST /api/community/:communityId/channel/:channelId/messages
 // @desc    Send a message in a channel (Authorized members only, role-checked for announcement channels)
 router.post(
   "/:communityId/channel/:channelId/messages",
   protect,
+  limitCommunityWrite,
   async (req, res, next) => {
     try {
       const { communityId, channelId } = req.params;
@@ -428,11 +442,10 @@ router.post(
 
       // Emit real-time message via socket
       try {
-        const { getIO } = require("../socket");
+        const { getIO, emitReplayable } = require("../socket");
         const io = getIO();
         if (io) {
-          io.to(`channel_${communityId}_${channelId}`).emit(
-            "chat_message",
+          await emitReplayable(`channel_${communityId}_${channelId}`, "chat_message",
             message
           );
           io.to(`community_${communityId}`).emit("community_activity", {
@@ -502,11 +515,10 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
 
     // Emit reaction update
     try {
-      const { getIO } = require("../socket");
+      const { getIO, emitReplayable } = require("../socket");
       const io = getIO();
       if (io) {
-        io.to(`channel_${message.community}_${message.channel}`).emit(
-          "message_reaction",
+        await emitReplayable(`channel_${message.community}_${message.channel}`, "message_reaction",
           {
             messageId: message._id,
             reactions: message.reactions,
@@ -672,6 +684,7 @@ function validatePollPayload({ question, options, expiresAt }) {
 router.post(
   "/:communityId/channel/:channelId/polls",
   protect,
+  limitCommunityWrite,
   async (req, res, next) => {
     try {
       const { communityId, channelId } = req.params;
@@ -727,11 +740,10 @@ router.post(
       await poll.populate("creator", "name avatar role");
 
       try {
-        const { getIO } = require("../socket");
+        const { getIO, emitReplayable } = require("../socket");
         const io = getIO();
         if (io) {
-          io.to(`channel_${communityId}_${channelId}`).emit(
-            "poll_created",
+          await emitReplayable(`channel_${communityId}_${channelId}`, "poll_created",
             serializePoll(poll)
           );
         }
@@ -751,7 +763,7 @@ router.post(
 
 // @route   POST /api/community/polls/:pollId/vote
 // @desc    Vote on a poll option (Authorized community members only)
-router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
+router.post("/polls/:pollId/vote", protect, limitCommunityWrite, async (req, res, next) => {
   try {
     const { pollId } = req.params;
     const { optionId } = req.body;
@@ -789,11 +801,10 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
 
     // Emit live vote update
     try {
-      const { getIO } = require("../socket");
+      const { getIO, emitReplayable } = require("../socket");
       const io = getIO();
       if (io) {
-        io.to(`channel_${updatedPoll.community}_${updatedPoll.channel}`).emit(
-          "poll_voted",
+        await emitReplayable(`channel_${updatedPoll.community}_${updatedPoll.channel}`, "poll_voted",
           serializePoll(updatedPoll)
         );
       }

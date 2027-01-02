@@ -55,6 +55,29 @@ jobs:
       - name: Install backend dependencies
         run: npm ci
 
+      - name: Verify Redis integration-test service
+        run: |
+          node - <<'NODE'
+          const { createClient } = require("@redis/client");
+          (async () => {
+            const client = createClient({ url: process.env.REDIS_URL });
+            client.on("error", (error) => {
+              console.error("Redis integration service error:", error.message);
+              process.exitCode = 1;
+            });
+            await client.connect();
+            const response = await client.ping();
+            if (response !== "PONG") throw new Error("Redis did not respond with PONG");
+            await client.quit();
+            console.log("Redis integration-test service is ready.");
+          })().catch((error) => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          NODE
+        env:
+          REDIS_URL: redis://localhost:6379
+
       - name: Syntax check backend scripts
         run: node --check server.js
 
