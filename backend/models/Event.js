@@ -143,6 +143,17 @@ maxTeamSize: {
         invitedAt: { type: Date, default: Date.now },
       }
     ],
+    // Explicitly authorized event day check in volunteers. Only the event
+    // owner or a platform admin can change this list, and volunteers can
+    // check attendees in and undo check ins for this event only.
+    checkInVolunteers: [
+      {
+        user: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        email: { type: String, trim: true, lowercase: true, required: true },
+        name: { type: String, trim: true, default: "" },
+        addedAt: { type: Date, default: Date.now },
+      }
+    ],
     locationGeo: {
       type: {
         type: String,

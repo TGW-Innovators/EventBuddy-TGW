@@ -53,6 +53,24 @@ const registrationSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Event day attendance, one record per participant. attendeeKey is the
+    // solo participant id or the accepted team member subdocument id, so a
+    // team leader stored as an accepted member is counted exactly once.
+    // Uniqueness of attendeeKey inside this array is enforced by the atomic
+    // check in update filter, which only pushes when the key is absent.
+    checkIns: [
+      {
+        attendeeKey: { type: String, required: true, trim: true },
+        name: { type: String, trim: true, default: "" },
+        email: { type: String, lowercase: true, trim: true, default: "" },
+        checkedInAt: { type: Date, required: true },
+        checkedInBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+          required: true,
+        },
+      },
+    ],
   },
   {
     timestamps: true,

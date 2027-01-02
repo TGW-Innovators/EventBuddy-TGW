@@ -1,4 +1,5 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const router = express.Router();
 const Registration = require("../models/Registration");
 const Event = require("../models/Event");
@@ -12,6 +13,23 @@ const {
   parsePaginationQuery,
 } = require("../utils/pagination");
 const emailService = require("../utils/emailService");
+const rateLimit = require("express-rate-limit");
+const {
+  normalizeEmail,
+  isObjectIdLike,
+  findAttendee,
+  getCheckIn,
+  isCheckInAuthorized,
+  isEventOwnerOrAdmin,
+  buildCheckInUpdate,
+  buildUndoUpdate,
+  buildRosterPipeline,
+  buildRosterExportPipeline,
+  formatRosterPage,
+  ROSTER_CSV_HEADER,
+  rosterRowToCsvLine,
+  ROSTER_STATUSES,
+} = require("../utils/checkIn");
 const { withdrawIneligibleSeekers } = require("../utils/matchingEligibility");
 const {
   getRegistrationSeatCount,
@@ -21,6 +39,26 @@ const {
   promoteWaitlistedInSession,
   runInEventTransaction,
 } = require("../utils/waitlistService");
+
+// Check in Route Rate Limiter (event day roster reads, writes and export in
+// production). The ceiling stays generous because a whole venue can share
+// one public IP while volunteers check attendees in.
+const checkInLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 600, // 600 check in requests per IP per window in production
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => {
+    if (process.env.NODE_ENV !== "production") return true;
+    const ip = req.ip || req.connection?.remoteAddress || "";
+    return ip === "127.0.0.1" || ip === "::1" || ip.includes("127.0.0.1");
+  },
+  message: {
+    success: false,
+    message: "Too many check in requests. Please try again after 15 minutes.",
+  },
+});
+
 
 /**
  * Returns why an event cannot take registrations right now, or null when it is open.
@@ -94,7 +132,7 @@ router.post(
   authorize("participant"),
   async (req, res, next) => {
     try {
-      const event = await Event.findById(req.params.eventId);
+      const event = await Event.findById(new mongoose.Types.ObjectId(req.params.eventId));
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
@@ -837,6 +875,318 @@ router.delete(
   }
 );
 
+// ---------------------------------------------------------------------------
+// Organizer event day check in workflow
+//
+// Attendance is per participant: a solo registration contributes its
+// participant and a team registration contributes every accepted team
+// member. Check in and undo are restricted to the event owner, a platform
+// admin, or an explicitly authorized check in volunteer for the event.
+// ---------------------------------------------------------------------------
+
+async function loadEventForCheckIn(req, res, next, { ownerOnly = false } = {}) {
+  if (!isObjectIdLike(req.params.eventId)) {
+    next(new AppError("Event not found.", 404));
+    return null;
+  }
+  const event = await Event.findById(new mongoose.Types.ObjectId(req.params.eventId));
+  if (!event) {
+    next(new AppError("Event not found.", 404));
+    return null;
+  }
+  const authorized = ownerOnly
+    ? isEventOwnerOrAdmin(event, req.user)
+    : isCheckInAuthorized(event, req.user);
+  if (!authorized) {
+    next(new AppError("Not authorized to manage check in for this event.", 403));
+    return null;
+  }
+  return event;
+}
+
+function parseRosterStatus(req, next) {
+  const status = req.query.status === undefined ? "all" : String(req.query.status);
+  if (!ROSTER_STATUSES.includes(status)) {
+    next(
+      new AppError(
+        `Status must be one of: ${ROSTER_STATUSES.join(", ")}.`,
+        400
+      )
+    );
+    return null;
+  }
+  return status;
+}
+
+// @route   GET /api/registrations/event/:eventId/check-in/roster
+// @desc    Paginated attendance roster with checked in filters
+router.get(
+  "/event/:eventId/check-in/roster",
+  checkInLimiter,
+  protect,
+  async (req, res, next) => {
+    try {
+      const event = await loadEventForCheckIn(req, res, next);
+      if (!event) return;
+      const status = parseRosterStatus(req, next);
+      if (!status) return;
+      const pagination = parsePaginationQuery(req.query, {
+        defaultLimit: DEFAULT_LIST_PAGE_SIZE,
+        maxLimit: MAX_LIST_PAGE_SIZE,
+      });
+      if (pagination.error) return next(new AppError(pagination.error, 400));
+
+      const [facetResult] = await Registration.aggregate(
+        buildRosterPipeline(event._id, { status, ...pagination })
+      ).collation({ locale: "en", strength: 2 });
+      const page = formatRosterPage(facetResult, pagination);
+
+      res.status(200).json({
+        success: true,
+        roster: page.rows,
+        summary: page.summary,
+        totalCount: page.totalCount,
+        totalPages: page.totalPages,
+        currentPage: page.currentPage,
+        limit: page.limit,
+        hasMore: page.hasMore,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/registrations/event/:eventId/check-in/export
+// @desc    Export the attendance roster as CSV
+router.get(
+  "/event/:eventId/check-in/export",
+  checkInLimiter,
+  protect,
+  async (req, res, next) => {
+    try {
+      const event = await loadEventForCheckIn(req, res, next);
+      if (!event) return;
+      const status = parseRosterStatus(req, next);
+      if (!status) return;
+
+      const safeEventId = String(event._id).replace(/[^a-zA-Z0-9_-]/g, "");
+
+      res.status(200);
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="check-in-roster-${safeEventId || "event"}.csv"`
+      );
+      res.setHeader("Cache-Control", "private, no-store");
+      res.write(ROSTER_CSV_HEADER.map((cell) => `"${cell}"`).join(",") + "\r\n");
+      const cursor = Registration.aggregate(
+        buildRosterExportPipeline(event._id, { status })
+      )
+        .collation({ locale: "en", strength: 2 })
+        .cursor();
+      for await (const row of cursor) {
+        res.write(rosterRowToCsvLine(row) + "\r\n");
+      }
+      res.end();
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/registrations/event/:eventId/check-in
+// @desc    Check one attendee in. Repeated requests are idempotent and the
+//          first actor and time are kept.
+router.post("/event/:eventId/check-in", checkInLimiter, protect, async (req, res, next) => {
+  try {
+    const event = await loadEventForCheckIn(req, res, next);
+    if (!event) return;
+
+    const { registrationId, attendeeKey } = req.body || {};
+    if (!isObjectIdLike(String(registrationId || "")) || !String(attendeeKey || "").trim()) {
+      return next(new AppError("registrationId and attendeeKey are required.", 400));
+    }
+
+    const registration = await Registration.findOne({
+      _id: new mongoose.Types.ObjectId(registrationId),
+      event: event._id,
+    }).populate("participant", "name email");
+    if (!registration) {
+      return next(new AppError("Registration not found for this event.", 404));
+    }
+
+    const attendee = findAttendee(registration, attendeeKey);
+    if (!attendee) {
+      return next(
+        new AppError(
+          "This attendee cannot be checked in. Only confirmed registrations and accepted team members are eligible.",
+          409
+        )
+      );
+    }
+
+    const existing = getCheckIn(registration, attendee.attendeeKey);
+    if (existing) {
+      return res.status(200).json({
+        success: true,
+        alreadyCheckedIn: true,
+        checkIn: existing,
+      });
+    }
+
+    const { filter, update } = buildCheckInUpdate({
+      registrationId: registration._id,
+      eventId: event._id,
+      attendee,
+      actorId: req.user._id,
+      now: new Date(),
+    });
+    const updated = await Registration.findOneAndUpdate(filter, update, {
+      new: true,
+    });
+
+    if (!updated) {
+      // A concurrent request won, or eligibility changed between the read
+      // and the atomic update. Reload to tell the two apart.
+      const reloaded = await Registration.findById(registration._id);
+      const winner = reloaded && getCheckIn(reloaded, attendee.attendeeKey);
+      if (winner) {
+        return res.status(200).json({
+          success: true,
+          alreadyCheckedIn: true,
+          checkIn: winner,
+        });
+      }
+      return next(
+        new AppError(
+          "This attendee cannot be checked in. Only confirmed registrations and accepted team members are eligible.",
+          409
+        )
+      );
+    }
+
+    return res.status(201).json({
+      success: true,
+      alreadyCheckedIn: false,
+      checkIn: getCheckIn(updated, attendee.attendeeKey),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   DELETE /api/registrations/event/:eventId/check-in
+// @desc    Undo one attendee check in. Undoing twice is idempotent.
+router.delete("/event/:eventId/check-in", checkInLimiter, protect, async (req, res, next) => {
+  try {
+    const event = await loadEventForCheckIn(req, res, next);
+    if (!event) return;
+
+    const { registrationId, attendeeKey } = req.body || {};
+    if (!isObjectIdLike(String(registrationId || "")) || !String(attendeeKey || "").trim()) {
+      return next(new AppError("registrationId and attendeeKey are required.", 400));
+    }
+
+    const { filter, update } = buildUndoUpdate({
+      registrationId,
+      eventId: event._id,
+      attendeeKey,
+    });
+    const updated = await Registration.findOneAndUpdate(filter, update, {
+      new: true,
+    });
+    if (!updated) {
+      return next(new AppError("Registration not found for this event.", 404));
+    }
+
+    return res.status(200).json({
+      success: true,
+      checkedIn: Boolean(getCheckIn(updated, String(attendeeKey).trim())),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   POST /api/registrations/event/:eventId/check-in/volunteers
+// @desc    Authorize a check in volunteer by email (event owner or admin)
+router.post(
+  "/event/:eventId/check-in/volunteers",
+  checkInLimiter,
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await loadEventForCheckIn(req, res, next, { ownerOnly: true });
+      if (!event) return;
+
+      const email = normalizeEmail(req.body?.email);
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return next(new AppError("A valid volunteer email is required.", 400));
+      }
+      const alreadyAdded = (event.checkInVolunteers || []).some(
+        (volunteer) => normalizeEmail(volunteer.email) === email
+      );
+      if (alreadyAdded) {
+        return res.status(200).json({
+          success: true,
+          alreadyAuthorized: true,
+          checkInVolunteers: event.checkInVolunteers,
+        });
+      }
+
+      const existingUser = await User.findOne({ email: { $eq: email } }).select("name email");
+      event.checkInVolunteers.push({
+        user: existingUser?._id || null,
+        email,
+        name:
+          typeof req.body?.name === "string" && req.body.name.trim()
+            ? req.body.name.trim()
+            : existingUser?.name || "",
+        addedAt: new Date(),
+      });
+      await event.save();
+
+      return res.status(201).json({
+        success: true,
+        alreadyAuthorized: false,
+        checkInVolunteers: event.checkInVolunteers,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   DELETE /api/registrations/event/:eventId/check-in/volunteers/:email
+// @desc    Remove a check in volunteer (event owner or admin)
+router.delete(
+  "/event/:eventId/check-in/volunteers/:email",
+  checkInLimiter,
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await loadEventForCheckIn(req, res, next, { ownerOnly: true });
+      if (!event) return;
+
+      const email = normalizeEmail(decodeURIComponent(req.params.email));
+      event.checkInVolunteers = (event.checkInVolunteers || []).filter(
+        (volunteer) => normalizeEmail(volunteer.email) !== email
+      );
+      await event.save();
+
+      return res.status(200).json({
+        success: true,
+        checkInVolunteers: event.checkInVolunteers,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // @route   GET /api/registrations/event/:eventId/waitlist
 // @desc    Get one page of the FIFO waitlist for an event (Organizer only)
 router.get(
@@ -845,7 +1195,7 @@ router.get(
   authorize("organizer", "admin"),
   async (req, res, next) => {
     try {
-      const event = await Event.findById(req.params.eventId);
+      const event = await Event.findById(new mongoose.Types.ObjectId(req.params.eventId));
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
@@ -916,7 +1266,7 @@ router.get(
   authorize("organizer", "admin"),
   async (req, res, next) => {
     try {
-      const event = await Event.findById(req.params.eventId);
+      const event = await Event.findById(new mongoose.Types.ObjectId(req.params.eventId));
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
