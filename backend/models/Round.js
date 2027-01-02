@@ -80,7 +80,7 @@ const roundSchema = new mongoose.Schema(
       },
     },
     // Denormalized count of accepted participant seats (solo=1, team=teamMembers.length)
-    // for submissions targeting this round; lazily initialized when first bounded.
+    // for submissions targeting this round; lazily initialized on reservation or a bounded edit.
     acceptedParticipantCount: {
       type: Number,
       default: null,

@@ -32,7 +32,6 @@ const { sendMailHelper } = require("../utils/emailService");
 const {
   getRegistrationSeatCount,
   getSubmissionSeatCount,
-  hasUnlimitedCapacity,
   reserveRoundSeats,
   releaseRoundSeats,
 } = require("../utils/roundCapacity");
@@ -204,10 +203,10 @@ router.post(
         return next(new AppError(duplicateSubmissionMessage, 400));
       }
 
-      // Atomically reserve participant seats for bounded rounds before uploading any file
+      // Track seats even for unlimited rounds, which can become bounded during upload,
       // so concurrent submissions racing past capacity never leave orphan uploads.
       let reservedRoundSeats = 0;
-      if (selectedRound && !hasUnlimitedCapacity(selectedRound.maxParticipants)) {
+      if (selectedRound) {
         const requestedSeats = getRegistrationSeatCount(registration);
         const reserved = await reserveRoundSeats(roundKey, requestedSeats, selectedRound);
         if (!reserved) {

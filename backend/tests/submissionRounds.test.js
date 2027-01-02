@@ -42,10 +42,11 @@ function mockServices(t, { existingRounds = [], registration, createError } = {}
   t.mock.method(Registration, "findOne", async () =>
     registration || { _id: registrationId, participant: "participant", registrationType: "individual" });
   t.mock.method(screeningQueue, "enqueue", () => {});
+  t.mock.method(Round, "findOneAndUpdate", async () => ({ acceptedParticipantCount: 1 }));
   t.mock.method(Round, "findOne", (filter) => ({
     lean: async () =>
       [roundOne, roundTwo].includes(filter._id.$eq) && filter.event === eventId
-        ? { _id: filter._id.$eq, status: "active", submissionDeadline: null }
+        ? { _id: filter._id.$eq, status: "active", submissionDeadline: null, acceptedParticipantCount: 0 }
         : null,
   }));
 

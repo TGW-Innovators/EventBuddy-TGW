@@ -63,18 +63,13 @@ async function ensureAcceptedRoundSeatCount(roundId, roundDoc = null) {
 }
 
 /**
- * Atomically reserve `seats` participant capacity on a bounded round before
+ * Atomically reserve `seats` participant capacity on a round before
  * uploading files or creating a Submission record.
- * Returns null if the round capacity has been reached, or the updated Round
- * (or `{ unlimited: true }` when maxParticipants is null / undefined / 0).
+ * Returns null if the round capacity has been reached, or the updated Round.
  */
 async function reserveRoundSeats(roundId, seats, roundDoc = null) {
   if (!roundId || !Number.isInteger(seats) || seats <= 0) {
     return null;
-  }
-
-  if (roundDoc && hasUnlimitedCapacity(roundDoc.maxParticipants)) {
-    return { unlimited: true, round: roundDoc };
   }
 
   await ensureAcceptedRoundSeatCount(roundId, roundDoc);
