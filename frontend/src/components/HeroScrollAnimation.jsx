@@ -83,12 +83,15 @@ const HeroScrollAnimation = ({
   const progressBarRef = useRef(null);
 
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
   const [scrollProgress, setScrollProgress] = useState(0);
   const [showOverlay, setShowOverlay] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const [isReducedMotion, setIsReducedMotion] = useState(false);
   const [currentChapter, setCurrentChapter] = useState(1);
   const [isAudioActive, setIsAudioActive] = useState(false);
+
+  const isStaticMode = isMobile || isReducedMotion || videoFailed;
 
   const hasInteractedRef = useRef(false);
   const volumeFadeRafRef = useRef(null);
@@ -191,8 +194,8 @@ const HeroScrollAnimation = ({
 
   // GSAP ScrollTrigger Video Scrubbing Setup
   useEffect(() => {
-    if (isMobile || isReducedMotion) {
-      if (videoRef.current) {
+    if (isStaticMode) {
+      if (videoRef.current && !videoFailed) {
         videoRef.current.play().catch(() => {});
       }
       setShowOverlay(true);
@@ -306,7 +309,16 @@ const HeroScrollAnimation = ({
       ScrollTrigger.refresh();
     };
 
-    if (video.readyState >= 1) {
+    const handleVideoError = () => {
+      setVideoFailed(true);
+      setShowOverlay(true);
+    };
+
+    video.addEventListener("error", handleVideoError);
+
+    if (video.error) {
+      handleVideoError();
+    } else if (video.readyState >= 1) {
       handleMetadata();
     } else {
       video.addEventListener("loadedmetadata", handleMetadata);
@@ -321,11 +333,12 @@ const HeroScrollAnimation = ({
       window.removeEventListener("resize", handleResize);
       video.removeEventListener("seeked", handleSeeked);
       video.removeEventListener("loadedmetadata", handleMetadata);
+      video.removeEventListener("error", handleVideoError);
       if (volumeFadeRafRef.current) cancelAnimationFrame(volumeFadeRafRef.current);
       if (tweenInstance) tweenInstance.kill();
       ScrollTrigger.refresh();
     };
-  }, [isMobile, isReducedMotion]);
+  }, [isStaticMode, videoFailed]);
 
   const handleScrollDown = () => {
     if (wrapperRef.current) {
@@ -341,14 +354,14 @@ const HeroScrollAnimation = ({
     <section
       ref={wrapperRef}
       className={`relative w-full ${
-        isMobile || isReducedMotion ? "min-h-screen" : "h-[1320vh]"
+        isStaticMode ? "min-h-screen" : "h-[1320vh]"
       } bg-[#0A0A0F] z-10`}
     >
       {/* Pinned Hero Viewport Container */}
       <div
         ref={containerRef}
         className={`w-full ${
-          isMobile || isReducedMotion ? "relative min-h-screen" : "h-screen"
+          isStaticMode ? "relative min-h-screen" : "h-screen"
         } overflow-hidden flex items-center justify-center bg-[#0A0A0F]`}
       >
         {/* Background Master Video Layer */}
@@ -359,8 +372,12 @@ const HeroScrollAnimation = ({
           preload="auto"
           muted
           playsInline
-          loop={isMobile || isReducedMotion}
-          autoPlay={isMobile || isReducedMotion}
+          loop={isStaticMode}
+          autoPlay={isStaticMode && !videoFailed}
+          onError={() => {
+            setVideoFailed(true);
+            setShowOverlay(true);
+          }}
           className="absolute inset-0 w-full h-full object-cover z-0 pointer-events-none brightness-95 contrast-105"
         />
 
@@ -372,7 +389,7 @@ const HeroScrollAnimation = ({
         <div className="absolute inset-0 ring-1 ring-inset ring-white/10 z-[1] pointer-events-none" />
 
         {/* Top HUD Chapter Indicator (Guarded behind dev/debug flag only) */}
-        {showDebugHud && !isMobile && !isReducedMotion && (
+        {showDebugHud && !isStaticMode && (
           <div className="absolute top-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-5 py-2 rounded-full bg-surface/80 backdrop-blur-md border border-white/10 shadow-2xl transition-opacity duration-300">
             <div className="flex items-center gap-1.5">
               {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((step) => (
@@ -395,7 +412,7 @@ const HeroScrollAnimation = ({
         )}
 
         {/* Initial Scroll Cue (Visible during first 15% of scroll) */}
-        {!isMobile && !isReducedMotion && (
+        {!isStaticMode && (
           <div
             ref={scrollIndicatorRef}
             style={{
@@ -419,7 +436,7 @@ const HeroScrollAnimation = ({
         )}
 
         {/* Global Progress Bar (Bottom Line) */}
-        {!isMobile && !isReducedMotion && (
+        {!isStaticMode && (
           <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/5 z-30">
             <div
               ref={progressBarRef}
@@ -433,7 +450,7 @@ const HeroScrollAnimation = ({
         <div
           ref={overlayRef}
           className={`absolute inset-0 z-20 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col items-center justify-between py-24 sm:py-28 transition-all duration-700 ease-out pointer-events-none ${
-            showOverlay || isMobile || isReducedMotion
+            showOverlay || isStaticMode
               ? "opacity-100 translate-y-0"
               : "opacity-0 translate-y-6"
           }`}
@@ -441,7 +458,7 @@ const HeroScrollAnimation = ({
           {/* Top: AI Hackathon OS Badge */}
           <motion.div
             initial={{ opacity: 0, y: 15 }}
-            animate={showOverlay || isMobile ? { opacity: 1, y: 0 } : { opacity: 0, y: 15 }}
+            animate={showOverlay || isStaticMode ? { opacity: 1, y: 0 } : { opacity: 0, y: 15 }}
             transition={{ duration: 0.5, delay: 0.1 }}
             className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/15 border border-primary/30 text-primary text-[11px] font-bold uppercase tracking-wider shadow-lg shadow-primary/20 backdrop-blur-md pointer-events-auto"
           >
@@ -454,7 +471,7 @@ const HeroScrollAnimation = ({
             {/* Subtitle / Value Proposition */}
             <motion.p
               initial={{ opacity: 0, y: 20 }}
-              animate={showOverlay || isMobile ? { opacity: 1, y: 0 } : { opacity: 0, y: 20 }}
+              animate={showOverlay || isStaticMode ? { opacity: 1, y: 0 } : { opacity: 0, y: 20 }}
               transition={{ duration: 0.6, delay: 0.2 }}
               className="text-sm sm:text-base md:text-lg text-text-secondary max-w-2xl mx-auto text-center leading-relaxed backdrop-blur-[2px] rounded-xl px-4 py-1"
             >
@@ -464,7 +481,7 @@ const HeroScrollAnimation = ({
             {/* Action CTA Buttons */}
             <motion.div
               initial={{ opacity: 0, y: 25 }}
-              animate={showOverlay || isMobile ? { opacity: 1, y: 0 } : { opacity: 0, y: 25 }}
+              animate={showOverlay || isStaticMode ? { opacity: 1, y: 0 } : { opacity: 0, y: 25 }}
               transition={{ duration: 0.6, delay: 0.3 }}
               className="flex flex-col sm:flex-row items-center justify-center gap-4 mt-6 w-full sm:w-auto pointer-events-auto"
             >
@@ -495,7 +512,7 @@ const HeroScrollAnimation = ({
           {/* Bottom Zone: Live Platform Stats Cards */}
           <motion.div
             initial={{ opacity: 0, y: 30 }}
-            animate={showOverlay || isMobile ? { opacity: 1, y: 0 } : { opacity: 0, y: 30 }}
+            animate={showOverlay || isStaticMode ? { opacity: 1, y: 0 } : { opacity: 0, y: 30 }}
             transition={{ duration: 0.7, delay: 0.4 }}
             className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 w-full max-w-4xl pt-6 border-t border-white/10 text-left pointer-events-auto"
           >
