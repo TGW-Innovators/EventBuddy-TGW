@@ -278,8 +278,12 @@ function createScheduledEmailDispatcher(options = {}) {
         sentAt: recipient.sentAt || null,
       }));
 
-      // Freeze the target list before the first delivery so recovery resumes the same dispatch.
-      if (recipients.length === 0) {
+      // Recovery uses the saved audience. A manual retry may refresh it when
+      // every recipient was skipped and no messages were sent.
+      const retryingSkippedAudience = source === "manual" &&
+        recipients.length > 0 &&
+        recipients.every((recipient) => recipient.status === "skipped");
+      if (recipients.length === 0 || retryingSkippedAudience) {
         recipients = normalizeRecipients(await resolve(email));
         await renewLease();
 
@@ -288,6 +292,7 @@ function createScheduledEmailDispatcher(options = {}) {
             $set: {
               // Zero resolved recipients is not a successful delivery.
               status: "no_recipients",
+              deliveryRecipients: [],
               nextAttemptAt: null,
               sentAt: null,
               sentCount: 0,
@@ -322,7 +327,7 @@ function createScheduledEmailDispatcher(options = {}) {
 
       for (let index = 0; index < recipients.length; index += 1) {
         const recipient = recipients[index];
-        if (recipient.status === "sent" || recipient.terminal) continue;
+        if (recipient.status === "sent" || recipient.status === "skipped" || recipient.terminal) continue;
         if (source !== "manual" && recipient.nextAttemptAt && new Date(recipient.nextAttemptAt) > clock()) continue;
         if (recipient.status === "sending") {
           // A crashed worker may already have submitted this message to SMTP.
@@ -347,9 +352,11 @@ function createScheduledEmailDispatcher(options = {}) {
         );
 
         let deliveryError = null;
+        let delivery;
         try {
-          await sendMail({
+          delivery = await sendMail({
             to: recipient.email,
+            allowUnsubscribe: true,
             subject: email.subject,
             html: email.htmlContent,
             text: convert(email.htmlContent, { wordwrap: false }),
@@ -373,6 +380,9 @@ function createScheduledEmailDispatcher(options = {}) {
             "[Email Scheduler] Delivery failed for scheduled email " + id +
               " (recipient #" + (index + 1) + "): " + reason
           );
+        } else if (delivery?.skipped) {
+          recipient.terminal = true;
+          await updateRecipient(recipient, "skipped", { lastError: "", sentAt: null }, counts);
         } else {
           counts.sentCount += 1;
           await updateRecipient(
@@ -394,17 +404,18 @@ function createScheduledEmailDispatcher(options = {}) {
         .filter(Boolean)
         .slice(0, 10);
       const completedAt = clock();
-      const finalStatus = finalCounts.failedCount > 0 ? "failed" : "sent";
+      const allSkipped = recipients.every((recipient) => recipient.status === "skipped");
+      const finalStatus = allSkipped ? "no_recipients" : finalCounts.failedCount > 0 ? "failed" : "sent";
       const retryTimes = recipients.filter(r => !r.terminal && r.nextAttemptAt).map(r => new Date(r.nextAttemptAt).getTime());
       const nextAttemptAt = retryTimes.length ? new Date(Math.min(...retryTimes)) : null;
       const result = await Model.updateOne(lockFilter, {
         $set: {
           status: finalStatus,
           nextAttemptAt,
-          sentAt: completedAt,
+          sentAt: allSkipped ? null : completedAt,
           sentCount: finalCounts.sentCount,
           failedCount: finalCounts.failedCount,
-          errorLog: errors.join("\n"),
+          errorLog: allSkipped ? "All selected recipients opted out of optional emails." : errors.join("\n"),
           processingToken: null,
           processingStartedAt: null,
           processingLeaseUntil: null,
@@ -415,6 +426,7 @@ function createScheduledEmailDispatcher(options = {}) {
       return {
         claimed: true,
         completed: true,
+        ...(allSkipped ? { noRecipients: true } : {}),
         scheduledEmail: await readLatest(),
       };
     } catch (error) {

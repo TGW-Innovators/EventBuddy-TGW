@@ -193,9 +193,9 @@ const verifyCommunityEventAccess = async (event, user) => {
     event: event._id,
     $or: [
       { participant: user._id },
-      { "teamMembers.user": user._id },
+      { teamMembers: { $elemMatch: { user: user._id, status: "accepted" } } },
       ...(user.email
-        ? [{ "teamMembers.email": user.email.toLowerCase() }]
+        ? [{ teamMembers: { $elemMatch: { user: null, email: user.email.toLowerCase(), status: "accepted" } } }]
         : []),
     ],
     status: "registered",

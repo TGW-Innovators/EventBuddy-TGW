@@ -558,3 +558,175 @@ describe("ScreeningQueue lease recovery", () => {
   });
 
 });
+
+describe("ScreeningQueue configuration parsing", () => {
+  const ENV_KEYS = [
+    "AI_SCREENING_LEASE_MS",
+    "AI_SCREENING_SCAN_INTERVAL_MS",
+    "AI_SCREENING_MAX_ATTEMPTS",
+    "AI_SCREENING_RETRY_BASE_DELAY_MS",
+  ];
+  const DEFAULTS = {
+    leaseDurationMs: 600_000,
+    scanIntervalMs: 30_000,
+    maxAttempts: 3,
+    retryBaseDelayMs: 30_000,
+  };
+
+  // Construct a queue with exactly the given AI_SCREENING_* environment
+  // (all four variables are cleared first, then restored afterwards) and
+  // capture any fallback warnings instead of printing them.
+  function constructWithEnv(overrides = {}, options = {}) {
+    const savedEnv = Object.fromEntries(
+      ENV_KEYS.map((key) => [key, process.env[key]])
+    );
+    const originalWarn = console.warn;
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.join(" "));
+
+    try {
+      for (const key of ENV_KEYS) delete process.env[key];
+      Object.assign(process.env, overrides);
+      const queue = new ScreeningQueue({
+        autoStart: false,
+        autoDrain: false,
+        ...options,
+      });
+      return { queue, warnings };
+    } finally {
+      console.warn = originalWarn;
+      for (const key of ENV_KEYS) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
+    }
+  }
+
+  function assertDefaults(queue) {
+    for (const [property, expected] of Object.entries(DEFAULTS)) {
+      assert.equal(queue[property], expected, property);
+    }
+  }
+
+  test("accepts complete positive integer strings for every worker setting", () => {
+    const { queue, warnings } = constructWithEnv({
+      AI_SCREENING_LEASE_MS: "120000",
+      AI_SCREENING_SCAN_INTERVAL_MS: "45000",
+      AI_SCREENING_MAX_ATTEMPTS: "5",
+      AI_SCREENING_RETRY_BASE_DELAY_MS: "15000",
+    });
+
+    assert.equal(queue.leaseDurationMs, 120_000);
+    assert.equal(queue.scanIntervalMs, 45_000);
+    assert.equal(queue.maxAttempts, 5);
+    assert.equal(queue.retryBaseDelayMs, 15_000);
+    assert.equal(queue.heartbeatIntervalMs, 40_000);
+    assert.deepEqual(warnings, []);
+  });
+
+  test("uses the documented defaults when the settings are missing or empty", () => {
+    for (const overrides of [
+      {},
+      Object.fromEntries(ENV_KEYS.map((key) => [key, ""])),
+      Object.fromEntries(ENV_KEYS.map((key) => [key, "   "])),
+    ]) {
+      const { queue, warnings } = constructWithEnv(overrides);
+      assertDefaults(queue);
+      assert.deepEqual(warnings, []);
+    }
+  });
+
+  // Each malformed value is applied to all four settings at once so the
+  // table also proves lease, scan interval, max attempts, and retry delay
+  // share exactly the same validation and fallback handling.
+  const malformedValues = [
+    "30000ms", // trailing text (previously parsed as 30000)
+    "1.5", // decimal (previously parsed as 1)
+    "3.0",
+    "1e3", // exponent notation
+    "0x10", // hex notation
+    "+30000", // explicit sign
+    "-5", // negative
+    "0", // zero
+    "00",
+    "3_000",
+    "3,000",
+    "abc",
+    "NaN",
+    "Infinity",
+    "9007199254740992", // Number.MAX_SAFE_INTEGER + 1
+    "9007199254740993", // rounds to an unsafe integer
+    "999999999999999999999999",
+  ];
+
+  for (const value of malformedValues) {
+    test(`falls back to defaults for malformed value ${JSON.stringify(value)}`, () => {
+      const { queue, warnings } = constructWithEnv(
+        Object.fromEntries(ENV_KEYS.map((key) => [key, value]))
+      );
+
+      assertDefaults(queue);
+      assert.equal(warnings.length, ENV_KEYS.length);
+      for (const key of ENV_KEYS) {
+        assert.ok(
+          warnings.some((warning) => warning.includes(key)),
+          `expected a fallback warning naming ${key}`
+        );
+      }
+    });
+  }
+
+  test("accepts boundary values, surrounding whitespace, and leading zeros", () => {
+    const maxSafe = String(Number.MAX_SAFE_INTEGER);
+    const { queue, warnings } = constructWithEnv({
+      AI_SCREENING_LEASE_MS: maxSafe,
+      AI_SCREENING_SCAN_INTERVAL_MS: " 45000 ",
+      AI_SCREENING_MAX_ATTEMPTS: "0003",
+      AI_SCREENING_RETRY_BASE_DELAY_MS: "1",
+    });
+
+    assert.equal(queue.leaseDurationMs, Number.MAX_SAFE_INTEGER);
+    assert.equal(queue.scanIntervalMs, 45_000);
+    assert.equal(queue.maxAttempts, 3);
+    assert.equal(queue.retryBaseDelayMs, 1);
+    assert.deepEqual(warnings, []);
+  });
+
+  test("accepts positive safe integer options passed programmatically", () => {
+    const { queue, warnings } = constructWithEnv(
+      {},
+      {
+        leaseDurationMs: 90_000,
+        scanIntervalMs: 10_000,
+        maxAttempts: 4,
+        retryBaseDelayMs: 5_000,
+        heartbeatIntervalMs: 2_500,
+      }
+    );
+
+    assert.equal(queue.leaseDurationMs, 90_000);
+    assert.equal(queue.scanIntervalMs, 10_000);
+    assert.equal(queue.maxAttempts, 4);
+    assert.equal(queue.retryBaseDelayMs, 5_000);
+    assert.equal(queue.heartbeatIntervalMs, 2_500);
+    assert.deepEqual(warnings, []);
+  });
+
+  const malformedOptions = [1.5, 0, -1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1];
+  for (const value of malformedOptions) {
+    test(`falls back to defaults for malformed numeric option ${String(value)}`, () => {
+      const { queue, warnings } = constructWithEnv(
+        {},
+        {
+          leaseDurationMs: value,
+          scanIntervalMs: value,
+          maxAttempts: value,
+          retryBaseDelayMs: value,
+        }
+      );
+
+      assertDefaults(queue);
+      assert.equal(warnings.length, ENV_KEYS.length);
+    });
+  }
+});

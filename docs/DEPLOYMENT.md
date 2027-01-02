@@ -70,7 +70,7 @@ Configure all three in the backend environment before enabling banner and docume
 | --- | --- |
 | `OPENROUTER_API_KEY` | AI event ideation and AI submission-screening features are enabled. |
 | `SITE_URL` | Optional public site URL sent in OpenRouter request headers; defaults to localhost. |
-| `AI_MAX_TOKENS`, `AI_SHORTLIST_BATCH_SIZE` | Optional AI generation/screening limits; documented defaults are `2048` and `5`. |
+| `AI_MAX_TOKENS`, `AI_SHORTLIST_BATCH_SIZE` | Optional AI generation/screening limits; defaults are `2048` (range `1`–`16384`) and `5` (range `1`–`20`). Invalid explicit values fail fast at startup. |
 | `OAUTH_CALLBACK_BASE_URL` | Set to the public backend base URL when using OAuth; otherwise the code's default is localhost. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth login. Configure the provider's callback URL to `<OAUTH_CALLBACK_BASE_URL>/api/auth/google/callback`. |
 | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | Facebook OAuth login. Configure the provider's callback URL to `<OAUTH_CALLBACK_BASE_URL>/api/auth/facebook/callback`. |

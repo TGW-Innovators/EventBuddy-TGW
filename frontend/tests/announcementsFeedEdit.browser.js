@@ -60,13 +60,16 @@ function setInputValue(el, value) {
   });
 }
 
-async function scenario(name, { initialAnnouncements, putImpl, isOrganizer, currentUser }, run) {
+async function scenario(name, { initialAnnouncements, getImpl, created, putImpl, isOrganizer, currentUser }, run) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   const socket = createFakeSocket();
   globalThis.announcementTestState = {
     announcements: initialAnnouncements,
+    gets: [],
+    getImpl,
+    created,
     puts: [],
     toasts: { success: [], error: [] },
     putImpl:
@@ -128,7 +131,135 @@ const baseAnnouncements = [
   },
 ];
 
+const byNumber = (number, overrides = {}) => ({
+  ...baseAnnouncements[1],
+  _id: "ann-" + number,
+  title: "Update " + number,
+  createdAt: "2026-12-30T10:0" + number + ":00Z",
+  ...overrides,
+});
+const pageOf = (announcements, nextCursor = null) => ({
+  data: { announcements, pagination: { limit: 2, hasMore: Boolean(nextCursor), nextCursor } },
+});
+const titlesIn = (host) => [...host.querySelectorAll("h4")].map((h) => h.textContent);
+const olderButton = (host) =>
+  [...host.querySelectorAll("button")].find((b) => b.textContent.includes("older announcements"));
+const organizerProps = { isOrganizer: true, currentUser: { id: "org-2", role: "organizer" } };
+
+/** A first page of 9 (pinned) and 5, with the older page held until release() is called. */
+function heldOlderPage() {
+  let release;
+  const older = new Promise((resolve) => {
+    release = () => resolve(pageOf([byNumber(4), byNumber(3)]));
+  });
+  return {
+    release,
+    getImpl: async (url, config) =>
+      config?.params?.cursor ? older : pageOf([byNumber(9, { isPinned: true }), byNumber(5)], "cursor-1"),
+  };
+}
+
 async function main() {
+  // 0. Paging through announcement history (#382)
+  await scenario(
+    "an empty event or a single page offers no older announcements",
+    { getImpl: async () => pageOf([]), isOrganizer: false, currentUser: null },
+    async ({ host }) => {
+      equal(host.textContent.includes("No announcements yet."), true, "empty message");
+      equal(olderButton(host), undefined, "no button when complete");
+    }
+  );
+
+  await scenario(
+    "loads every older page on demand and stops at the end",
+    {
+      getImpl: async (url, config) =>
+        ({
+          "cursor-1": pageOf([byNumber(4), byNumber(3)], "cursor-2"),
+          "cursor-2": pageOf([byNumber(2)]),
+        })[config?.params?.cursor] ?? pageOf([byNumber(1, { isPinned: true }), byNumber(5)], "cursor-1"),
+      isOrganizer: false,
+      currentUser: null,
+    },
+    async ({ host }) => {
+      equal(titlesIn(host), ["Update 1", "Update 5"], "first page only");
+      flushSync(() => olderButton(host).click());
+      await waitFor(() => titlesIn(host).length === 4, "second page");
+      flushSync(() => olderButton(host).click());
+      await waitFor(() => titlesIn(host).length === 5, "third page");
+      equal(titlesIn(host), ["Update 1", "Update 5", "Update 4", "Update 3", "Update 2"], "full history");
+      equal(olderButton(host), undefined, "button gone at the end");
+      equal(globalThis.announcementTestState.gets, [null, { cursor: "cursor-1" }, { cursor: "cursor-2" }], "requests");
+    }
+  );
+
+  const concurrent = heldOlderPage();
+  await scenario(
+    "keeps live arrivals and deletions that happen while older announcements load",
+    { getImpl: concurrent.getImpl, isOrganizer: false, currentUser: null },
+    async ({ host, socket }) => {
+      flushSync(() => olderButton(host).click());
+      equal(olderButton(host).disabled, true, "button disabled while loading");
+      flushSync(() => {
+        socket.emit("announcement_live", byNumber(7));
+        socket.emit("announcement_deleted", { _id: "ann-3", event: "event-1" });
+      });
+      concurrent.release();
+      await waitFor(() => titlesIn(host).includes("Update 4"), "older page");
+      equal(titlesIn(host), ["Update 9", "Update 7", "Update 5", "Update 4"], "merged feed");
+    }
+  );
+
+  let attempts = 0;
+  await scenario(
+    "keeps the feed and allows a retry when loading older announcements fails",
+    {
+      getImpl: async (url, config) => {
+        if (!config?.params?.cursor) return pageOf([byNumber(5)], "cursor-1");
+        if (++attempts === 1) throw new Error("offline");
+        return pageOf([byNumber(4)]);
+      },
+      isOrganizer: false,
+      currentUser: null,
+    },
+    async ({ host }) => {
+      flushSync(() => olderButton(host).click());
+      await waitFor(() => globalThis.announcementTestState.toasts.error.length === 1, "error toast");
+      await waitFor(() => !olderButton(host).disabled, "button enabled again");
+      equal(titlesIn(host), ["Update 5"], "feed kept");
+      flushSync(() => olderButton(host).click());
+      await waitFor(() => titlesIn(host).length === 2, "retry succeeds");
+    }
+  );
+
+  const posting = heldOlderPage();
+  await scenario(
+    "posting and deleting keep older announcements on screen",
+    { getImpl: posting.getImpl, created: byNumber(8), ...organizerProps },
+    async ({ host }) => {
+      posting.release();
+      flushSync(() => olderButton(host).click());
+      await waitFor(() => titlesIn(host).length === 4, "older page");
+
+      setInputValue(host.querySelector('input[placeholder="Announcement Title"]'), "Update 8");
+      setInputValue(host.querySelector('textarea[placeholder="Write your message here..."]'), "Body");
+      flushSync(() => host.querySelector('button[type="submit"]').click());
+      await waitFor(() => titlesIn(host).includes("Update 8"), "posted announcement");
+
+      const originalConfirm = window.confirm;
+      window.confirm = () => true;
+      try {
+        const card = [...host.querySelectorAll("h4")].find((h) => h.textContent === "Update 4").closest(".glass-card");
+        flushSync(() => card.querySelector('button[aria-label="Delete announcement"]').click());
+        await waitFor(() => !titlesIn(host).includes("Update 4"), "deleted announcement");
+      } finally {
+        window.confirm = originalConfirm;
+      }
+      equal(titlesIn(host), ["Update 9", "Update 8", "Update 5", "Update 3"], "history kept");
+      equal(globalThis.announcementTestState.gets.length, 2, "no reload");
+    }
+  );
+
   // 1. Authorization visibility: participant sees no edit button; organizer sees edit only on own; admin sees edit on all
   await scenario(
     "hides edit actions for non-organizers",

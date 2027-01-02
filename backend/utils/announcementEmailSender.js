@@ -25,7 +25,7 @@ function recalculateCounts(delivery) {
   for (const recipient of delivery.recipients || []) {
     if (recipient.status === "sent") sentCount += 1;
     else if (recipient.status === "failed") failedCount += 1;
-    else queuedCount += 1;
+    else if (recipient.status === "queued") queuedCount += 1;
   }
 
   delivery.totalRecipients = (delivery.recipients || []).length;
@@ -208,7 +208,7 @@ function buildErrorSummary(delivery) {
   );
   const firstError = firstFailed?.lastError || "Unknown email delivery error";
   const prefix =
-    delivery.sentCount === 0
+    delivery.failedCount === delivery.totalRecipients
       ? `All ${delivery.totalRecipients} email deliveries failed.`
       : `${delivery.failedCount} of ${delivery.totalRecipients} email deliveries failed.`;
 
@@ -329,35 +329,29 @@ async function queueAnnouncementEmailDelivery({
         delivery.concurrencyLimit,
         async (recipient, index) => {
           try {
-            await sendMailFn({
+            const result = await sendMailFn({
               to: recipient.email,
+              allowUnsubscribe: true,
               subject,
               text: `Hello ${recipient.name},\n\n${safeBody}\n\n— ${eventTitle} Organizer Team`,
               html: `<p>Hello <strong>${escapeHtmlFn(
                 recipient.name
               )}</strong>,</p><p>${safeBodyHtml}</p><p>— <em>${safeEventTitle} Organizer Team</em></p>`,
             });
-            recipient.status = "sent";
+            recipient.status = result?.skipped ? "skipped" : "sent";
             recipient.lastError = "";
-            recipient.sentAt = new Date();
-            delivery.sentCount += 1;
+            recipient.sentAt = result?.skipped ? null : new Date();
           } catch (deliveryError) {
             recipient.status = "failed";
             recipient.sentAt = null;
             recipient.lastError = sanitizeDeliveryError(deliveryError);
-            delivery.failedCount += 1;
             console.error(
               `[Announcements] Email delivery failed for announcement ${
                 announcement._id ? String(announcement._id) : "(new)"
               } (recipient #${index + 1}).`
             );
           } finally {
-            delivery.queuedCount = Math.max(
-              0,
-              delivery.totalRecipients -
-                delivery.sentCount -
-                delivery.failedCount
-            );
+            recalculateCounts(delivery);
             queuePersist(delivery);
           }
         }
@@ -365,10 +359,7 @@ async function queueAnnouncementEmailDelivery({
 
       await persistChain;
 
-      delivery.queuedCount = Math.max(
-        0,
-        delivery.totalRecipients - delivery.sentCount - delivery.failedCount
-      );
+      recalculateCounts(delivery);
       if (delivery.failedCount === 0) {
         delivery.status = "completed";
       } else if (delivery.sentCount > 0) {
@@ -387,10 +378,7 @@ async function queueAnnouncementEmailDelivery({
         sanitizeDeliveryError(backgroundError)
       );
       try {
-        delivery.queuedCount = Math.max(
-          0,
-          delivery.totalRecipients - delivery.sentCount - delivery.failedCount
-        );
+        recalculateCounts(delivery);
         if (delivery.status !== "completed" && delivery.status !== "partial_failure") {
           delivery.status = "failed";
         }
@@ -656,17 +644,18 @@ class AnnouncementEmailWorker {
         async (recipient) => {
           if (leaseLost) return;
           try {
-            await this.sendMail({
+            const result = await this.sendMail({
               to: recipient.email,
+              allowUnsubscribe: true,
               subject,
               text: `Hello ${recipient.name},\n\n${safeBody}\n\n— ${eventTitle} Organizer Team`,
               html: `<p>Hello <strong>${this.escapeHtml(
                 recipient.name
               )}</strong>,</p><p>${safeBodyHtml}</p><p>— <em>${safeEventTitle} Organizer Team</em></p>`,
             });
-            recipient.status = "sent";
+            recipient.status = result?.skipped ? "skipped" : "sent";
             recipient.lastError = "";
-            recipient.sentAt = new Date();
+            recipient.sentAt = result?.skipped ? null : new Date();
           } catch (deliveryError) {
             recipient.status = "failed";
             recipient.sentAt = null;
