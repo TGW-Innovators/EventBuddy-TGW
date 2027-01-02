@@ -57,7 +57,7 @@ const PollSchema = new mongoose.Schema(
   }
 );
 
-PollSchema.index({ community: 1, channel: 1, createdAt: -1 });
+PollSchema.index({ community: 1, channel: 1, createdAt: -1, _id: -1 });
 
 // A single document update evaluates against the latest stored options.
 PollSchema.statics.castVote = function (poll, userId, optionId) {

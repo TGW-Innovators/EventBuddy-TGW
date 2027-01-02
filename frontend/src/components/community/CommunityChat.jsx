@@ -18,6 +18,12 @@ import {
   mergeMessageReaction,
   isNearBottom,
 } from "../../utils/communityMessages";
+import {
+  DEFAULT_POLL_PAGE_SIZE,
+  mergeInitialPolls,
+  prependLivePoll,
+  appendOlderPolls,
+} from "../../utils/pollPagination";
 
 const EMOJI_REACTIONS = ["👍", "🔥", "🚀", "❤️", "🎉", "💡"];
 
@@ -42,6 +48,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [nextCursor, setNextCursor] = useState(null);
+  const [hasMorePolls, setHasMorePolls] = useState(false);
+  const [pollsNextCursor, setPollsNextCursor] = useState(null);
+  const [isLoadingOlderPolls, setIsLoadingOlderPolls] = useState(false);
   const [authError, setAuthError] = useState(null);
   const [isSending, setIsSending] = useState(false);
   const [typingUsers, setTypingUsers] = useState(new Set());
@@ -99,6 +108,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     shouldScrollToBottomRef.current = false;
     setMessages([]);
     setPolls([]);
+    setHasMorePolls(false);
+    setPollsNextCursor(null);
+    setIsLoadingOlderPolls(false);
     setHasMoreMessages(false);
     setNextCursor(null);
     setIsLoadingOlder(false);
@@ -159,7 +171,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
 
     const handlePollCreated = (poll) => {
       if (poll.channel === activeChannel) {
-        setPolls((prev) => [poll, ...prev]);
+        setPolls((prev) => prependLivePoll(prev, poll));
         toast("📊 New interactive poll created in channel!");
       }
     };
@@ -237,7 +249,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         api.get(`/community/${commId}/channel/${channelId}/messages`, {
           params: { limit: DEFAULT_CHAT_PAGE_SIZE },
         }),
-        api.get(`/community/${commId}/channel/${channelId}/polls`),
+        api.get(`/community/${commId}/channel/${channelId}/polls`, {
+          params: { limit: DEFAULT_POLL_PAGE_SIZE },
+        }),
       ]);
 
       if (activeChannelRequestRef.current !== requestId) {
@@ -253,13 +267,64 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         setNextCursor(pagination.nextCursor || null);
       }
       if (pollRes.status === "fulfilled" && pollRes.value.data?.success) {
-        setPolls(pollRes.value.data.polls || []);
+        const fetchedPolls = pollRes.value.data.polls || [];
+        const pollPagination = pollRes.value.data.pagination || {};
+        setPolls((prev) => mergeInitialPolls(prev, fetchedPolls));
+        setHasMorePolls(Boolean(pollPagination.hasMore && pollPagination.nextCursor));
+        setPollsNextCursor(pollPagination.nextCursor || null);
       }
     } catch (err) {
       console.error("Failed to load channel messages/polls:", err);
     } finally {
       if (activeChannelRequestRef.current === requestId) {
         setIsLoadingMessages(false);
+      }
+    }
+  };
+
+  const handleLoadOlderPolls = async () => {
+    if (
+      !community?._id ||
+      !activeChannel ||
+      !hasMorePolls ||
+      !pollsNextCursor ||
+      isLoadingOlderPolls
+    ) {
+      return;
+    }
+
+    const requestId = activeChannelRequestRef.current;
+    const channelSnapshot = activeChannel;
+    setIsLoadingOlderPolls(true);
+
+    try {
+      const res = await api.get(
+        `/community/${community._id}/channel/${channelSnapshot}/polls`,
+        {
+          params: {
+            before: pollsNextCursor,
+            limit: DEFAULT_POLL_PAGE_SIZE,
+          },
+        }
+      );
+
+      if (activeChannelRequestRef.current !== requestId) {
+        return;
+      }
+
+      if (res.data?.success) {
+        const olderPolls = res.data.polls || [];
+        const pollPagination = res.data.pagination || {};
+        setPolls((prev) => appendOlderPolls(prev, olderPolls));
+        setHasMorePolls(Boolean(pollPagination.hasMore && pollPagination.nextCursor));
+        setPollsNextCursor(pollPagination.nextCursor || null);
+      }
+    } catch (err) {
+      console.error("Failed to load older polls:", err);
+      toast.error("Failed to load older polls.");
+    } finally {
+      if (activeChannelRequestRef.current === requestId) {
+        setIsLoadingOlderPolls(false);
       }
     }
   };
@@ -632,6 +697,18 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                   </div>
                 );
               })}
+              {hasMorePolls && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={handleLoadOlderPolls}
+                    disabled={isLoadingOlderPolls}
+                    className="px-3.5 py-1.5 rounded-full text-[11px] font-bold bg-slate-950/80 border border-secondary/30 text-secondary hover:bg-secondary/10 disabled:opacity-50 transition-all"
+                  >
+                    {isLoadingOlderPolls ? "Loading older polls..." : "Load older polls"}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
