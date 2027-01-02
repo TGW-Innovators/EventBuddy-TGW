@@ -64,7 +64,7 @@ const Navbar = ({ onScrollToSection }) => {
             <span className="absolute -bottom-1 left-0 w-0 h-0.5 bg-primary transition-all duration-300 group-hover:w-full rounded-full"></span>
           </Link>
           <button onClick={() => handleNavClick("events")} className="relative group hover:text-white transition-colors">
-            Teams
+            Events
             <span className="absolute -bottom-1 left-0 w-0 h-0.5 bg-primary transition-all duration-300 group-hover:w-full rounded-full"></span>
           </button>
           <button onClick={() => handleNavClick("ai-generator")} className="relative group hover:text-white transition-colors flex items-center gap-1.5 text-primary font-semibold">
@@ -174,7 +174,7 @@ const Navbar = ({ onScrollToSection }) => {
                 <Link to="/events" onClick={() => setIsMobileMenuOpen(false)} className="block hover:text-white py-2 border-b border-white/5">Browse Events</Link>
               </motion.div>
               <motion.div variants={{ hidden: { opacity: 0, x: -10 }, show: { opacity: 1, x: 0 }}}>
-                <button onClick={() => handleNavClick("events")} className="w-full text-left hover:text-white py-2 border-b border-white/5">Teams</button>
+                <button onClick={() => handleNavClick("events")} className="w-full text-left hover:text-white py-2 border-b border-white/5">Events</button>
               </motion.div>
               <motion.div variants={{ hidden: { opacity: 0, x: -10 }, show: { opacity: 1, x: 0 }}}>
                 <button onClick={() => handleNavClick("ai-generator")} className="w-full text-left hover:text-white py-2 border-b border-white/5 flex items-center gap-2 text-primary font-semibold">
