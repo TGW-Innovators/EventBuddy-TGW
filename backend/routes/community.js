@@ -564,7 +564,9 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
     const { messageId } = req.params;
     const { emoji } = req.body;
 
-    if (!emoji) return next(new AppError("Emoji is required.", 400));
+if (typeof emoji !== "string" || !emoji.trim()) {
+  return next(new AppError("A valid emoji is required.", 400));
+}
 
     const message = await Message.findById(messageId);
     if (!message) return next(new AppError("Message not found.", 404));
@@ -578,40 +580,24 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
     if (!access.allowed) {
       return next(new AppError(access.reason, access.status || 403));
     }
-
-    const reactionIndex = message.reactions.findIndex((r) => r.emoji === emoji);
-    const userId = req.user._id;
-
-    if (reactionIndex > -1) {
-      const userIndex = message.reactions[reactionIndex].users.indexOf(userId);
-      if (userIndex > -1) {
-        // Remove reaction
-        message.reactions[reactionIndex].users.splice(userIndex, 1);
-        if (message.reactions[reactionIndex].users.length === 0) {
-          message.reactions.splice(reactionIndex, 1);
-        }
-      } else {
-        // Add reaction
-        message.reactions[reactionIndex].users.push(userId);
-      }
-    } else {
-      // New emoji reaction
-      message.reactions.push({ emoji, users: [userId] });
+    const updatedMessage = await Message.toggleReaction(
+      message,
+      req.user._id,
+      emoji.trim()
+      );
+    if(!updatedMessage){
+      return next(new AppError("Message not found." , 404));
     }
-
-    await message.save();
-    await message.populate("sender", "name avatar role");
-
     // Emit reaction update
     try {
       const { getIO } = require("../socket");
       const io = getIO();
       if (io) {
-        io.to(`channel_${message.community}_${message.channel}`).emit(
+        io.to(`channel_${updatedMessage.community}_${updatedMessage.channel}`).emit(
           "message_reaction",
           {
-            messageId: message._id,
-            reactions: message.reactions,
+            messageId: updatedMessage._id,
+            reactions: updatedMessage.reactions,
           }
         );
       }
@@ -621,7 +607,7 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      reactions: message.reactions,
+      reactions: updatedMessage.reactions,
     });
   } catch (err) {
     next(err);
