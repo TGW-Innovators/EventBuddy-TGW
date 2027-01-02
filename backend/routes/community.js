@@ -10,6 +10,7 @@ const Registration = require("../models/Registration");
 const { protect } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyCommunityChannelAccess } = require("../socket");
+const { parseStrictDate } = require("../utils/roundDates");
 
 const DEFAULT_MESSAGE_LIMIT = 50;
 const MAX_MESSAGE_LIMIT = 100;
@@ -569,47 +570,12 @@ const MAX_POLL_OPTIONS = 10;
 const MAX_POLL_QUESTION_LENGTH = 300;
 const MAX_POLL_OPTION_LENGTH = 100;
 
-function parseStrictDate(raw) {
-  if (raw instanceof Date) {
-    return Number.isNaN(raw.getTime()) ? null : new Date(raw.getTime());
-  }
-  if (typeof raw !== "string") return null;
-
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  const isoMatch =
-    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.exec(
-      trimmed
-    );
-  if (!isoMatch) return null;
-
-  const year = Number(isoMatch[1]);
-  const month = Number(isoMatch[2]);
-  const day = Number(isoMatch[3]);
-  const check = new Date(Date.UTC(year, month - 1, day));
-  if (
-    check.getUTCFullYear() !== year ||
-    check.getUTCMonth() !== month - 1 ||
-    check.getUTCDate() !== day
-  ) {
-    return null;
-  }
-
-  if (isoMatch[4] !== undefined) {
-    const hour = Number(isoMatch[4]);
-    const minute = Number(isoMatch[5]);
-    const second = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
-    if (hour > 23 || minute > 59 || second > 59) return null;
-  }
-
-  const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
 /**
  * Validate and normalize poll creation payload.
  * Returns { error } on invalid input or { question, options, expiresAt } on success.
+ * `expiresAt` uses the shared strict date parser: date-only values are UTC
+ * midnight, while date-time values must carry `Z` or an explicit UTC offset
+ * so the stored instant never depends on the server's local timezone.
  */
 function validatePollPayload({ question, options, expiresAt }) {
   if (typeof question !== "string" || !question.trim()) {
@@ -656,7 +622,10 @@ function validatePollPayload({ question, options, expiresAt }) {
   if (expiresAt !== undefined && expiresAt !== null && expiresAt !== "") {
     const candidate = parseStrictDate(expiresAt);
     if (!candidate) {
-      return { error: "Invalid expiresAt: must be a valid date." };
+      return {
+        error:
+          "Invalid expiresAt: must be a valid date; date-time values must include Z or an explicit UTC offset.",
+      };
     }
     parsedExpiresAt = candidate;
   }

@@ -1127,6 +1127,42 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       );
     }
 
+    // Timezone-naive date-times are ambiguous: the same payload would mean
+    // different instants on servers in different timezones, so reject them.
+    for (const naiveDateTime of [
+      "2030-01-01T12:00:00",
+      "2030-01-01T12:00",
+      "2030-01-01 12:00:00",
+    ]) {
+      assert.strictEqual(
+        (await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt: naiveDateTime })).status,
+        400,
+        naiveDateTime
+      );
+    }
+
+    // Out-of-range UTC offsets are invalid too.
+    for (const invalidOffset of ["2030-01-01T12:00:00+24:00", "2030-01-01T12:00:00+05:60"]) {
+      assert.strictEqual(
+        (await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt: invalidOffset })).status,
+        400,
+        invalidOffset
+      );
+    }
+
+    // Explicit offsets resolve to one instant regardless of server timezone:
+    // 17:30 at +05:30 and 07:00 at -05:00 are both 12:00 UTC.
+    for (const [expiresAt, expected] of [
+      ["2030-01-01T17:30:00+05:30", "2030-01-01T12:00:00.000Z"],
+      ["2030-01-01T07:00:00-05:00", "2030-01-01T12:00:00.000Z"],
+      ["2030-01-01", "2030-01-01T00:00:00.000Z"],
+    ]) {
+      const res = await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt });
+      assert.strictEqual(res.status, 201, expiresAt);
+      const json = await res.json();
+      assert.strictEqual(json.poll.expiresAt, expected, expiresAt);
+    }
+
     // Valid payload
     const validRes = await postPoll({
       question: "  Best track?  ",
