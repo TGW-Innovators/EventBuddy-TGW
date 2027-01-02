@@ -168,6 +168,15 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       setPolls((prev) => prev.map((p) => (p._id === poll._id ? poll : p)));
     };
 
+    const handlePollClosed = (poll) => {
+      setPolls((prev) => prev.map((p) => (p._id === poll._id ? poll : p)));
+    };
+
+    const handlePollRemoved = (data) => {
+      if (!data?.pollId) return;
+      setPolls((prev) => prev.filter((p) => String(p._id) !== String(data.pollId)));
+    };
+
     const handleUserTyping = (data) => {
       if (data.channelId === `${community._id}_${activeChannel}` && data.user?._id !== user?.id) {
         setTypingUsers((prev) => new Set(prev).add(data.user?.name || "Someone"));
@@ -191,6 +200,8 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socket.on("message_reaction", handleReaction);
     socket.on("poll_created", handlePollCreated);
     socket.on("poll_voted", handlePollVoted);
+    socket.on("poll_closed", handlePollClosed);
+    socket.on("poll_removed", handlePollRemoved);
     socket.on("user_typing", handleUserTyping);
     socket.on("user_stop_typing", handleUserStopTyping);
 
@@ -211,6 +222,8 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.off("message_reaction", handleReaction);
       socket.off("poll_created", handlePollCreated);
       socket.off("poll_voted", handlePollVoted);
+      socket.off("poll_closed", handlePollClosed);
+      socket.off("poll_removed", handlePollRemoved);
       socket.off("user_typing", handleUserTyping);
       socket.off("user_stop_typing", handleUserStopTyping);
     };
@@ -406,6 +419,30 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     }
   };
 
+  const handleClosePoll = async (pollId) => {
+    try {
+      const res = await api.post(`/community/polls/${pollId}/close`);
+      if (res.data?.success && res.data.poll) {
+        setPolls((prev) => prev.map((p) => (p._id === pollId ? res.data.poll : p)));
+        toast.success(res.data.alreadyClosed ? "Poll was already closed." : "Poll closed.");
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to close poll.");
+    }
+  };
+
+  const handleRemovePoll = async (pollId, totalVotes) => {
+    try {
+      const res = await api.delete(`/community/polls/${pollId}`);
+      if (res.data?.success) {
+        setPolls((prev) => prev.filter((p) => p._id !== pollId));
+        toast.success(res.data.action === "archived" || totalVotes > 0 ? "Poll archived to preserve vote history." : "Poll deleted.");
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to remove poll.");
+    }
+  };
+
   const handleVotePoll = async (pollId, optionId) => {
     const poll = polls.find(p => p._id === pollId);
     if (!poll || getPollAvailability(poll) !== "open") return;
@@ -577,18 +614,43 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                 const availability = getPollAvailability(poll);
                 const totalVotes = poll.options.reduce((acc, o) => acc + o.votes.length, 0);
                 const hasVoted = poll.options.some((o) => o.votes.includes(user?.id));
+                const creatorId = poll.creator?._id || poll.creator;
+                const canManage =
+                  Boolean(isOrganizer) ||
+                  ["admin", "moderator"].includes(user?.role) ||
+                  Boolean(creatorId && user?.id && String(creatorId) === String(user.id));
 
                 return (
                   <div key={poll._id} className="glass-card border border-secondary/40 p-4 rounded-2xl bg-slate-950/70 space-y-3 shadow-lg">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span className="text-sm">📊</span>
                         <h5 className="text-xs font-extrabold text-white">{poll.question}</h5>
                         {availability !== "open" && <span className="text-xs text-slate-400">{availability === "expired" ? "Expired" : "Closed"}</span>}
                       </div>
-                      <span className="text-[10px] text-slate-500 font-mono">
-                        {totalVotes} total votes
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          {totalVotes} total votes
+                        </span>
+                        {canManage && availability === "open" && (
+                          <button
+                            type="button"
+                            onClick={() => handleClosePoll(poll._id)}
+                            className="px-2 py-0.5 rounded-lg border border-amber-500/30 text-[10px] font-bold text-amber-300 hover:bg-amber-500/10"
+                          >
+                            Close
+                          </button>
+                        )}
+                        {canManage && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePoll(poll._id, totalVotes)}
+                            className="px-2 py-0.5 rounded-lg border border-rose-500/30 text-[10px] font-bold text-rose-300 hover:bg-rose-500/10"
+                          >
+                            {totalVotes > 0 ? "Archive" : "Delete"}
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* Poll Options with Percentage Bars */}

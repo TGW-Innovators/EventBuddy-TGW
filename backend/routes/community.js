@@ -550,6 +550,7 @@ router.get(
       const polls = await Poll.find({
         community: communityId,
         channel: channelId,
+        archivedAt: null,
       })
         .populate("creator", "name avatar role")
         .sort({ createdAt: -1 });
@@ -718,6 +719,191 @@ router.post(
   }
 );
 
+function canManagePoll(poll, access, user) {
+  if (["admin", "organizer", "moderator"].includes(access.role)) {
+    return true;
+  }
+  const creatorId = poll.creator?._id || poll.creator;
+  return Boolean(creatorId && user?._id && String(creatorId) === String(user._id));
+}
+
+// @route   POST /api/community/polls/:pollId/close
+// @desc    Explicitly close a poll early (creator, moderator, organizer, or admin; idempotent)
+router.post("/polls/:pollId/close", protect, async (req, res, next) => {
+  try {
+    const { pollId } = req.params;
+    const poll = await Poll.findById(pollId);
+    if (!poll || poll.archivedAt) {
+      return next(new AppError("Poll not found.", 404));
+    }
+
+    const access = await verifyCommunityChannelAccess(
+      poll.community,
+      poll.channel,
+      req.user
+    );
+    if (!access.allowed) {
+      return next(new AppError(access.reason, access.status || 403));
+    }
+    if (!canManagePoll(poll, access, req.user)) {
+      return next(
+        new AppError(
+          "Forbidden: Only the poll creator, moderators, organizers, or admins can close this poll.",
+          403
+        )
+      );
+    }
+
+    const updatedPoll = await Poll.findOneAndUpdate(
+      {
+        _id: poll._id,
+        community: poll.community,
+        channel: poll.channel,
+        isClosed: false,
+        archivedAt: null,
+      },
+      {
+        $set: {
+          isClosed: true,
+          closedAt: new Date(),
+          closedBy: req.user._id,
+        },
+      },
+      { new: true }
+    );
+
+    if (!updatedPoll) {
+      const current = await Poll.findById(poll._id);
+      if (!current || current.archivedAt) {
+        return next(new AppError("Poll not found.", 404));
+      }
+      await current.populate("creator", "name avatar role");
+      return res.status(200).json({
+        success: true,
+        alreadyClosed: true,
+        poll: serializePoll(current),
+      });
+    }
+
+    await updatedPoll.populate("creator", "name avatar role");
+    const serialized = serializePoll(updatedPoll);
+
+    try {
+      const { getIO } = require("../socket");
+      const io = getIO();
+      if (io) {
+        io.to(`channel_${updatedPoll.community}_${updatedPoll.channel}`).emit(
+          "poll_closed",
+          serialized
+        );
+      }
+    } catch (sErr) {
+      console.error("Socket poll close emit error:", sErr);
+    }
+
+    res.status(200).json({
+      success: true,
+      alreadyClosed: false,
+      poll: serialized,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   DELETE /api/community/polls/:pollId
+// @desc    Delete an unvoted poll or archive a poll with votes to preserve history
+router.delete("/polls/:pollId", protect, async (req, res, next) => {
+  try {
+    const { pollId } = req.params;
+    const poll = await Poll.findById(pollId);
+    if (!poll || poll.archivedAt) {
+      return next(new AppError("Poll not found.", 404));
+    }
+
+    const access = await verifyCommunityChannelAccess(
+      poll.community,
+      poll.channel,
+      req.user
+    );
+    if (!access.allowed) {
+      return next(new AppError(access.reason, access.status || 403));
+    }
+    if (!canManagePoll(poll, access, req.user)) {
+      return next(
+        new AppError(
+          "Forbidden: Only the poll creator, moderators, organizers, or admins can remove this poll.",
+          403
+        )
+      );
+    }
+
+    // Hard-delete atomically only when zero votes exist; otherwise soft-archive
+    // so result history is never lost even under a concurrent vote.
+    const deleted = await Poll.deleteOne({
+      _id: poll._id,
+      community: poll.community,
+      channel: poll.channel,
+      "options.votes.0": { $exists: false },
+    });
+
+    const emitRemoved = (action) => {
+      try {
+        const { getIO } = require("../socket");
+        const io = getIO();
+        if (io) {
+          io.to(`channel_${poll.community}_${poll.channel}`).emit("poll_removed", {
+            pollId: String(poll._id),
+            action,
+          });
+        }
+      } catch (sErr) {
+        console.error("Socket poll remove emit error:", sErr);
+      }
+    };
+
+    if (deleted.deletedCount > 0) {
+      emitRemoved("deleted");
+      return res.status(200).json({
+        success: true,
+        action: "deleted",
+        pollId: String(poll._id),
+      });
+    }
+
+    const archived = await Poll.findOneAndUpdate(
+      {
+        _id: poll._id,
+        community: poll.community,
+        channel: poll.channel,
+        archivedAt: null,
+      },
+      {
+        $set: {
+          isClosed: true,
+          archivedAt: new Date(),
+          closedAt: poll.closedAt || new Date(),
+          closedBy: poll.closedBy || req.user._id,
+        },
+      },
+      { new: true }
+    );
+    if (!archived) {
+      return next(new AppError("Poll not found.", 404));
+    }
+
+    await archived.populate("creator", "name avatar role");
+    emitRemoved("archived");
+    res.status(200).json({
+      success: true,
+      action: "archived",
+      poll: serializePoll(archived),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // @route   POST /api/community/polls/:pollId/vote
 // @desc    Vote on a poll option (Authorized community members only)
 router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
@@ -728,7 +914,7 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     if (typeof optionId !== "string" || !optionId.trim()) return next(new AppError("Option ID is required.", 400));
 
     const poll = await Poll.findById(pollId);
-    if (!poll) return next(new AppError("Poll not found.", 404));
+    if (!poll || poll.archivedAt) return next(new AppError("Poll not found.", 404));
 
     // Verify user authorization for this community and channel
     const access = await verifyCommunityChannelAccess(
