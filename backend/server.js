@@ -85,6 +85,7 @@ app.use("/api/registrations", require("./routes/registrations"));
 app.use("/api/submissions", require("./routes/submissions"));
 app.use("/api/forms", require("./routes/forms"));
 app.use("/api/email-scheduler", require("./routes/emailScheduler"));
+app.use("/api/email-preferences", require("./routes/emailPreferences"));
 app.use("/api/matching", require("./routes/matching"));
 app.use("/api/admin", require("./routes/admin"));
 app.use("/api/scheduling", require("./routes/scheduling"));
@@ -152,6 +153,7 @@ function startServer() {
 
   require("./utils/emailCron"); // Start cron on boot
   require("./utils/eventAssetCleanupCron"); // Retry external assets left by event deletion
+  require("./utils/announcementEmailSender"); // Resume unfinished announcement email deliveries
 
   // Establish database connection and start Express port listener
   const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/EventBuddy";

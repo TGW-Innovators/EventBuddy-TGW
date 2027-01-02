@@ -50,12 +50,16 @@ export function isPersistedAnnouncementForEvent(announcement, eventId) {
 
 /**
  * Same order as GET /api/announcements/event/:eventId:
- * pinned announcements first, then newest first.
+ * pinned announcements first, then newest first, with the id breaking ties.
  */
 export function compareAnnouncements(a, b) {
   const pinnedDiff = Number(!!b.isPinned) - Number(!!a.isPinned);
   if (pinnedDiff !== 0) return pinnedDiff;
-  return toTime(b.createdAt) - toTime(a.createdAt);
+  const timeDiff = toTime(b.createdAt) - toTime(a.createdAt);
+  if (timeDiff !== 0) return timeDiff;
+  const aId = idOf(a) ?? "";
+  const bId = idOf(b) ?? "";
+  return aId === bId ? 0 : aId < bId ? 1 : -1;
 }
 
 /**
@@ -80,6 +84,28 @@ export function mergeFetchedAnnouncements(fetched = [], liveArrivals = []) {
     result = mergeLiveAnnouncement(result, announcement);
   }
   return result;
+}
+
+/**
+ * Reads the cursor for the next page, or null when the history is complete.
+ */
+export function getNextAnnouncementCursor(data) {
+  const pagination = data?.pagination;
+  return pagination?.hasMore && pagination.nextCursor ? pagination.nextCursor : null;
+}
+
+/**
+ * Adds a page of older announcements to the feed. Entries already shown win,
+ * because live updates may have made them newer than the page, and ids deleted
+ * while the request was in flight stay out.
+ */
+export function mergeOlderAnnouncements(current = [], older = [], deletedIds = new Set()) {
+  const known = new Set(current.map(idOf));
+  const added = (Array.isArray(older) ? older : []).filter((item) => {
+    const key = idOf(item);
+    return key !== null && !known.has(key) && !deletedIds.has(key);
+  });
+  return added.length === 0 ? current : [...current, ...added].sort(compareAnnouncements);
 }
 
 /**

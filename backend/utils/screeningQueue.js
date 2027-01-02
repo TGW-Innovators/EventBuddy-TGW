@@ -12,9 +12,43 @@ const DEFAULT_SCAN_INTERVAL_MS = 30 * 1000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_BASE_DELAY_MS = 30 * 1000;
 
-const positiveInteger = (value, fallback) => {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+/**
+ * Resolve a positive-integer worker setting.
+ *
+ * Environment values arrive as strings, so validate the complete string
+ * (after trimming surrounding whitespace) instead of using
+ * `Number.parseInt`, which would silently accept a numeric prefix such as
+ * "30000ms" as 30000 or "1.5" as 1. Only a string of decimal digits that
+ * converts to a positive safe integer is accepted; trailing text, decimals,
+ * exponent/hex notation, signs, zero, negative, and unsafe integers are
+ * rejected. Programmatic options may also be numbers, which must already be
+ * positive safe integers.
+ *
+ * A missing or empty value uses the documented default. A present but
+ * invalid value also falls back to that default (rather than failing
+ * startup), but logs a warning so the fallback is never silent.
+ */
+const positiveInteger = (value, fallback, name) => {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value === "string" && value.trim() === "") return fallback;
+
+  let parsed = null;
+  if (typeof value === "number") {
+    parsed = value;
+  } else if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    parsed = Number(value.trim());
+  }
+
+  if (parsed !== null && Number.isSafeInteger(parsed) && parsed > 0) {
+    return parsed;
+  }
+
+  console.warn(
+    `[Screening Queue] Invalid ${name} value ${JSON.stringify(
+      String(value).slice(0, 100)
+    )}; expected a positive integer, using the default ${fallback}.`
+  );
+  return fallback;
 };
 
 class ScreeningQueue {
@@ -24,23 +58,28 @@ class ScreeningQueue {
     this.autoDrain = options.autoDrain ?? true;
     this.leaseDurationMs = positiveInteger(
       options.leaseDurationMs ?? process.env.AI_SCREENING_LEASE_MS,
-      DEFAULT_LEASE_DURATION_MS
+      DEFAULT_LEASE_DURATION_MS,
+      "AI_SCREENING_LEASE_MS"
     );
     this.scanIntervalMs = positiveInteger(
       options.scanIntervalMs ?? process.env.AI_SCREENING_SCAN_INTERVAL_MS,
-      DEFAULT_SCAN_INTERVAL_MS
+      DEFAULT_SCAN_INTERVAL_MS,
+      "AI_SCREENING_SCAN_INTERVAL_MS"
     );
     this.maxAttempts = positiveInteger(
       options.maxAttempts ?? process.env.AI_SCREENING_MAX_ATTEMPTS,
-      DEFAULT_MAX_ATTEMPTS
+      DEFAULT_MAX_ATTEMPTS,
+      "AI_SCREENING_MAX_ATTEMPTS"
     );
     this.retryBaseDelayMs = positiveInteger(
       options.retryBaseDelayMs ?? process.env.AI_SCREENING_RETRY_BASE_DELAY_MS,
-      DEFAULT_RETRY_BASE_DELAY_MS
+      DEFAULT_RETRY_BASE_DELAY_MS,
+      "AI_SCREENING_RETRY_BASE_DELAY_MS"
     );
     this.heartbeatIntervalMs = positiveInteger(
       options.heartbeatIntervalMs,
-      Math.max(1000, Math.floor(this.leaseDurationMs / 3))
+      Math.max(1000, Math.floor(this.leaseDurationMs / 3)),
+      "heartbeatIntervalMs"
     );
     this.bootTimer = null;
     this.scanTimer = null;

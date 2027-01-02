@@ -166,10 +166,12 @@ Authorization: Bearer <organizer-or-admin-token>
 }
 ```
 
-The event owner check is applied (admins are allowed). The service sends submission summaries and available AI scores to the AI provider in batches. The default batch size is five submissions and can be changed with `AI_SHORTLIST_BATCH_SIZE`. The response includes `matchedCount`, a generated `rationale`, and the matched `shortlisted` submissions.
+The event owner check is applied (admins are allowed). Only successfully screened submissions with valid scores and processing timestamps are eligible. The service sends their summaries and AI scores to the AI provider in batches. The default batch size is five submissions and can be changed with `AI_SHORTLIST_BATCH_SIZE`. The response includes `matchedCount`, a generated `rationale` (at most 2,000 characters), and the matched `shortlisted` submissions.
 
 - With `updateStatus: false` or when omitted, the endpoint returns AI-selected matches without changing submission statuses.
-- With a truthy `updateStatus`, matched submissions are set to `status: "shortlisted"` and `shortlistStatus: "shortlisted"`; every other submission for that event is set to `status: "rejected"` and `shortlistStatus: "rejected"`.
+- With a truthy `updateStatus`, matched submissions are set to `status: "shortlisted"` and `shortlistStatus: "shortlisted"`; unmatched eligible submissions are set to `status: "rejected"` and `shortlistStatus: "rejected"`. Ineligible submissions are not changed.
+
+Each provider response must be a JSON object with a `shortlistedIds` array of 24-character hexadecimal identifier strings and a string `rationale`. IDs are normalized to lowercase, deduplicated, and filtered to the candidates in the current batch. An explicit empty array is valid. Missing or malformed fields, invalid identifier types or formats, malformed JSON, and nonempty selections containing only unknown IDs return HTTP `502` with `Invalid AI shortlist response. Please try again.` No submission statuses are updated unless every batch returns a usable response.
 
 Review the proposed matches and rationale before enabling status updates. The model's selection is not a guaranteed ranking or an independently validated eligibility decision.
 
@@ -188,9 +190,20 @@ Authorization: Bearer <organizer-or-admin-token>
 }
 ```
 
-The endpoint sorts all submissions for the event by `aiScore` descending and then `createdAt` ascending, and takes the requested number. If `topN` is omitted or invalid/negative, the route uses 10. A value of `0` selects none. Selected submissions become `shortlisted`; previously shortlisted or winner submissions that fall outside the recalculated top N are reset to `status: "screened"` and `shortlistStatus: "pending"`.
+Before sorting or applying `topN`, the endpoint filters the event's submissions to **eligible** candidates only:
 
-Set `notifyEmail: true` to request shortlist result emails for the selected submissions. Email dispatch is best-effort and email failures are logged rather than changing the shortlist response. The route returns the selected count and the shortlisted submission records.
+- **Status:** `status` must be one of `screened`, `under_review`, `shortlisted`, or `winner`. Unprocessed, in-progress, failed, or rejected submissions (`screening_pending`, `screening`, `submitted`, and `rejected`) are excluded—even if a submission still carries an older `aiScore` from a previous screening run.
+- **Processing timestamp:** `aiProcessedAt` must be present (`$ne: null`).
+- **Numeric score range:** `aiScore` must be a numeric value from `0` to `100` inclusive (`$type: "number"`, `$gte: 0`, `$lte: 100`).
+
+Eligible submissions are then sorted by `aiScore` descending (`-1`), using `createdAt` ascending (`1`) as the tie-breaker (earlier submissions win ties), and `limit(count)` takes the top `N` eligible candidates:
+
+- **Omitted or invalid/negative `topN`:** `topN` is parsed with `parseInt(topN, 10)`. If `topN` is omitted, non-numeric, or negative, `count` defaults to `10`.
+- **Zero (`topN: 0`):** Skips querying/selecting any submissions (`[]`), so no submissions are shortlisted and any previously shortlisted or `winner` submissions for the event are demoted.
+
+In the database, selected submissions are updated to `status: "shortlisted"` and `shortlistStatus: "shortlisted"`. Previously shortlisted or `winner` submissions (`shortlistStatus: "shortlisted"` or `status` in `["shortlisted", "winner"]`) that fall outside the recalculated top `N` are reset to `status: "screened"` and `shortlistStatus: "pending"`, and their shortlist socket access is revoked.
+
+Set `notifyEmail: true` to request shortlist result emails for the selected submissions. Email dispatch is best-effort and email failures are logged rather than changing the shortlist response. The route returns `{ success: true, message, count, shortlisted }`, where `count` is the number of selected eligible submissions and `shortlisted` contains the matched submission records fetched before the `updateMany` status update.
 
 This operation uses the stored `aiScore` field. It does not calculate a new AI assessment, and it does not apply the natural-language criteria from the AI-shortlist endpoint.
 

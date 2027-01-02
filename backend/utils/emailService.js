@@ -1,4 +1,6 @@
 const nodemailer = require("nodemailer");
+const EmailOptOut = require("../models/EmailOptOut");
+const { addressDigest, createUnsubscribeUrl } = require("./emailSubscriptions");
 const { escapeHtml, sanitizeEmailUrl } = require("./emailSanitizer");
 const { getDashboardPathForRole } = require("./authRedirects");
 
@@ -16,16 +18,13 @@ try {
 
 /**
  * Returns a branded HTML envelope template for the OS email.
- * Includes visual Outfit/Segoe UI design styles and a mandatory unsubscribe footer.
  */
-const getBaseTemplate = (content, email) => {
+const getBaseTemplate = (content) => {
   const clientUrl = sanitizeEmailUrl(
     process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173",
     "http://localhost:5173"
   );
-  const unsubUrl = `${clientUrl}/unsubscribe?email=${encodeURIComponent(email || "")}`;
   const safeClientUrl = escapeHtml(clientUrl);
-  const safeUnsubUrl = escapeHtml(unsubUrl);
 
   return `
 <!DOCTYPE html>
@@ -47,8 +46,6 @@ const getBaseTemplate = (content, email) => {
     .otp-box { background: rgba(139, 92, 246, 0.1); border: 1px dashed #8b5cf6; padding: 15px; text-align: center; font-size: 32px; letter-spacing: 5px; font-weight: bold; color: #10b981; border-radius: 8px; margin: 20px 0; }
     h2 { color: #f8fafc; margin-top: 0; }
     p { color: #cbd5e1; line-height: 1.6; }
-    .unsub { margin-top: 30px; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 20px; font-size: 11px; color: #64748b; text-align: center; }
-    .unsub a { color: #8b5cf6; text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -58,11 +55,6 @@ const getBaseTemplate = (content, email) => {
     </div>
     <div class="content">
       ${content}
-      <div class="unsub">
-        You are receiving this because you registered or were invited to an event on EventBuddy OS.
-        <br />
-        <a href="${safeUnsubUrl}">Unsubscribe</a> from these communications.
-      </div>
     </div>
     <div class="footer">
       <p>© ${new Date().getFullYear()} EventBuddy Hackathon Operating System. All rights reserved.</p>
@@ -76,12 +68,25 @@ const getBaseTemplate = (content, email) => {
 /**
  * Dispatches mail transport helper supporting SMTP, SendGrid, and Resend.
  */
-const sendMailHelper = async ({ to, subject, html, text }) => {
+const sendMailHelper = async ({ to, subject, html, text, allowUnsubscribe = false }) => {
+  const headers = { "X-Sender-Category": "Transactional", Precedence: "bulk" };
+  if (allowUnsubscribe) {
+    const digest = addressDigest(to);
+    if (await EmailOptOut.exists({ _id: digest })) return { skipped: true };
+
+    const url = createUnsubscribeUrl(digest);
+    headers["X-Sender-Category"] = "Notification";
+    headers["List-Unsubscribe"] = `<${url}>`;
+    if (html) {
+      const footer = `<p><a href="${escapeHtml(url)}">Unsubscribe</a> from optional EventBuddy emails.</p>`;
+      html = /<\/body\s*>/i.test(html) ? html.replace(/<\/body\s*>/i, `${footer}</body>`) : html + footer;
+    }
+    if (text || !html) text = `${text || ""}\n\nUnsubscribe from optional EventBuddy emails: ${url}`.trim();
+  }
+
   const apiKey = process.env.EMAIL_API_KEY || process.env.RESEND_API_KEY;
   const emailService = (process.env.EMAIL_SERVICE || (process.env.RESEND_API_KEY ? "resend" : "")).toLowerCase();
   const emailFrom = process.env.EMAIL_FROM || "noreply@eventbuddy.com";
-  const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
-  const unsubscribeHeaderValue = `<mailto:unsubscribe@eventbuddy.com>, <${clientUrl}/unsubscribe?email=${encodeURIComponent(to)}>`;
 
   if (apiKey && emailService === "sendgrid") {
     if (!sgMail) {
@@ -95,11 +100,7 @@ const sendMailHelper = async ({ to, subject, html, text }) => {
       subject,
       text,
       html,
-      headers: {
-        "List-Unsubscribe": unsubscribeHeaderValue,
-        "X-Sender-Category": "Transactional",
-        "Precedence": "bulk"
-      }
+      headers
     };
     return sgMail.send(msg);
   } else if (apiKey && emailService === "resend") {
@@ -113,11 +114,7 @@ const sendMailHelper = async ({ to, subject, html, text }) => {
       subject,
       text,
       html,
-      headers: {
-        "List-Unsubscribe": unsubscribeHeaderValue,
-        "X-Sender-Category": "Transactional",
-        "Precedence": "bulk"
-      }
+      headers
     });
     if (response.error) {
       throw new Error(response.error.message || JSON.stringify(response.error));
@@ -143,11 +140,7 @@ const sendMailHelper = async ({ to, subject, html, text }) => {
       subject,
       html,
       text,
-      headers: {
-        "List-Unsubscribe": unsubscribeHeaderValue,
-        "X-Sender-Category": "Transactional",
-        "Precedence": "bulk"
-      }
+      headers
     };
 
     return transporter.sendMail(mailOptions);
@@ -229,7 +222,7 @@ const sendTeamInvitationEmail = async (email, name, inviterName, eventTitle, acc
   await sendMailHelper({
     to: email,
     subject: `Invitation to join team for ${eventTitle}`,
-    html: getBaseTemplate(content, email),
+    html: getBaseTemplate(content),
     text
   });
 };
@@ -255,7 +248,7 @@ const sendRegistrationConfirmationEmail = async (email, name, eventTitle, teamNa
   await sendMailHelper({
     to: email,
     subject: `Confirmed Registration: ${eventTitle}`,
-    html: getBaseTemplate(content, email),
+    html: getBaseTemplate(content),
     text
   });
 };
@@ -280,7 +273,7 @@ const sendDeclineNotificationEmail = async (email, name, declinerName, eventTitl
   await sendMailHelper({
     to: email,
     subject: `Team Invitation Declined: ${eventTitle}`,
-    html: getBaseTemplate(content, email),
+    html: getBaseTemplate(content),
     text
   });
 };
@@ -309,7 +302,7 @@ const sendPasswordResetEmail = async (email, name, resetUrl) => {
   await sendMailHelper({
     to: email,
     subject: "Reset your EventBuddy password",
-    html: getBaseTemplate(content, email),
+    html: getBaseTemplate(content),
     text
   });
 };
@@ -335,7 +328,7 @@ const sendWaitlistJoinedEmail = async (email, name, eventTitle, teamName = "") =
   await sendMailHelper({
     to: email,
     subject: "Waitlist update: " + eventTitle,
-    html: getBaseTemplate(content, email),
+    html: getBaseTemplate(content),
     text,
   });
 };
@@ -358,7 +351,7 @@ const sendWaitlistPromotionEmail = async (email, name, eventTitle, teamName = ""
   await sendMailHelper({
     to: email,
     subject: "Waitlist offer: " + eventTitle,
-    html: getBaseTemplate(content, email),
+    html: getBaseTemplate(content),
     text,
   });
 };

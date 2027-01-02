@@ -9,6 +9,7 @@ const Track = require("../models/Track");
 const Round = require("../models/Round");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const { parsePaginationParam } = require("../utils/pagination");
 const {
   DEFAULT_LIST_PAGE_SIZE,
   MAX_LIST_PAGE_SIZE,
@@ -59,6 +60,23 @@ const belongsToEvent = async (Model, id, eventId) =>
   typeof id === "string" &&
   isObjectIdOrHexString(id) &&
   (await Model.exists({ _id: { $eq: id }, event: eventId })) !== null;
+
+async function buildEventSubmissionFilter(eventId, { roundId = "", trackId = "" }) {
+  const filter = { event: eventId };
+  if (roundId !== "") {
+    if (!(await belongsToEvent(Round, roundId, eventId))) {
+      throw new AppError("Invalid round for this event.", 400);
+    }
+    filter.round = { $eq: roundId };
+  }
+  if (trackId !== "") {
+    if (!(await belongsToEvent(Track, trackId, eventId))) {
+      throw new AppError("Invalid track for this event.", 400);
+    }
+    filter.track = { $eq: trackId };
+  }
+  return filter;
+}
 
 // Lazy load export libraries
 let ExcelJS = null;
@@ -627,9 +645,7 @@ router.post(
 
       const eligibleMatchedIds = [
         ...new Set(
-          (shortlistResult.shortlistedIds || [])
-            .map((id) => id.toString())
-            .filter((id) => eligibleIdSet.has(id))
+          shortlistResult.shortlistedIds.filter((id) => eligibleIdSet.has(id))
         ),
       ];
 
@@ -798,30 +814,68 @@ router.post(
   }
 );
 
+const DEFAULT_SUBMISSIONS_PAGE_SIZE = 10;
+const MAX_SUBMISSIONS_PAGE_SIZE = 50;
+
+function mySubmissionsFilter(user) {
+  const cleanEmail =
+    typeof user?.email === "string" ? user.email.trim().toLowerCase() : "";
+  return {
+    $or: [
+      { participant: user._id },
+      ...(cleanEmail ? [{ "teamMembers.email": cleanEmail }] : []),
+    ],
+  };
+}
+
 // @route   GET /api/submissions/my-submissions
-// @desc    List all submissions by the logged-in participant (including as team member)
+// @desc    List paginated submissions by the logged-in participant (lead or team member)
 router.get(
   "/my-submissions",
   protect,
   authorize("participant"),
   async (req, res, next) => {
     try {
-      const submissions = await Submission.find({
-        $or: [
-          { participant: req.user._id },
-          { "teamMembers.email": req.user.email.toLowerCase() }
-        ]
-      })
-        .populate({
-          path: "event",
-          select: "title category status eventStart eventEnd",
-        })
-        .populate("track", "name")
-        .sort({ submittedAt: -1 });
+      const pageParam = parsePaginationParam(req.query.page, "Page", {
+        defaultValue: 1,
+      });
+      if (pageParam.error) return next(new AppError(pageParam.error, 400));
+
+      const limitParam = parsePaginationParam(req.query.limit, "Limit", {
+        defaultValue: DEFAULT_SUBMISSIONS_PAGE_SIZE,
+        max: MAX_SUBMISSIONS_PAGE_SIZE,
+      });
+      if (limitParam.error) return next(new AppError(limitParam.error, 400));
+
+      const page = pageParam.value;
+      const limit = limitParam.value;
+      const skip = (page - 1) * limit;
+      const filter = mySubmissionsFilter(req.user);
+
+      const [totalCount, submissions] = await Promise.all([
+        Submission.countDocuments(filter),
+        Submission.find(filter)
+          .populate({
+            path: "event",
+            select: "title category status eventStart eventEnd",
+          })
+          .populate("track", "name")
+          .sort({ submittedAt: -1, _id: -1 })
+          .skip(skip)
+          .limit(limit),
+      ]);
+
+      const totalPages = totalCount === 0 ? 0 : Math.ceil(totalCount / limit);
+      const hasMore = page < totalPages;
 
       res.status(200).json({
         success: true,
         submissions,
+        totalCount,
+        totalPages,
+        currentPage: page,
+        limit,
+        hasMore,
       });
     } catch (err) {
       next(err);
@@ -854,17 +908,7 @@ router.get(
       }
       const { page, limit, skip } = pagination;
 
-      const { roundId = "", trackId = "" } = req.query;
-      if (roundId !== "" && !(await belongsToEvent(Round, roundId, event._id))) {
-        return next(new AppError("Invalid round for this event.", 400));
-      }
-      if (trackId !== "" && !(await belongsToEvent(Track, trackId, event._id))) {
-        return next(new AppError("Invalid track for this event.", 400));
-      }
-
-      const filter = { event: event._id };
-      if (roundId) filter.round = { $eq: roundId };
-      if (trackId) filter.track = { $eq: trackId };
+      const filter = await buildEventSubmissionFilter(event._id, req.query);
 
       const totalCount = await Submission.countDocuments(filter);
       const submissions = await Submission.find(filter)
@@ -1099,7 +1143,8 @@ router.get(
         return next(new AppError("Not authorized to export data.", 403));
       }
 
-      const submissions = await Submission.find({ event: req.params.eventId })
+      const filter = await buildEventSubmissionFilter(event._id, req.query);
+      const submissions = await Submission.find(filter)
         .populate("participant", "name email")
         .populate("track", "name");
 
@@ -1141,11 +1186,12 @@ router.get(
         return next(new AppError("Not authorized to export data.", 403));
       }
 
+      const filter = await buildEventSubmissionFilter(event._id, req.query);
       if (!ExcelJS) {
         ExcelJS = require("exceljs");
       }
 
-      const submissions = await Submission.find({ event: req.params.eventId })
+      const submissions = await Submission.find(filter)
         .populate("participant", "name email")
         .populate("track", "name");
 
@@ -1208,11 +1254,12 @@ router.get(
         return next(new AppError("Not authorized to export data.", 403));
       }
 
+      const filter = await buildEventSubmissionFilter(event._id, req.query);
       if (!PDFDocument) {
         PDFDocument = require("pdfkit");
       }
 
-      const submissions = await Submission.find({ event: req.params.eventId, shortlistStatus: "shortlisted" })
+      const submissions = await Submission.find({ ...filter, shortlistStatus: "shortlisted" })
         .populate("participant", "name email")
         .populate("track", "name");
 
@@ -1233,7 +1280,7 @@ router.get(
       doc.moveDown();
 
       if (submissions.length === 0) {
-        doc.fontSize(12).fillColor("#ef4444").text("No submissions have been added to the shortlist yet.");
+        doc.fontSize(12).fillColor("#ef4444").text("No shortlisted submissions match this export.");
       } else {
         submissions.forEach((sub, index) => {
           doc.fontSize(12).fillColor("#8b5cf6").text(`${index + 1}. ${sub.projectTitle}`);
@@ -1314,5 +1361,7 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
 });
 
 module.exports = router;
+module.exports.DEFAULT_SUBMISSIONS_PAGE_SIZE = DEFAULT_SUBMISSIONS_PAGE_SIZE;
+module.exports.MAX_SUBMISSIONS_PAGE_SIZE = MAX_SUBMISSIONS_PAGE_SIZE;
 module.exports.isSubmissionShortlisted = isSubmissionShortlisted;
 module.exports.applySubmissionStatusTransition = applySubmissionStatusTransition;
