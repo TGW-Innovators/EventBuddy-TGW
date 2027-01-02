@@ -753,6 +753,7 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
 
   test("POST /api/forms/:formId/respond persists valid response without real email", async () => {
     let createdPayload = null;
+    let recordedFilter = null;
     Form.findById = () => ({
       populate: async () => ({
         _id: "507f1f77bcf86cd799439011",
@@ -769,6 +770,10 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
         },
       }),
     });
+    Form.updateOne = async (filter) => {
+      recordedFilter = filter;
+      return { matchedCount: 1 };
+    };
     FormResponse.create = async (payload) => {
       createdPayload = payload;
       return { _id: "resp123", ...payload };
@@ -779,6 +784,11 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
 
     assert.equal(res.status, 201);
     assert.equal(res.data.success, true);
+    assert.deepEqual(recordedFilter, {
+      _id: "507f1f77bcf86cd799439011",
+      isPublished: true,
+      archivedAt: null,
+    });
     assert.equal(createdPayload.form, "507f1f77bcf86cd799439011");
     assert.deepEqual(createdPayload.answers, {
       "Full Name": "Ada Lovelace",
@@ -789,6 +799,79 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
       subject: "New Form Response: WSOC 2026",
       text: "Someone submitted a new response to your form: Feedback Form.",
     }]);
+  });
+
+  test("POST /api/forms/:formId/respond rejects locked form closed or archived before commit (#380)", async () => {
+    let createCalled = false;
+    let recordedFilter = null;
+    Form.findById = () => ({
+      populate: async () => ({
+        _id: "507f1f77bcf86cd799439011",
+        __v: 2,
+        title: "Locked Form",
+        fieldsLocked: true,
+        isPublished: true,
+        archivedAt: null,
+        fields: [{ label: "Full Name", type: "text", required: true }],
+      }),
+    });
+    Form.updateOne = async (filter) => {
+      recordedFilter = filter;
+      return { matchedCount: 0 };
+    };
+    FormResponse.create = async () => {
+      createCalled = true;
+      return {};
+    };
+
+    const res = await invokeRouter("POST", "/507f1f77bcf86cd799439011/respond", {
+      answers: { "Full Name": "Ada Lovelace" },
+    });
+
+    assert.equal(res.status, 409);
+    assert.deepEqual(recordedFilter, {
+      _id: "507f1f77bcf86cd799439011",
+      isPublished: true,
+      archivedAt: null,
+    });
+    assert.equal(createCalled, false);
+  });
+
+  test("POST /api/forms/:formId/respond checks version on unlocked form and rejects concurrent close (#380)", async () => {
+    let createCalled = false;
+    let recordedFilter = null;
+    Form.findById = () => ({
+      populate: async () => ({
+        _id: "507f1f77bcf86cd799439011",
+        __v: 4,
+        title: "Unlocked Form",
+        fieldsLocked: false,
+        isPublished: true,
+        archivedAt: null,
+        fields: [{ label: "Full Name", type: "text", required: true }],
+      }),
+    });
+    Form.updateOne = async (filter) => {
+      recordedFilter = filter;
+      return { matchedCount: 0 };
+    };
+    FormResponse.create = async () => {
+      createCalled = true;
+      return {};
+    };
+
+    const res = await invokeRouter("POST", "/507f1f77bcf86cd799439011/respond", {
+      answers: { "Full Name": "Grace Hopper" },
+    });
+
+    assert.equal(res.status, 409);
+    assert.deepEqual(recordedFilter, {
+      _id: "507f1f77bcf86cd799439011",
+      __v: 4,
+      isPublished: true,
+      archivedAt: null,
+    });
+    assert.equal(createCalled, false);
   });
 });
 
