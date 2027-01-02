@@ -2,6 +2,7 @@ const { test, describe } = require("node:test");
 const assert = require("node:assert");
 const { z } = require("zod");
 const Event = require("../models/Event");
+const EventAudit = require("../models/EventAudit");
 const eventsRouter = require("../routes/events");
 
 describe("Event Management & Validation Tests", () => {
@@ -79,8 +80,9 @@ describe("Event evaluation criteria route", () => {
   ).route.stack.at(-1).handle;
 
   async function submitRubric(t, criteria) {
+    t.mock.method(EventAudit, "create", async (data) => data);
     const existingCriteria = [{ name: "Existing", description: "", weight: 100 }];
-    const event = { organizer: "organizer", evaluationCriteria: existingCriteria, save: t.mock.fn(async () => {}) };
+    const event = { _id: "event", organizer: "organizer", evaluationCriteria: existingCriteria, save: t.mock.fn(async () => {}) };
     t.mock.method(Event, "findById", async () => event);
 
     const result = {};

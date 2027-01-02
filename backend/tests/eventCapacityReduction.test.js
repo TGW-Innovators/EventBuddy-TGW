@@ -1,11 +1,13 @@
 const { after, describe, test } = require("node:test");
 const assert = require("node:assert/strict");
 const Event = require("../models/Event");
+const EventAudit = require("../models/EventAudit");
 const Registration = require("../models/Registration");
 const waitlistService = require("../utils/waitlistService");
 const { mock } = require("node:test");
 
 mock.method(waitlistService, "promoteWaitlistedRegistrations", async () => []);
+mock.method(EventAudit, "create", async (data) => data);
 after(() => mock.restoreAll());
 
 const eventsRouter = require("../routes/events");
