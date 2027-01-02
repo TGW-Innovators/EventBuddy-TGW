@@ -371,6 +371,107 @@ router.get(
   }
 );
 
+// @route   GET /api/community/:communityId/channel/:channelId/messages/pinned
+// @desc    Read the channel's pinned messages independently of chat pagination.
+router.get(
+  "/:communityId/channel/:channelId/messages/pinned",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId } = req.params;
+      if (!mongoose.isObjectIdOrHexString(communityId)) {
+        return next(new AppError("Invalid community ID.", 400));
+      }
+      const access = await verifyCommunityChannelAccess(communityId, channelId, req.user);
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
+      const messages = await Message.find({
+        community: access.community._id,
+        channel: channelId,
+        isPinned: true,
+      })
+        .populate("sender", "name avatar role")
+        .sort({ createdAt: -1, _id: -1 });
+
+      res.status(200).json({
+        success: true,
+        messages,
+        canManagePins: canManageMessagePins(access),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+function canManageMessagePins(access) {
+  return ["admin", "organizer", "moderator"].includes(access.role);
+}
+
+// @route   PATCH /api/community/:communityId/channel/:channelId/messages/:messageId/pin
+// @desc    Set (rather than toggle) pin state. No per-channel pin cap is imposed.
+router.patch(
+  "/:communityId/channel/:channelId/messages/:messageId/pin",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId, messageId } = req.params;
+      const { isPinned } = req.body || {};
+      if (!mongoose.isObjectIdOrHexString(communityId) ||
+          !mongoose.isObjectIdOrHexString(messageId)) {
+        return next(new AppError("Invalid community or message ID.", 400));
+      }
+      if (typeof isPinned !== "boolean") {
+        return next(new AppError("isPinned must be a boolean.", 400));
+      }
+
+      const access = await verifyCommunityChannelAccess(communityId, channelId, req.user);
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+      if (!canManageMessagePins(access)) {
+        return next(new AppError("Only organizers, moderators and administrators can manage message pins.", 403));
+      }
+
+      // Scope the atomic update to the requested channel and community, never
+      // a message ID alone. Other fields (including createdAt) are unchanged.
+      const message = await Message.findOneAndUpdate(
+        { _id: messageId, community: access.community._id, channel: channelId },
+        { $set: { isPinned } },
+        { new: true }
+      );
+      if (!message) {
+        return next(new AppError("Message not found in this channel.", 404));
+      }
+
+      const change = {
+        communityId: String(access.community._id),
+        channelId,
+        messageId: String(message._id),
+        isPinned: message.isPinned,
+      };
+
+      // Only notify the authorized channel room. The payload contains no
+      // message content or user details. REST remains authoritative.
+      try {
+        const { getIO } = require("../socket");
+        const io = getIO();
+        if (io) {
+          io.to(`channel_${change.communityId}_${channelId}`).emit("message_pin_changed", change);
+        }
+      } catch (err) {
+        console.error("Socket message pin emit error:", err);
+      }
+
+      res.status(200).json({ success: true, ...change });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // @route   POST /api/community/:communityId/channel/:channelId/messages
 // @desc    Send a message in a channel (Authorized members only, role-checked for announcement channels)
 router.post(
@@ -577,7 +678,10 @@ const MAX_POLL_OPTION_LENGTH = 100;
  * midnight, while date-time values must carry `Z` or an explicit UTC offset
  * so the stored instant never depends on the server's local timezone.
  */
-function validatePollPayload({ question, options, expiresAt }) {
+function validatePollPayload(
+  { question, options, expiresAt },
+  { now = Date.now() } = {}
+) {
   if (typeof question !== "string" || !question.trim()) {
     return { error: "Poll question is required." };
   }
@@ -627,6 +731,10 @@ function validatePollPayload({ question, options, expiresAt }) {
           "Invalid expiresAt: must be a valid date; date-time values must include Z or an explicit UTC offset.",
       };
     }
+    const referenceNow = now instanceof Date ? now.getTime() : now;
+    if (candidate.getTime() <= referenceNow) {
+      return { error: "Invalid expiresAt: must be in the future." };
+    }
     parsedExpiresAt = candidate;
   }
 
@@ -656,7 +764,11 @@ router.post(
         return next(new AppError(access.reason, access.status || 403));
       }
 
-      const validated = validatePollPayload({ question, options, expiresAt });
+      const requestNow = Date.now();
+      const validated = validatePollPayload(
+        { question, options, expiresAt },
+        { now: requestNow }
+      );
       if (validated.error) {
         return next(new AppError(validated.error, 400));
       }
@@ -964,5 +1076,7 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     next(err);
   }
 });
+
+router.validatePollPayload = validatePollPayload;
 
 module.exports = router;
