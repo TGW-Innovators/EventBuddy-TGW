@@ -381,7 +381,7 @@ describe("Announcement email sender helper", () => {
       Announcement.schema
         .path("emailDelivery.recipients")
         .schema.path("status").enumValues,
-      ["queued", "sent", "failed"]
+      ["queued", "sent", "failed", "skipped"]
     );
   });
 });
@@ -845,8 +845,8 @@ describe("AnnouncementEmailWorker durable recovery", () => {
         emailDelivery: {
           status: "sending",
           concurrencyLimit: 2,
-          totalRecipients: 3,
-          queuedCount: 1,
+          totalRecipients: 5,
+          queuedCount: 2,
           sentCount: 1,
           failedCount: 1,
           startedAt: new Date("2026-12-28T11:00:05Z"),
@@ -858,6 +858,8 @@ describe("AnnouncementEmailWorker durable recovery", () => {
           recipients: [
             { email: "already@example.com", name: "Already", status: "sent", lastError: "", sentAt: new Date("2026-12-28T11:00:10Z") },
             { email: "failed@example.com", name: "Failed", status: "failed", lastError: "SMTP 550", sentAt: null },
+            { email: "skipped@example.com", name: "Skipped", status: "skipped", lastError: "", sentAt: null },
+            { email: "opted-out@example.com", name: "Opted out", status: "queued", lastError: "", sentAt: null },
             { email: "remaining@example.com", name: "Remaining", status: "queued", lastError: "", sentAt: null },
           ],
         },
@@ -883,14 +885,19 @@ describe("AnnouncementEmailWorker durable recovery", () => {
       autoStart: false,
       autoDrain: false,
       sendMail: async (mail) => {
+        assert.equal(mail.allowUnsubscribe, true);
         sentTo.push(mail.to);
+        if (mail.to === "opted-out@example.com") return { skipped: true };
       },
     });
 
     const result = await worker.processNext(now);
     assert.equal(result.claimed, true);
     assert.equal(result.status, "partial_failure");
-    assert.deepEqual(sentTo, ["remaining@example.com"]);
+    assert.deepEqual(sentTo.sort(), ["opted-out@example.com", "remaining@example.com"]);
+    const skipped = docs[0].emailDelivery.recipients.filter(({ status }) => status === "skipped");
+    assert.deepEqual(skipped.map(({ email }) => email).sort(), ["opted-out@example.com", "skipped@example.com"]);
+    assert.ok(skipped.every(({ sentAt }) => sentAt === null));
     assert.equal(docs[0].emailDelivery.sentCount, 2);
     assert.equal(docs[0].emailDelivery.failedCount, 1);
     assert.equal(docs[0].emailDelivery.queuedCount, 0);

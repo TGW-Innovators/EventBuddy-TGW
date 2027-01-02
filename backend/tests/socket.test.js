@@ -326,6 +326,25 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
         if (filter.$or) {
           const userMatches = filter.$or.some((clause) => {
             if (clause.participant && clause.participant.toString() === r.participant.toString()) return true;
+            if (clause.teamMembers?.$elemMatch) {
+              const cond = clause.teamMembers.$elemMatch;
+              return r.teamMembers.some((m) => {
+                if ("status" in cond && m.status !== cond.status) return false;
+                if ("user" in cond) {
+                  if (cond.user === null) {
+                    if (m.user !== null && m.user !== undefined) return false;
+                  } else if (m.user?.toString() !== cond.user.toString()) {
+                    return false;
+                  }
+                }
+                if ("email" in cond) {
+                  const memberEmail = m.email?.toLowerCase();
+                  if (typeof cond.email === "string" && memberEmail !== cond.email.toLowerCase()) return false;
+                  if (Array.isArray(cond.email?.$in) && !cond.email.$in.includes(memberEmail)) return false;
+                }
+                return true;
+              });
+            }
             if (clause["teamMembers.user"] && r.teamMembers.some((m) => m.user?.toString() === clause["teamMembers.user"].toString())) return true;
             if (clause["teamMembers.email"]) {
               if (typeof clause["teamMembers.email"] === "string") {
@@ -1440,5 +1459,51 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
         });
       });
     });
+  });
+
+  test("Pending and declined team members do not receive registered event room access", { timeout: 10000 }, async () => {
+    const teamReg = mockRegistrations.find((r) => r._id === "reg-public-team");
+    const originalMembers = teamReg.teamMembers;
+    const privReg = {
+      _id: "reg-private-team-status",
+      event: "event-private",
+      participant: "user-teammate1",
+      teamMembers: [
+        { name: "Bob Unregistered", email: "bob@eventbuddy.test", status: "pending", user: "user-unregistered" },
+        { name: "Charlie Finalist", email: "charlie@eventbuddy.test", status: "declined", user: "user-shortlisted" },
+        { name: "Evan Teammate", email: "evan@eventbuddy.test", status: "accepted", user: null },
+      ],
+      status: "registered",
+    };
+    mockRegistrations.push(privReg);
+
+    const clients = [];
+    const joinPrivate = async (userId) => {
+      const client = createClient({ token: generateToken(userId, "participant") });
+      clients.push(client);
+      await new Promise((resolve, reject) => {
+        client.once("connect", resolve);
+        client.once("connect_error", reject);
+      });
+      return client.timeout(2000).emitWithAck("join_event", "event-private");
+    };
+
+    try {
+      const pendingRes = await joinPrivate("user-unregistered");
+      assert.notStrictEqual(pendingRes.success, true, "Pending team member must be denied private event room");
+      assert.ok(pendingRes.error, "Pending team member should receive an error response");
+
+      const declinedRes = await joinPrivate("user-shortlisted");
+      assert.notStrictEqual(declinedRes.success, true, "Declined team member must be denied private event room");
+      assert.ok(declinedRes.error, "Declined team member should receive an error response");
+
+      const acceptedRes = await joinPrivate("user-teammate2");
+      assert.strictEqual(acceptedRes.success, true, "Accepted legacy email team member must be allowed");
+    } finally {
+      teamReg.teamMembers = originalMembers;
+      const idx = mockRegistrations.indexOf(privReg);
+      if (idx !== -1) mockRegistrations.splice(idx, 1);
+      for (const client of clients) client.disconnect();
+    }
   });
 });

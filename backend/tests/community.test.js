@@ -1127,11 +1127,77 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       );
     }
 
-    // Valid payload
+    // Timezone-naive date-times are ambiguous: the same payload would mean
+    // different instants on servers in different timezones, so reject them.
+    for (const naiveDateTime of [
+      "2030-01-01T12:00:00",
+      "2030-01-01T12:00",
+      "2030-01-01 12:00:00",
+    ]) {
+      assert.strictEqual(
+        (await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt: naiveDateTime })).status,
+        400,
+        naiveDateTime
+      );
+    }
+
+    // Out-of-range UTC offsets are invalid too.
+    for (const invalidOffset of ["2030-01-01T12:00:00+24:00", "2030-01-01T12:00:00+05:60"]) {
+      assert.strictEqual(
+        (await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt: invalidOffset })).status,
+        400,
+        invalidOffset
+      );
+    }
+
+    // Explicit offsets resolve to one instant regardless of server timezone:
+    // 17:30 at +05:30 and 07:00 at -05:00 are both 12:00 UTC.
+    for (const [expiresAt, expected] of [
+      ["2030-01-01T17:30:00+05:30", "2030-01-01T12:00:00.000Z"],
+      ["2030-01-01T07:00:00-05:00", "2030-01-01T12:00:00.000Z"],
+      ["2030-01-01", "2030-01-01T00:00:00.000Z"],
+    ]) {
+      const res = await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt });
+      assert.strictEqual(res.status, 201, expiresAt);
+      const json = await res.json();
+      assert.strictEqual(json.poll.expiresAt, expected, expiresAt);
+    }
+
+    // Past expiresAt must be rejected without persisting a Poll document (#372)
+    const originalPollCreate = Poll.create;
+    let pollCreateCalls = 0;
+    Poll.create = async (...args) => {
+      pollCreateCalls += 1;
+      return originalPollCreate.apply(Poll, args);
+    };
+    try {
+      const pastRes = await postPoll({
+        question: "Best track?",
+        options: ["AI", "Web"],
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      assert.strictEqual(pastRes.status, 400);
+      assert.strictEqual(pollCreateCalls, 0);
+    } finally {
+      Poll.create = originalPollCreate;
+    }
+
+    // Valid non-expiring payload (expiresAt omitted or null)
+    for (const nonExpiringBody of [
+      { question: "Open poll?", options: ["Yes", "No"] },
+      { question: "Null expiry?", options: ["Yes", "No"], expiresAt: null },
+    ]) {
+      const nonExpRes = await postPoll(nonExpiringBody);
+      assert.strictEqual(nonExpRes.status, 201);
+      const nonExpJson = await nonExpRes.json();
+      assert.strictEqual(nonExpJson.poll.expiresAt, null);
+    }
+
+    // Valid future payload
     const validRes = await postPoll({
       question: "  Best track?  ",
       options: ["  AI  ", "  Web  "],
-      expiresAt: "2027-01-01T00:00:00Z",
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
     });
     assert.strictEqual(validRes.status, 201);
     const validJson = await validRes.json();
@@ -1140,6 +1206,52 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       validJson.poll.options.map((o) => o.text),
       ["AI", "Web"]
     );
+  });
+
+  test("validatePollPayload enforces strictly future expiresAt with injectable clock (#372)", () => {
+    const communityRouter = require("../routes/community");
+    const fixedNow = Date.parse("2030-06-15T12:00:00.000Z");
+    const base = { question: "Pick one", options: ["Alpha", "Beta"] };
+
+    // Past instant (1 ms before now) rejected
+    const pastResult = communityRouter.validatePollPayload(
+      { ...base, expiresAt: new Date(fixedNow - 1).toISOString() },
+      { now: fixedNow }
+    );
+    assert.match(pastResult.error, /future/i);
+
+    // Exact boundary (equal to now) rejected to match isPollExpired (<= now)
+    const boundaryResult = communityRouter.validatePollPayload(
+      { ...base, expiresAt: new Date(fixedNow).toISOString() },
+      { now: fixedNow }
+    );
+    assert.match(boundaryResult.error, /future/i);
+
+    // Future instant (1 ms after now) accepted
+    const futureIso = new Date(fixedNow + 1).toISOString();
+    const futureResult = communityRouter.validatePollPayload(
+      { ...base, expiresAt: futureIso },
+      { now: fixedNow }
+    );
+    assert.strictEqual(futureResult.error, undefined);
+    assert.strictEqual(futureResult.expiresAt.toISOString(), futureIso);
+
+    // Timezone-naive date-time rejected even when chronologically in the future
+    const naiveResult = communityRouter.validatePollPayload(
+      { ...base, expiresAt: "2030-06-15T18:00:00" },
+      { now: fixedNow }
+    );
+    assert.match(naiveResult.error, /UTC offset/i);
+
+    // Non-expiring values remain valid
+    for (const omitted of [undefined, null, ""]) {
+      const openResult = communityRouter.validatePollPayload(
+        { ...base, expiresAt: omitted },
+        { now: fixedNow }
+      );
+      assert.strictEqual(openResult.error, undefined);
+      assert.strictEqual(openResult.expiresAt, null);
+    }
   });
 });
 

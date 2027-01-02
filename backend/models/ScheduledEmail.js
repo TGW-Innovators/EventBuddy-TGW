@@ -6,7 +6,7 @@ const deliveryRecipientSchema = new mongoose.Schema(
     name: { type: String, default: "" },
     status: {
       type: String,
-      enum: ["pending", "sending", "sent", "failed"],
+      enum: ["pending", "sending", "sent", "failed", "skipped"],
       default: "pending",
     },
     attempts: { type: Number, default: 0 },

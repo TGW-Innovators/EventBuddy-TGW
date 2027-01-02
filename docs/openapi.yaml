@@ -45,6 +45,26 @@
     }
   ],
   "components": {
+    "parameters": {
+      "SubmissionRoundFilter": {
+        "name": "roundId",
+        "in": "query",
+        "required": false,
+        "description": "Scope submissions to this round. Omit or leave empty for all rounds. An invalid ID or a round outside the event returns 400.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "SubmissionTrackFilter": {
+        "name": "trackId",
+        "in": "query",
+        "required": false,
+        "description": "Scope submissions to this track. Omit or leave empty for all tracks. An invalid ID or a track outside the event returns 400.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
     "securitySchemes": {
       "BearerAuth": {
         "type": "http",
@@ -3289,6 +3309,21 @@
             "schema": {
               "type": "number"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Result ordering: distance (default when coordinates are provided), event-start (soonest eventStart first), or registration-close (soonest registrationEnd first). Events without the relevant date are placed last; ties break by _id. Virtual events bypass the radius filter in every mode.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "distance",
+                "event-start",
+                "registration-close"
+              ],
+              "default": "distance"
+            }
           }
         ]
       }
@@ -5463,22 +5498,10 @@
             "description": "MongoDB event ID."
           },
           {
-            "name": "roundId",
-            "in": "query",
-            "required": false,
-            "description": "Only list submissions of this round. A round that does not belong to the event returns 400.",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/SubmissionRoundFilter"
           },
           {
-            "name": "trackId",
-            "in": "query",
-            "required": false,
-            "description": "Only list submissions of this track. A track that does not belong to the event returns 400.",
-            "schema": {
-              "type": "string"
-            }
+            "$ref": "#/components/parameters/SubmissionTrackFilter"
           }
         ]
       }
@@ -5978,7 +6001,7 @@
     "/submissions/event/{eventId}/ai-shortlist": {
       "post": {
         "summary": "Generate an AI shortlist",
-        "description": " Required role: organizer or admin.",
+        "description": "Required role: organizer or admin. Invalid AI provider responses return 502 without changing submission statuses.",
         "tags": [
           "event"
         ],
@@ -6035,6 +6058,16 @@
           },
           "500": {
             "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Invalid or unusable AI shortlist response. No submission statuses are updated.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6456,6 +6489,12 @@
               "type": "string"
             },
             "description": "MongoDB event ID."
+          },
+          {
+            "$ref": "#/components/parameters/SubmissionRoundFilter"
+          },
+          {
+            "$ref": "#/components/parameters/SubmissionTrackFilter"
           }
         ]
       }
@@ -6544,13 +6583,19 @@
               "type": "string"
             },
             "description": "MongoDB event ID."
+          },
+          {
+            "$ref": "#/components/parameters/SubmissionRoundFilter"
+          },
+          {
+            "$ref": "#/components/parameters/SubmissionTrackFilter"
           }
         ]
       }
     },
     "/submissions/event/{eventId}/export/pdf": {
       "get": {
-        "summary": "Export event submissions as PDF",
+        "summary": "Export shortlisted event submissions as PDF",
         "description": " Required role: organizer or admin.",
         "tags": [
           "event"
@@ -6632,6 +6677,12 @@
               "type": "string"
             },
             "description": "MongoDB event ID."
+          },
+          {
+            "$ref": "#/components/parameters/SubmissionRoundFilter"
+          },
+          {
+            "$ref": "#/components/parameters/SubmissionTrackFilter"
           }
         ]
       }
