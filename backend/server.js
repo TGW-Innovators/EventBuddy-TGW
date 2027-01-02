@@ -92,6 +92,7 @@ app.use("/api/scheduling", require("./routes/scheduling"));
 app.use("/api/rounds", require("./routes/rounds"));
 app.use("/api/announcements", require("./routes/announcements"));
 app.use("/api/community", require("./routes/community"));
+app.use("/api/notifications", require("./routes/notifications"));
 
 const { livenessHandler, createReadinessHandler } = require("./utils/healthCheck");
 

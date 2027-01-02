@@ -4,6 +4,7 @@ const router = express.Router();
 const Round = require("../models/Round");
 const Event = require("../models/Event");
 const Submission = require("../models/Submission");
+const Registration = require("../models/Registration");
 const RoundAdvancement = require("../models/RoundAdvancement");
 const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
@@ -17,6 +18,7 @@ const {
   validateAndNormalizeRoundRubrics,
 } = require("../utils/roundRubricValidation");
 const { evaluateRoundProgression } = require("../utils/roundProgression");
+const { createNotification } = require("../utils/notificationService");
 
 const MAX_AUTO_ORDER_ATTEMPTS = 5;
 const ROUND_STATUSES = Round.schema.path("status").enumValues;
@@ -341,6 +343,35 @@ function notifyRoundsChanged(eventId) {
   }
 }
 
+async function notifyRegisteredUsersAboutRound(eventId, round, action) {
+  try {
+    const registrations = await Registration.find({
+      event: eventId,
+      status: "registered",
+    }).select("participant teamMembers").lean();
+    const recipients = new Set();
+    for (const registration of registrations) {
+      if (registration.participant) recipients.add(String(registration.participant));
+      for (const member of registration.teamMembers || []) {
+        if (member?.status === "accepted" && member?.user) {
+          recipients.add(String(member.user));
+        }
+      }
+    }
+    await Promise.all(Array.from(recipients).map((recipient) =>
+      createNotification({
+        recipient,
+        type: "round_updated",
+        text: `Round "${round.name}" was ${action}.`,
+        resource: { kind: "round", id: round._id },
+        dedupeKey: `round:${round._id}:${action}:${round.updatedAt || Date.now()}`,
+      })
+    ));
+  } catch (error) {
+    console.error("Round notification delivery failed:", error.message);
+  }
+}
+
 // @route   GET /api/rounds/event/:eventId
 // @desc    Get rounds for an event, enforcing event visibility/status policy and round isPublic access control
 router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
@@ -541,6 +572,7 @@ router.post(
 
         try {
           const round = await Round.create(roundData);
+          await notifyRegisteredUsersAboutRound(event._id, round, "created");
           notifyRoundsChanged(event._id);
           return res.status(201).json({ success: true, round });
         } catch (err) {
@@ -726,6 +758,7 @@ router.put(
 
       try {
         await round.save();
+        await notifyRegisteredUsersAboutRound(round.event._id || round.event, round, "updated");
       } catch (err) {
         if (isRoundOrderDuplicateError(err)) {
           return next(
@@ -1309,6 +1342,7 @@ router.delete(
       }
 
       await round.deleteOne();
+      await notifyRegisteredUsersAboutRound(round.event._id || round.event, round, "deleted");
       notifyRoundsChanged(round.event._id);
       res.status(200).json({ success: true, message: "Round deleted successfully." });
     } catch (err) {

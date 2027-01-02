@@ -1,11 +1,14 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../hooks/useAuth";
 import ProfileDropdown from "../features/ProfileDropdown";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Zap, Menu, X, Sparkles, LayoutDashboard, User, ChevronDown
+  Zap, Menu, X, Sparkles, LayoutDashboard, User, ChevronDown, Bell
 } from "lucide-react";
+import api from "../../services/api";
+import { getSocket } from "../../services/socket";
+import { subscribeNotificationRefetch } from "../../utils/notificationSync";
 
 const Navbar = ({ onScrollToSection }) => {
   const { isAuthenticated, user } = useAuth();
@@ -14,6 +17,25 @@ const Navbar = ({ onScrollToSection }) => {
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setUnreadCount(0);
+      return;
+    }
+    const refresh = async () => {
+      try {
+        const response = await api.get("/notifications", { params: { page: 1, limit: 1 } });
+        setUnreadCount(response.data?.unreadCount || 0);
+      } catch {
+        setUnreadCount(0);
+      }
+    };
+    refresh();
+    const socket = getSocket();
+    return subscribeNotificationRefetch(socket, refresh);
+  }, [isAuthenticated]);
 
   const handleNavClick = (sectionId) => {
     setIsMobileMenuOpen(false);
@@ -82,6 +104,18 @@ const Navbar = ({ onScrollToSection }) => {
         <div className="flex items-center gap-3">
           {isAuthenticated ? (
             <div className="relative flex items-center gap-3">
+              <Link
+                to="/notifications"
+                aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`}
+                className="relative p-2 rounded-xl border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] text-slate-300"
+              >
+                <Bell className="h-4 w-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-primary px-1 text-[9px] font-bold text-white">
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </span>
+                )}
+              </Link>
               {/* Go to Dashboard Button */}
               <button
                 onClick={goToDashboard}
