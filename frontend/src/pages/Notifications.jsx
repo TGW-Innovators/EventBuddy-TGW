@@ -52,7 +52,9 @@ const Notifications = () => {
 
   const resourceLink = (resource) => {
     if (resource?.kind === "event") return `/events/${resource.id}`;
-    if (resource?.kind === "round") return `/events/${resource.id}`;
+    if (resource?.kind === "round") {
+      return resource.eventId ? `/events/${resource.eventId}` : "/participant";
+    }
     if (resource?.kind === "submission") return "/participant";
     if (resource?.kind === "registration") return "/participant";
     return "/";

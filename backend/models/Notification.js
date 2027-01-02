@@ -35,6 +35,11 @@ const notificationSchema = new mongoose.Schema(
         type: mongoose.Schema.Types.ObjectId,
         required: true,
       },
+      eventId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Event",
+        default: undefined,
+      },
     },
     readAt: {
       type: Date,
