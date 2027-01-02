@@ -70,7 +70,8 @@ Configure all three in the backend environment before enabling banner and docume
 | --- | --- |
 | `OPENROUTER_API_KEY` | AI event ideation and AI submission-screening features are enabled. |
 | `SITE_URL` | Optional public site URL sent in OpenRouter request headers; defaults to localhost. |
-| `AI_MAX_TOKENS`, `AI_SHORTLIST_BATCH_SIZE` | Optional AI generation/screening limits; defaults are `2048` (range `1`–`16384`) and `5` (range `1`–`20`). Invalid explicit values fail fast at startup. |
+| `AI_MAX_TOKENS` | Optional AI generation token limit. Defaults to `2048` (range `1`–`16384`). Invalid explicit values cause a startup error. |
+| `AI_SHORTLIST_BATCH_SIZE` | Maximum number of candidate submissions per AI shortlist prompt batch, used by `AIService.generateShortlistFromPrompt`. Defaults to `5` (range `1`–`20`). Missing or empty values default to `5`. Invalid values cause a startup error. Does not control background screening queue concurrency or retries. |
 | `OAUTH_CALLBACK_BASE_URL` | Set to the public backend base URL when using OAuth; otherwise the code's default is localhost. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth login. Configure the provider's callback URL to `<OAUTH_CALLBACK_BASE_URL>/api/auth/google/callback`. |
 | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | Facebook OAuth login. Configure the provider's callback URL to `<OAUTH_CALLBACK_BASE_URL>/api/auth/facebook/callback`. |
