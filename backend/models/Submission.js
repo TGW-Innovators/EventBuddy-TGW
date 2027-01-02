@@ -64,19 +64,19 @@ const submissionSchema = new mongoose.Schema(
     },
     fileUrl: {
       type: String,
-      required: [true, "Submission file is required"],
+      default: "",
     },
     fileName: {
       type: String,
-      required: [true, "File name is required"],
+      default: "",
     },
     fileSize: {
       type: Number,
-      required: [true, "File size is required"],
+      default: 0,
     },
     fileType: {
       type: String,
-      required: [true, "File type is required"],
+      default: "",
     },
     aiScorecard: {
       criterionScores: [

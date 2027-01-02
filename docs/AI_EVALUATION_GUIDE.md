@@ -166,10 +166,12 @@ Authorization: Bearer <organizer-or-admin-token>
 }
 ```
 
-The event owner check is applied (admins are allowed). The service sends submission summaries and available AI scores to the AI provider in batches. The default batch size is five submissions and can be changed with `AI_SHORTLIST_BATCH_SIZE`. The response includes `matchedCount`, a generated `rationale`, and the matched `shortlisted` submissions.
+The event owner check is applied (admins are allowed). Only successfully screened submissions with valid scores and processing timestamps are eligible. The service sends their summaries and AI scores to the AI provider in batches. The default batch size is five submissions and can be changed with `AI_SHORTLIST_BATCH_SIZE`. The response includes `matchedCount`, a generated `rationale` (at most 2,000 characters), and the matched `shortlisted` submissions.
 
 - With `updateStatus: false` or when omitted, the endpoint returns AI-selected matches without changing submission statuses.
-- With a truthy `updateStatus`, matched submissions are set to `status: "shortlisted"` and `shortlistStatus: "shortlisted"`; every other submission for that event is set to `status: "rejected"` and `shortlistStatus: "rejected"`.
+- With a truthy `updateStatus`, matched submissions are set to `status: "shortlisted"` and `shortlistStatus: "shortlisted"`; unmatched eligible submissions are set to `status: "rejected"` and `shortlistStatus: "rejected"`. Ineligible submissions are not changed.
+
+Each provider response must be a JSON object with a `shortlistedIds` array of 24-character hexadecimal identifier strings and a string `rationale`. IDs are normalized to lowercase, deduplicated, and filtered to the candidates in the current batch. An explicit empty array is valid. Missing or malformed fields, invalid identifier types or formats, malformed JSON, and nonempty selections containing only unknown IDs return HTTP `502` with `Invalid AI shortlist response. Please try again.` No submission statuses are updated unless every batch returns a usable response.
 
 Review the proposed matches and rationale before enabling status updates. The model's selection is not a guaranteed ranking or an independently validated eligibility decision.
 
@@ -188,9 +190,20 @@ Authorization: Bearer <organizer-or-admin-token>
 }
 ```
 
-The endpoint sorts all submissions for the event by `aiScore` descending and then `createdAt` ascending, and takes the requested number. If `topN` is omitted or invalid/negative, the route uses 10. A value of `0` selects none. Selected submissions become `shortlisted`; previously shortlisted or winner submissions that fall outside the recalculated top N are reset to `status: "screened"` and `shortlistStatus: "pending"`.
+Before sorting or applying `topN`, the endpoint filters the event's submissions to **eligible** candidates only:
 
-Set `notifyEmail: true` to request shortlist result emails for the selected submissions. Email dispatch is best-effort and email failures are logged rather than changing the shortlist response. The route returns the selected count and the shortlisted submission records.
+- **Status:** `status` must be one of `screened`, `under_review`, `shortlisted`, or `winner`. Unprocessed, in-progress, failed, or rejected submissions (`screening_pending`, `screening`, `submitted`, and `rejected`) are excluded—even if a submission still carries an older `aiScore` from a previous screening run.
+- **Processing timestamp:** `aiProcessedAt` must be present (`$ne: null`).
+- **Numeric score range:** `aiScore` must be a numeric value from `0` to `100` inclusive (`$type: "number"`, `$gte: 0`, `$lte: 100`).
+
+Eligible submissions are then sorted by `aiScore` descending (`-1`), using `createdAt` ascending (`1`) as the tie-breaker (earlier submissions win ties), and `limit(count)` takes the top `N` eligible candidates:
+
+- **Omitted or invalid/negative `topN`:** `topN` is parsed with `parseInt(topN, 10)`. If `topN` is omitted, non-numeric, or negative, `count` defaults to `10`.
+- **Zero (`topN: 0`):** Skips querying/selecting any submissions (`[]`), so no submissions are shortlisted and any previously shortlisted or `winner` submissions for the event are demoted.
+
+In the database, selected submissions are updated to `status: "shortlisted"` and `shortlistStatus: "shortlisted"`. Previously shortlisted or `winner` submissions (`shortlistStatus: "shortlisted"` or `status` in `["shortlisted", "winner"]`) that fall outside the recalculated top `N` are reset to `status: "screened"` and `shortlistStatus: "pending"`, and their shortlist socket access is revoked.
+
+Set `notifyEmail: true` to request shortlist result emails for the selected submissions. Email dispatch is best-effort and email failures are logged rather than changing the shortlist response. The route returns `{ success: true, message, count, shortlisted }`, where `count` is the number of selected eligible submissions and `shortlisted` contains the matched submission records fetched before the `updateMany` status update.
 
 This operation uses the stored `aiScore` field. It does not calculate a new AI assessment, and it does not apply the natural-language criteria from the AI-shortlist endpoint.
 
@@ -227,20 +240,32 @@ The current override route applies the role middleware but does not perform the 
 
 ## 9. Screening failures and recovery
 
-If file retrieval, text extraction, rubric/event database lookup, the AI request, or result parsing fails, the queue logs the error and compares the attempt count against `maxAttempts` (default `3`, configurable via `AI_SCREENING_MAX_ATTEMPTS`):
+If file retrieval, text extraction, rubric/event database lookup, the AI request, or result parsing fails, `backend/utils/screeningQueue.js` logs the error, records `screeningLastError` (up to 1,000 characters), resets `shortlistStatus` to `"pending"`, clears the worker lease (`screeningClaimedAt` and `screeningLeaseToken`), and compares `screeningAttempts` against `AI_SCREENING_MAX_ATTEMPTS` (default `3`; each worker claim—including reclaims after an expired lease—increments `screeningAttempts`):
 
-- **Retryable attempts (`attempts < maxAttempts`):** The queue returns the submission to `status: "screening_pending"` (`screeningStatus: "queued"`), records `screeningRetryAt` using exponential backoff (`retryBaseDelayMs * 2 ** (attempts - 1)`, default base `30` seconds via `AI_SCREENING_RETRY_BASE_DELAY_MS`), and writes an `aiFeedback` message noting the failed attempt and scheduled retry.
-- **Terminal failure (`attempts >= maxAttempts`):** The queue sets the submission back to `status: "submitted"` (`screeningStatus: "failed"`), clears `screeningRetryAt`, and writes an `aiFeedback` message beginning with `AI Screening Failed after <attempts> attempts:` followed by the error message. Once a submission reaches terminal failure, it is no longer `screening_pending`, so the queue's pending-item scan will not automatically retry it again without manual re-queueing.
+- **Retryable failure (`screeningAttempts < maxAttempts`):**
+  - The queue returns the submission to `status: "screening_pending"` and `screeningStatus: "queued"` with `screeningFailedAt: null`.
+  - It schedules `screeningRetryAt` to `now + base * 2^(attempt - 1)` using `AI_SCREENING_RETRY_BASE_DELAY_MS` (default `30000` ms / 30 seconds): with defaults, attempt 1 waits 30 seconds and attempt 2 waits 60 seconds.
+  - `screeningRetryAt` is the earliest timestamp at which the queue's periodic scanner (`AI_SCREENING_SCAN_INTERVAL_MS`, default `30000` ms) can claim the submission again for an **automatic retry**. While `screeningRetryAt` is in the future, the submission stays queued and is skipped by earlier scans.
+  - `aiFeedback` is updated to `AI screening attempt <attempts>/<maxAttempts> failed. A retry is scheduled: <error>`.
+  - If a worker crashes or loses its lease while `status: "screening"` and `screeningAttempts < maxAttempts`, the scanner reclaims the job automatically once `AI_SCREENING_LEASE_MS` (default `600000` ms / 10 minutes) expires.
+
+- **Terminal failure (`screeningAttempts >= maxAttempts`):**
+  - The queue moves the submission to `status: "submitted"` and `screeningStatus: "failed"`, clears `screeningRetryAt` (`null`), and sets `screeningFailedAt`.
+  - `aiFeedback` is set to `AI Screening Failed after <attempts> attempts: <error>` (or, if a worker's lease expired on its final allowed attempt, the scanner transitions it to `status: "submitted"` / `screeningStatus: "failed"` with `AI screening stopped after <maxAttempts> worker attempts. An organizer can retry screening from the event dashboard.`).
+  - Once a submission reaches terminal failure, automatic retries stop; an organizer or admin must manually re-screen it.
+
+See [Environment Reference — AI Screening Worker Controls](./ENVIRONMENT.md#ai-screening-worker-controls) for the full definitions of `AI_SCREENING_MAX_ATTEMPTS`, `AI_SCREENING_RETRY_BASE_DELAY_MS`, `AI_SCREENING_SCAN_INTERVAL_MS`, and `AI_SCREENING_LEASE_MS`.
 
 The AI client explicitly handles common provider failures such as exhausted credits (HTTP 402), rate limits (HTTP 429), and request timeouts. Other errors (including unexpected database lookup failures while resolving round or event rubrics) can also reach the queue's failure handler.
 
-**Recovery steps for terminal failures:**
+**When and how an organizer must manually re-screen:**
 
-1. Open the event submissions list and locate the affected submission.
-2. Check that `status` is `submitted` (`screeningStatus: "failed"`) and that `aiFeedback` contains the screening failure message.
-3. Resolve the underlying issue where possible (for example, verify the stored deliverable is accessible, check database connectivity, or ask the service operator to check AI provider availability/credits).
-4. An event organizer/admin can queue that submission again using `POST /api/submissions/:id/re-screen` (or `/screen`), or queue the event using `POST /api/submissions/event/:eventId/batch-screen`.
-5. Re-fetch the submission and confirm that it returns to `screened` with updated AI result fields.
+- **Retryable state (`status: "screening_pending"`, `screeningStatus: "queued"`, `screeningRetryAt` set):** Wait for `screeningRetryAt` plus up to one scan interval (`AI_SCREENING_SCAN_INTERVAL_MS`) for the automatic retry to run; manual intervention is not required.
+- **Terminal failure (`status: "submitted"`, `screeningStatus: "failed"`, `screeningRetryAt: null`):**
+  1. Open the event submissions list and locate the failed submission (`status: "submitted"`, `screeningStatus: "failed"`, `aiFeedback` noting exhausted attempts).
+  2. Resolve the underlying issue where possible (for example, verify the stored deliverable is accessible, check database connectivity, or ask the service operator to check AI provider availability/credits).
+  3. Re-queue the submission using `POST /api/submissions/:id/re-screen` (or `/screen`), or re-queue the event using `POST /api/submissions/event/:eventId/batch-screen`. Re-queueing resets `screeningAttempts` to `0` and clears `screeningRetryAt`, `screeningLastError`, and `screeningFailedAt`.
+  4. Re-fetch the submission and confirm that it returns to `screened` (`screeningStatus: "completed"`) with updated AI result fields.
 
 Guaranteed recovery is not promised after retries are exhausted. If the backend cannot save the failure state, inspect the server logs and database record with an administrator.
 

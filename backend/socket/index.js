@@ -211,7 +211,7 @@ const resolveSubmissionAffectedUserIds = async (submission) => {
         });
       }
       if (teamEmails.length > 0) {
-        regOrClauses.push({ "teamMembers.email": { $in: teamEmails } });
+        regOrClauses.push({ teamMembers: { $elemMatch: { email: { $in: teamEmails }, status: "accepted" } } });
       }
       if (regOrClauses.length > 0) {
         const reg = await Registration.findOne({
@@ -338,9 +338,9 @@ const verifyEventAccess = async (eventId, user) => {
         event: event._id,
         $or: [
           { participant: authUser._id },
-          { "teamMembers.user": authUser._id },
+          { teamMembers: { $elemMatch: { user: authUser._id, status: "accepted" } } },
           ...(authUser.email
-            ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+            ? [{ teamMembers: { $elemMatch: { user: null, email: authUser.email.toLowerCase(), status: "accepted" } } }]
             : []),
         ],
         status: "registered",
@@ -436,9 +436,9 @@ const verifyEventAccess = async (eventId, user) => {
         event: event._id,
         $or: [
           { participant: authUser._id },
-          { "teamMembers.user": authUser._id },
+          { teamMembers: { $elemMatch: { user: authUser._id, status: "accepted" } } },
           ...(authUser.email
-            ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+            ? [{ teamMembers: { $elemMatch: { user: null, email: authUser.email.toLowerCase(), status: "accepted" } } }]
             : []),
         ],
         status: "registered",
@@ -632,9 +632,9 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       event: community.event._id,
       $or: [
         { participant: user._id },
-        { "teamMembers.user": user._id },
+        { teamMembers: { $elemMatch: { user: user._id, status: "accepted" } } },
         ...(user.email
-          ? [{ "teamMembers.email": user.email.toLowerCase() }]
+          ? [{ teamMembers: { $elemMatch: { user: null, email: user.email.toLowerCase(), status: "accepted" } } }]
           : []),
       ],
       status: "registered",
@@ -834,9 +834,9 @@ const revokeRegistrationAccessForRecord = async (registration) => {
           status: "registered",
           $or: [
             { participant: uid },
-            { "teamMembers.user": uid },
+            { teamMembers: { $elemMatch: { user: uid, status: "accepted" } } },
             ...(dbUser?.email && dbUser.isVerified !== false
-              ? [{ "teamMembers.email": dbUser.email.toLowerCase() }]
+              ? [{ teamMembers: { $elemMatch: { user: null, email: dbUser.email.toLowerCase(), status: "accepted" } } }]
               : []),
           ],
         };

@@ -6,8 +6,16 @@ const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
 const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
-const { sendMailHelper } = require("../utils/emailService");
-const { escapeHtml, escapeHtmlWithBreaks } = require("../utils/emailSanitizer");
+const {
+  queueAnnouncementEmailDelivery,
+  resolveAnnouncementEmailConcurrency,
+} = require("../utils/announcementEmailSender");
+const {
+  ANNOUNCEMENT_SORT,
+  announcementsAfterCursor,
+  buildAnnouncementPage,
+  parseAnnouncementPageQuery,
+} = require("../utils/announcementPagination");
 
 /**
  * Determines which announcement audiences a user is authorized to see for an event:
@@ -54,9 +62,9 @@ const getAnnouncementAudiencesForUser = async (event, user) => {
       event: event._id,
       $or: [
         { participant: authUser._id },
-        { "teamMembers.user": authUser._id },
+        { teamMembers: { $elemMatch: { user: authUser._id, status: "accepted" } } },
         ...(authUser.email
-          ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+          ? [{ teamMembers: { $elemMatch: { user: null, email: authUser.email.toLowerCase(), status: "accepted" } } }]
           : []),
       ],
       status: "registered",
@@ -177,10 +185,15 @@ const getAnnouncementRoom = (eventId, visibleTo) =>
     : `event_${eventId}_public`;
 
 // @route   GET /api/announcements/event/:eventId
-// @desc    Get announcements for an event, strictly filtered by user's audience qualification
+// @desc    Get one page of announcements for an event, pinned first then newest first,
+//          strictly filtered by user's audience qualification
+// @query   limit (default 20, max 50), cursor (pagination.nextCursor of the previous page)
 router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
   try {
     const { eventId } = req.params;
+    const page = parseAnnouncementPageQuery(req.query);
+    if (page.error) return next(new AppError(page.error, 400));
+
     const event = await Event.findById(eventId).select(
       "_id organizer visibility status judges"
     );
@@ -250,14 +263,18 @@ router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
       req.user
     );
 
-    const announcements = await Announcement.find({
+    const rows = await Announcement.find({
       event: eventId,
       visibleTo: { $in: allowedAudiences },
+      ...announcementsAfterCursor(page.cursor),
     })
       .populate("author", "name avatar role")
-      .sort({ isPinned: -1, createdAt: -1 });
+      .sort(ANNOUNCEMENT_SORT)
+      .limit(page.limit + 1);
 
-    res.status(200).json({ success: true, announcements });
+    res
+      .status(200)
+      .json({ success: true, ...buildAnnouncementPage(rows, page.limit) });
   } catch (err) {
     next(err);
   }
@@ -322,7 +339,9 @@ router.post(
         visibleTo: targetVisibility,
       });
 
-      // Optionally send email to audience-qualified recipients
+      // Optionally queue email delivery to audience-qualified recipients.
+      // Provider sends run in the background with bounded concurrency.
+      let emailDelivery = null;
       if (sendEmail) {
         try {
           const recipients = await getAnnouncementEmailRecipients(
@@ -330,29 +349,18 @@ router.post(
             targetVisibility
           );
 
-          const safeEventTitle = escapeHtml(event.title);
-          const safeBodyHtml = escapeHtmlWithBreaks(body);
-
-          const results = await Promise.allSettled(
-            recipients.map((rec) =>
-              sendMailHelper({
-                to: rec.email,
-                subject: `[${event.title}] ${title}`,
-                text: `Hello ${rec.name},\n\n${body}\n\n— ${event.title} Organizer Team`,
-                html: `<p>Hello <strong>${escapeHtml(rec.name)}</strong>,</p><p>${safeBodyHtml}</p><p>— <em>${safeEventTitle} Organizer Team</em></p>`,
-              })
-            )
-          );
-
-          const failedDeliveries = results.filter((r) => r.status === "rejected");
-          if (failedDeliveries.length > 0) {
-            console.error(
-              `[Announcements] Email broadcast had ${failedDeliveries.length} failed delivery(s) out of ${recipients.length}.`,
-              failedDeliveries[0]?.reason?.message || failedDeliveries[0]?.reason || "Unknown error"
-            );
-          }
+          emailDelivery = await queueAnnouncementEmailDelivery({
+            announcement,
+            event,
+            recipients,
+            title: title.trim(),
+            body: body.trim(),
+          });
         } catch (emailErr) {
-          console.error("[Announcements] Email broadcast error:", emailErr.message || emailErr);
+          console.error(
+            "[Announcements] Email broadcast error:",
+            emailErr.message || emailErr
+          );
         }
       }
 
@@ -376,7 +384,24 @@ router.post(
         console.error("Socket emit announcement error:", sErr);
       }
 
-      res.status(201).json({ success: true, announcement });
+      const response = { success: true, announcement };
+      if (sendEmail) {
+        response.emailDelivery = emailDelivery
+          ? {
+              status: emailDelivery.status,
+              totalRecipients: emailDelivery.totalRecipients,
+              queuedCount: emailDelivery.queuedCount,
+              concurrencyLimit: emailDelivery.concurrencyLimit,
+            }
+          : {
+              status: "failed",
+              totalRecipients: 0,
+              queuedCount: 0,
+              concurrencyLimit: resolveAnnouncementEmailConcurrency(),
+            };
+      }
+
+      res.status(201).json(response);
     } catch (err) {
       next(err);
     }
@@ -467,6 +492,50 @@ router.post(
       }
 
       res.status(201).json({ success: true, announcement });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/announcements/:announcementId/email-delivery
+// @desc    Get immediate announcement email delivery status (Organizer or admin only)
+router.get(
+  "/:announcementId/email-delivery",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const announcementQuery = Announcement.findById(
+        req.params.announcementId
+      );
+      const announcement =
+        announcementQuery && typeof announcementQuery.populate === "function"
+          ? await announcementQuery.populate("event", "organizer")
+          : await announcementQuery;
+      if (!announcement) {
+        return next(new AppError("Announcement not found.", 404));
+      }
+
+      const eventOrganizerId =
+        announcement.event?.organizer?._id || announcement.event?.organizer;
+      if (
+        req.user.role !== "admin" &&
+        (!eventOrganizerId ||
+          eventOrganizerId.toString() !== req.user._id.toString())
+      ) {
+        return next(
+          new AppError(
+            "Not authorized to view email delivery status for this announcement.",
+            403
+          )
+        );
+      }
+
+      res.status(200).json({
+        success: true,
+        emailDelivery: announcement.emailDelivery,
+      });
     } catch (err) {
       next(err);
     }

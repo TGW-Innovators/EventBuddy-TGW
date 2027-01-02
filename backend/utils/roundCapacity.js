@@ -19,6 +19,10 @@ function getSubmissionSeatCount(submission) {
  * for pre-existing rounds that predate the denormalized counter.
  */
 async function ensureAcceptedRoundSeatCount(roundId, roundDoc = null) {
+  if (!roundId) {
+    return null;
+  }
+
   const existingRound =
     roundDoc ||
     (await Round.findOne(
@@ -64,6 +68,10 @@ async function ensureAcceptedRoundSeatCount(roundId, roundDoc = null) {
  * Returns null if the round capacity has been reached, or the updated Round.
  */
 async function reserveRoundSeats(roundId, seats, roundDoc = null) {
+  if (!roundId || !Number.isInteger(seats) || seats <= 0) {
+    return null;
+  }
+
   await ensureAcceptedRoundSeatCount(roundId, roundDoc);
 
   return Round.findOneAndUpdate(

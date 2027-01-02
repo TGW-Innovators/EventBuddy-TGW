@@ -9,6 +9,9 @@ import { getPollAvailability } from "../../utils/pollStatus.js";
 import { AuthContext } from "../../context/AuthContext";
 import { getSocket } from "../../services/socket";
 import { toast } from "react-hot-toast";
+import { useChannelPins } from "../../hooks/useChannelPins";
+import { isChannelPinChange } from "../../utils/communityPins";
+import PinnedMessages, { MessagePinButton } from "./PinnedMessages";
 import {
   DEFAULT_CHAT_PAGE_SIZE,
   mergeInitialMessages,
@@ -26,6 +29,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   const [community, setCommunity] = useState(null);
   const [activeChannel, setActiveChannel] = useState("general");
   const [messages, setMessages] = useState([]);
+  const pins = useChannelPins(community?._id, activeChannel, user?.id);
+  const { refresh: refreshPins, clear: clearPins } = pins;
+  const pinnedIds = new Set(pins.messages.map(message => String(message._id)));
   const [polls, setPolls] = useState([]);
   const [pollClock, setPollClock] = useState(Date.now);
   useEffect(() => {
@@ -112,6 +118,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.emit("join_channel", {
         communityId: community._id,
         channelId: activeChannel,
+      }, (ack) => {
+        // Close the fetch/join gap and resync pins missed while disconnected.
+        if (ack?.success && activeChannelRequestRef.current === requestId) void refreshPins();
       });
     };
     joinChannelRoom();
@@ -126,6 +135,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
 
     const handleAccessRevoked = (data) => {
       if (!data?.eventId || String(data.eventId) === String(eventId)) {
+        clearPins();
         setMessages([]);
         setPolls([]);
         setHasMoreMessages(false);
@@ -151,6 +161,10 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       }
     };
 
+    const handlePinChange = (change) => {
+      if (isChannelPinChange(change, community._id, activeChannel)) void refreshPins();
+    };
+
     const handleReaction = (data) => {
       setMessages((prev) =>
         mergeMessageReaction(prev, data.messageId, data.reactions)
@@ -166,6 +180,15 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
 
     const handlePollVoted = (poll) => {
       setPolls((prev) => prev.map((p) => (p._id === poll._id ? poll : p)));
+    };
+
+    const handlePollClosed = (poll) => {
+      setPolls((prev) => prev.map((p) => (p._id === poll._id ? poll : p)));
+    };
+
+    const handlePollRemoved = (data) => {
+      if (!data?.pollId) return;
+      setPolls((prev) => prev.filter((p) => String(p._id) !== String(data.pollId)));
     };
 
     const handleUserTyping = (data) => {
@@ -189,8 +212,11 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socket.on("access_revoked", handleAccessRevoked);
     socket.on("chat_message", handleNewMessage);
     socket.on("message_reaction", handleReaction);
+    socket.on("message_pin_changed", handlePinChange);
     socket.on("poll_created", handlePollCreated);
     socket.on("poll_voted", handlePollVoted);
+    socket.on("poll_closed", handlePollClosed);
+    socket.on("poll_removed", handlePollRemoved);
     socket.on("user_typing", handleUserTyping);
     socket.on("user_stop_typing", handleUserStopTyping);
 
@@ -209,12 +235,15 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.off("access_revoked", handleAccessRevoked);
       socket.off("chat_message", handleNewMessage);
       socket.off("message_reaction", handleReaction);
+      socket.off("message_pin_changed", handlePinChange);
       socket.off("poll_created", handlePollCreated);
       socket.off("poll_voted", handlePollVoted);
+      socket.off("poll_closed", handlePollClosed);
+      socket.off("poll_removed", handlePollRemoved);
       socket.off("user_typing", handleUserTyping);
       socket.off("user_stop_typing", handleUserStopTyping);
     };
-  }, [community?._id, activeChannel, eventId, user?.id]);
+  }, [community?._id, activeChannel, eventId, user?.id, refreshPins, clearPins]);
 
   useLayoutEffect(() => {
     const container = messagesContainerRef.current;
@@ -393,6 +422,17 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     }
   };
 
+  const handlePin = async (messageId, isPinned) => {
+    const requestId = activeChannelRequestRef.current;
+    try {
+      await pins.setPin(String(messageId), isPinned);
+    } catch (err) {
+      if (requestId === activeChannelRequestRef.current) {
+        toast.error(err.response?.data?.message || "Failed to update message pin.");
+      }
+    }
+  };
+
   const handleReact = async (messageId, emoji) => {
     try {
       const res = await api.post(`/community/messages/${messageId}/react`, { emoji });
@@ -403,6 +443,30 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       }
     } catch (err) {
       toast.error("Reaction failed.");
+    }
+  };
+
+  const handleClosePoll = async (pollId) => {
+    try {
+      const res = await api.post(`/community/polls/${pollId}/close`);
+      if (res.data?.success && res.data.poll) {
+        setPolls((prev) => prev.map((p) => (p._id === pollId ? res.data.poll : p)));
+        toast.success(res.data.alreadyClosed ? "Poll was already closed." : "Poll closed.");
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to close poll.");
+    }
+  };
+
+  const handleRemovePoll = async (pollId, totalVotes) => {
+    try {
+      const res = await api.delete(`/community/polls/${pollId}`);
+      if (res.data?.success) {
+        setPolls((prev) => prev.filter((p) => p._id !== pollId));
+        toast.success(res.data.action === "archived" || totalVotes > 0 ? "Poll archived to preserve vote history." : "Poll deleted.");
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to remove poll.");
     }
   };
 
@@ -564,6 +628,13 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
           </div>
         </div>
 
+        <PinnedMessages
+          key={`${community?._id}:${activeChannel}`}
+          {...pins}
+          onRetry={refreshPins}
+          onUnpin={(messageId) => handlePin(messageId, false)}
+        />
+
         {/* Messages & Polls Stream Area */}
         <div
           ref={messagesContainerRef}
@@ -577,18 +648,43 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                 const availability = getPollAvailability(poll);
                 const totalVotes = poll.options.reduce((acc, o) => acc + o.votes.length, 0);
                 const hasVoted = poll.options.some((o) => o.votes.includes(user?.id));
+                const creatorId = poll.creator?._id || poll.creator;
+                const canManage =
+                  Boolean(isOrganizer) ||
+                  ["admin", "moderator"].includes(user?.role) ||
+                  Boolean(creatorId && user?.id && String(creatorId) === String(user.id));
 
                 return (
                   <div key={poll._id} className="glass-card border border-secondary/40 p-4 rounded-2xl bg-slate-950/70 space-y-3 shadow-lg">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span className="text-sm">📊</span>
                         <h5 className="text-xs font-extrabold text-white">{poll.question}</h5>
                         {availability !== "open" && <span className="text-xs text-slate-400">{availability === "expired" ? "Expired" : "Closed"}</span>}
                       </div>
-                      <span className="text-[10px] text-slate-500 font-mono">
-                        {totalVotes} total votes
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          {totalVotes} total votes
+                        </span>
+                        {canManage && availability === "open" && (
+                          <button
+                            type="button"
+                            onClick={() => handleClosePoll(poll._id)}
+                            className="px-2 py-0.5 rounded-lg border border-amber-500/30 text-[10px] font-bold text-amber-300 hover:bg-amber-500/10"
+                          >
+                            Close
+                          </button>
+                        )}
+                        {canManage && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemovePoll(poll._id, totalVotes)}
+                            className="px-2 py-0.5 rounded-lg border border-rose-500/30 text-[10px] font-bold text-rose-300 hover:bg-rose-500/10"
+                          >
+                            {totalVotes > 0 ? "Archive" : "Delete"}
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* Poll Options with Percentage Bars */}
@@ -689,6 +785,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                         </span>
                       )}
                       <span className="text-slate-500 font-mono">{formatTime(msg.createdAt)}</span>
+                      {pinnedIds.has(String(msg._id)) && <span className="text-amber-300 inline-flex items-center gap-1"><Pin aria-hidden="true" className="h-3 w-3" /> Pinned</span>}
                     </div>
 
                     <div
@@ -718,6 +815,13 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                         </button>
                       ))}
 
+                      {pins.canManagePins && (
+                        <MessagePinButton
+                          isPinned={pinnedIds.has(String(msg._id))}
+                          disabled={pins.loading || pins.pending.includes(String(msg._id))}
+                          onClick={() => handlePin(msg._id, !pinnedIds.has(String(msg._id)))}
+                        />
+                      )}
                       {/* Add Reaction Quick Triggers */}
                       <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-slate-950/80 border border-white/10 rounded-full px-1.5 py-0.5">
                         {EMOJI_REACTIONS.map((emoji) => (

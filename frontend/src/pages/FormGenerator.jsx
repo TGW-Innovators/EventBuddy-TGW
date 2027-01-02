@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 
 import FormActions from "./FormActions";
+import FormAnalytics from "./FormAnalytics";
 import { editableFields, formUpdate, validateFieldLabels, validateChoiceFieldOptions } from "./formEditing";
 
 const FormGenerator = () => {
@@ -35,7 +36,11 @@ const FormGenerator = () => {
   const labelValidation = validateFieldLabels(fields);
   const optionValidation = validateChoiceFieldOptions(fields);
 
-  // Selected Form Responses Table
+  // Selected Form Analytics and Responses Table
+  const [analyticsSelection, setAnalyticsSelection] = useState(null);
+  const analyticsForm = analyticsSelection?.eventId === id
+    ? forms.find((form) => form._id === analyticsSelection.formId)
+    : null;
   const [activeFormResponses, setActiveFormResponses] = useState(null);
   const [responsesLoading, setResponsesLoading] = useState(false);
   const [exportingFormId, setExportingFormId] = useState(null);
@@ -666,6 +671,21 @@ const FormGenerator = () => {
                         >
                           Responses
                         </button>
+                        <button type="button"
+                          id={`analytics-trigger-${f._id}`}
+                          aria-label={`Response analytics for ${f.title}`}
+                          aria-expanded={analyticsForm?._id === f._id}
+                          aria-controls={analyticsForm?._id === f._id ? "form-analytics" : undefined}
+                          onClick={() => setAnalyticsSelection(analyticsForm?._id === f._id
+                            ? null : { eventId: id, formId: f._id })}
+                          className={`px-2 py-1 rounded border text-[10px] font-bold uppercase transition-all ${
+                            analyticsForm?._id === f._id
+                              ? "bg-violet-600 border-violet-500 text-white"
+                              : "bg-white/5 border-white/10 hover:bg-white/10 text-slate-300 hover:text-white"
+                          }`}
+                        >
+                          Analytics
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -674,6 +694,13 @@ const FormGenerator = () => {
             </div>
           )}
         </div>
+
+        {analyticsForm && (
+          <FormAnalytics key={`${analyticsForm._id}:${analyticsForm.__v}`} form={analyticsForm} onClose={() => {
+            setAnalyticsSelection(null);
+            document.getElementById(`analytics-trigger-${analyticsForm._id}`)?.focus();
+          }} />
+        )}
 
         {/* Selected Form Responses Nested Section */}
         {activeFormResponses && (

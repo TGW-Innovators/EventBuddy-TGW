@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const openRouterClient = require("./openRouterClient");
 const { AI_MAX_TOKENS, AI_SHORTLIST_BATCH_SIZE, validateShortlistBatchSize } = require("./aiConfig");
 const { z } = require("zod");
+const { AppError } = require("./errorHandler");
 const {
   resolveEvaluationRubric,
   createRubricSnapshot,
@@ -9,6 +10,45 @@ const {
 
 // Max characters of extracted text to send to AI (~12,500 tokens at 4 chars/token)
 const MAX_EXTRACT_CHARS = 50000;
+const MAX_SHORTLIST_RATIONALE_CHARS = 2000;
+const shortlistResponseSchema = z.object({
+  shortlistedIds: z.array(
+    z.string().regex(/^[0-9a-f]{24}$/i).transform((id) => id.toLowerCase())
+  ),
+  rationale: z.string().trim().transform((text) => text.slice(0, MAX_SHORTLIST_RATIONALE_CHARS)),
+}).strict();
+
+function validateShortlistResponse(content, candidateIds) {
+  const invalidResponse = () => new AppError("Invalid AI shortlist response. Please try again.", 502);
+
+  if (typeof content !== "string" || !content.trim()) {
+    throw invalidResponse();
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim());
+  } catch {
+    throw invalidResponse();
+  }
+
+  const result = shortlistResponseSchema.safeParse(parsed);
+  if (!result.success) throw invalidResponse();
+
+  // Reject malformed entries rather than partially applying their shortlist.
+  // Well-formed IDs outside the current batch are discarded, and duplicates are removed.
+  const allowedIds = new Set(candidateIds);
+  const shortlistedIds = [...new Set(result.data.shortlistedIds.filter((id) => allowedIds.has(id)))];
+
+  // An explicit empty list is valid, but an entirely invented selection is not:
+  // treating it as empty could reject all eligible submissions on a status update.
+  if (result.data.shortlistedIds.length > 0 && shortlistedIds.length === 0) {
+    throw invalidResponse();
+  }
+
+  return { shortlistedIds, rationale: result.data.rationale };
+}
+
 const evaluationResponseSchema = z.object({
   technicalScore: z.number().finite().min(1).max(10),
   designScore: z.number().finite().min(1).max(10),
@@ -210,13 +250,14 @@ You are an expert hackathon judge. Evaluate the project submission above and ret
 
     const systemPrompt = `You are an expert hackathon administrator. You are given a list of project submissions and a natural language criteria prompt.
 Your task is to filter, rank, and select the projects that match the criteria.
+Return only IDs from the supplied submissions. Return an empty shortlistedIds array if no projects match.
 Return a raw JSON object (no markdown, no code blocks) matching this exact format:
 {
   "shortlistedIds": ["<id 1>", "<id 2>"],
   "rationale": "<general selection rationale explanation string>"
 }`;
 
-    const allShortlistedIds = [];
+    const allShortlistedIds = new Set();
     const rationaleLines = [];
 
     // Split into batches
@@ -262,22 +303,21 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
         throw aiErr;
       }
 
-      const content = response.choices[0].message.content;
-      const cleanedJson = content.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
-      const result = JSON.parse(cleanedJson);
+      const result = validateShortlistResponse(
+        response?.choices?.[0]?.message?.content,
+        formattedBatch.map((sub) => sub.id)
+      );
 
-      if (Array.isArray(result.shortlistedIds)) {
-        allShortlistedIds.push(...result.shortlistedIds);
-      }
+      for (const id of result.shortlistedIds) allShortlistedIds.add(id);
       if (result.rationale) {
         rationaleLines.push(result.rationale);
       }
     }
 
     return {
-      shortlistedIds: allShortlistedIds,
-      rationale: rationaleLines.join(" | ") || "AI shortlisting complete.",
-      totalCount: allShortlistedIds.length
+      shortlistedIds: [...allShortlistedIds],
+      rationale: rationaleLines.join(" | ").slice(0, MAX_SHORTLIST_RATIONALE_CHARS) || "AI shortlisting complete.",
+      totalCount: allShortlistedIds.size
     };
   }
 }

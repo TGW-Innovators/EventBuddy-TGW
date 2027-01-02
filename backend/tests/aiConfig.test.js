@@ -1,10 +1,15 @@
 const { test, describe } = require("node:test");
 const assert = require("node:assert");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const {
   AI_MAX_TOKENS,
+  DEFAULT_AI_MAX_TOKENS,
+  MAX_AI_MAX_TOKENS,
   DEFAULT_SHORTLIST_BATCH_SIZE,
   MAX_SHORTLIST_BATCH_SIZE,
   getMaxTokens,
+  validateMaxTokens,
   validateShortlistBatchSize,
 } = require("../utils/aiConfig");
 
@@ -55,5 +60,81 @@ describe("AI_SHORTLIST_BATCH_SIZE validation (#314)", () => {
         /Invalid AI_SHORTLIST_BATCH_SIZE value.*1.*20/
       );
     }
+  });
+});
+
+describe("AI_MAX_TOKENS validation (#376)", () => {
+  test("defaults to 2048 when unset, null, empty, or whitespace", () => {
+    assert.strictEqual(validateMaxTokens(undefined), DEFAULT_AI_MAX_TOKENS);
+    assert.strictEqual(validateMaxTokens(null), DEFAULT_AI_MAX_TOKENS);
+    assert.strictEqual(validateMaxTokens(""), DEFAULT_AI_MAX_TOKENS);
+    assert.strictEqual(validateMaxTokens("   "), DEFAULT_AI_MAX_TOKENS);
+  });
+
+  test("accepts valid positive safe integers within bounds", () => {
+    assert.strictEqual(validateMaxTokens("1"), 1);
+    assert.strictEqual(validateMaxTokens(1), 1);
+    assert.strictEqual(validateMaxTokens(" 4096 "), 4096);
+    assert.strictEqual(validateMaxTokens(2048), 2048);
+    assert.strictEqual(validateMaxTokens(String(MAX_AI_MAX_TOKENS)), MAX_AI_MAX_TOKENS);
+    assert.strictEqual(validateMaxTokens(MAX_AI_MAX_TOKENS), MAX_AI_MAX_TOKENS);
+  });
+
+  test("rejects zero, negative, fractional, malformed, unsafe, non-primitive, and over-limit values", () => {
+    const invalidValues = [
+      "0",
+      0,
+      "-1",
+      -1,
+      "-2048",
+      "1.5",
+      1.5,
+      "2048.0",
+      "2048abc",
+      "abc",
+      "1e3",
+      "NaN",
+      NaN,
+      "Infinity",
+      Infinity,
+      -Infinity,
+      "9007199254740993",
+      Number.MAX_SAFE_INTEGER + 1,
+      String(MAX_AI_MAX_TOKENS + 1),
+      MAX_AI_MAX_TOKENS + 1,
+      true,
+      false,
+      [2048],
+      {},
+    ];
+
+    for (const bad of invalidValues) {
+      assert.throws(
+        () => validateMaxTokens(bad),
+        new RegExp(`Invalid AI_MAX_TOKENS value.*1.*${MAX_AI_MAX_TOKENS}`),
+        `Expected ${String(bad)} to throw`
+      );
+    }
+  });
+
+  test("fails fast on module load when AI_MAX_TOKENS env var is invalid and loads valid values", () => {
+    const modulePath = path.resolve(__dirname, "../utils/aiConfig.js");
+
+    assert.throws(() => {
+      execFileSync(process.execPath, ["-e", `require(${JSON.stringify(modulePath)})`], {
+        env: { ...process.env, AI_MAX_TOKENS: "-1" },
+        stdio: "pipe",
+      });
+    }, /Invalid AI_MAX_TOKENS value/);
+
+    const resolved = execFileSync(
+      process.execPath,
+      ["-e", `console.log(require(${JSON.stringify(modulePath)}).AI_MAX_TOKENS)`],
+      {
+        env: { ...process.env, AI_MAX_TOKENS: "4096" },
+        encoding: "utf8",
+      }
+    ).trim();
+    assert.strictEqual(resolved, "4096");
   });
 });

@@ -329,7 +329,7 @@ describe("Editing scheduled emails against MongoDB (#322)", {
       assert.ok([200, 409].includes(response.status), JSON.stringify(response.body));
       assert.equal(dispatch.claimed, true);
       const expected = response.status === 200 ? corrected : original;
-      assert.deepEqual(delivered, [expected]);
+      assert.deepEqual(delivered, [{ ...expected, allowUnsubscribe: true }]);
       assert.equal(saved.status, "sent");
       assert.equal(saved.subject, expected.subject);
       assert.equal(saved.htmlContent, expected.html);

@@ -386,4 +386,17 @@ describe("Round maxParticipants enforcement on submissions", () => {
     assert.equal(store.roundState.acceptedParticipantCount, 0);
     assert.equal(deleteCalls.length, 1);
   });
+
+  test("reserveRoundSeats rejects missing roundId and non-positive or non-integer seats", async (t) => {
+    const { store } = setupSubmissionMocks(t, { maxParticipants: 5 });
+
+    assert.equal(await reserveRoundSeats(null, 1), null);
+    assert.equal(await reserveRoundSeats("", 1), null);
+    assert.equal(await reserveRoundSeats(ROUND_ID, 0), null);
+    assert.equal(await reserveRoundSeats(ROUND_ID, -2), null);
+    assert.equal(await reserveRoundSeats(ROUND_ID, 1.5), null);
+    assert.equal(await reserveRoundSeats(ROUND_ID, Number.NaN), null);
+    assert.equal(await reserveRoundSeats(ROUND_ID, 0, { _id: ROUND_ID, maxParticipants: null }), null);
+    assert.equal(store.roundState.acceptedParticipantCount, null);
+  });
 });

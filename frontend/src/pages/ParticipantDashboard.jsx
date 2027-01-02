@@ -13,6 +13,11 @@ import {
 import Navbar from "../components/layout/Navbar";
 import RecommendedEvents from "../components/features/RecommendedEvents";
 import StatusBadge from "../components/ui/StatusBadge";
+import {
+  SUBMISSIONS_PAGE_SIZE,
+  mergePaginatedSubmissions,
+  extractSubmissionsPagination,
+} from "../utils/submissionPagination";
 
 const BADGES = [
   { id: "pioneer", name: "Early Pioneer", description: "Joined EventBuddy OS beta cohort", icon: "🚀", earned: true },
@@ -33,11 +38,16 @@ const ParticipantDashboard = () => {
   const [regHasMore, setRegHasMore] = useState(false);
   const [isLoadingMoreRegs, setIsLoadingMoreRegs] = useState(false);
   const [submissions, setSubmissions] = useState([]);
+  const [subPage, setSubPage] = useState(1);
+  const [subTotalCount, setSubTotalCount] = useState(0);
+  const [subHasMore, setSubHasMore] = useState(false);
+  const [isLoadingMoreSubs, setIsLoadingMoreSubs] = useState(false);
   const [publicEvents, setPublicEvents] = useState([]);
   const [announcements, setAnnouncements] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState("overview"); // "overview" | "registrations" | "submissions" | "teams"
   const [searchQuery, setSearchQuery] = useState("");
+  const [confirmingOffer, setConfirmingOffer] = useState(null);
 
   useEffect(() => {
     fetchAll();
@@ -48,7 +58,7 @@ const ParticipantDashboard = () => {
     try {
       const [regRes, subRes, evtRes] = await Promise.allSettled([
         api.get("/registrations/my-registrations", { params: { page: 1, limit: 10 } }),
-        api.get("/submissions/my-submissions"),
+        api.get("/submissions/my-submissions", { params: { page: 1, limit: SUBMISSIONS_PAGE_SIZE } }),
         api.get("/events"),
       ]);
 
@@ -61,7 +71,11 @@ const ParticipantDashboard = () => {
         setRegHasMore(Boolean(regData.hasMore));
       }
       if (subRes.status === "fulfilled" && subRes.value.data.success) {
-        setSubmissions(subRes.value.data.submissions || []);
+        const subMeta = extractSubmissionsPagination(subRes.value.data, 1);
+        setSubmissions(subMeta.items);
+        setSubPage(subMeta.currentPage);
+        setSubTotalCount(subMeta.totalCount);
+        setSubHasMore(subMeta.hasMore);
       }
       if (evtRes.status === "fulfilled" && evtRes.value.data.success) {
         setPublicEvents(evtRes.value.data.events || []);
@@ -70,6 +84,23 @@ const ParticipantDashboard = () => {
       toast.error("Failed to load participant dashboard data.");
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const confirmOffer = async (eventId) => {
+    if (confirmingOffer) return;
+    setConfirmingOffer(eventId);
+    try {
+      const { data } = await api.get(`/registrations/event/${eventId}/promotion-offer`);
+      if (!data.success || !data.token) throw new Error("Offer unavailable");
+      const result = await api.post(`/registrations/event/${eventId}/confirm-promotion`, { token: data.token });
+      if (!result.data.success) throw new Error("Confirmation failed");
+      toast.success("Your reserved seat is confirmed.");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Unable to confirm offer. Please refresh and try again.");
+    } finally {
+      await fetchAll();
+      setConfirmingOffer(null);
     }
   };
 
@@ -118,6 +149,32 @@ const ParticipantDashboard = () => {
     }
   };
 
+  const handleLoadMoreSubmissions = async () => {
+    if (isLoadingMoreSubs || !subHasMore) return;
+    setIsLoadingMoreSubs(true);
+    try {
+      const nextPage = subPage + 1;
+      const res = await api.get("/submissions/my-submissions", {
+        params: { page: nextPage, limit: SUBMISSIONS_PAGE_SIZE },
+      });
+      if (res.data?.success) {
+        const subMeta = extractSubmissionsPagination(
+          res.data,
+          nextPage,
+          submissions.length + (res.data.submissions?.length || 0)
+        );
+        setSubmissions((prev) => mergePaginatedSubmissions(prev, subMeta.items));
+        setSubPage(subMeta.currentPage);
+        setSubTotalCount(subMeta.totalCount);
+        setSubHasMore(subMeta.hasMore);
+      }
+    } catch (err) {
+      toast.error("Failed to load more submissions.");
+    } finally {
+      setIsLoadingMoreSubs(false);
+    }
+  };
+
   const handleDeleteSubmission = async (submissionId) => {
     if (!window.confirm("Delete this submission? The uploaded deliverable will be permanently removed.")) return;
     try {
@@ -125,6 +182,7 @@ const ParticipantDashboard = () => {
       if (res.data?.success) {
         toast.success(res.data.message);
         setSubmissions((prev) => prev.filter((s) => s._id !== submissionId));
+        setSubTotalCount((prev) => Math.max(0, prev - 1));
       }
     } catch (err) {
       toast.error(err.response?.data?.message || "Deletion failed.");
@@ -153,6 +211,17 @@ const ParticipantDashboard = () => {
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-24 pb-16 relative z-10">
         
+        {registrations.filter(r => r.status === "offered" && r.event?._id).map(r => (
+          <section key={r._id} className="glass-card border border-amber-400/40 rounded-xl p-4 mb-4" aria-label="Waitlist promotion offer">
+            <h2 className="font-bold text-amber-300">Reserved seat offer: {r.event.title || r.event.name || "Event"}</h2>
+            <p className="text-sm text-slate-200">Confirm your reservation before {r.promotionExpiresAt ? new Date(r.promotionExpiresAt).toLocaleString() : "the offer expires"}.</p>
+            <button type="button" disabled={confirmingOffer !== null || (r.promotionExpiresAt && new Date(r.promotionExpiresAt).getTime() <= Date.now())}
+              onClick={() => confirmOffer(r.event._id)}
+              className="mt-3 rounded-lg bg-secondary px-4 py-2 font-semibold text-slate-950 disabled:opacity-50">
+              {confirmingOffer === r.event._id ? "Confirming…" : "Confirm reserved seat"}
+            </button>
+          </section>
+        ))}
         {/* 3-Column Command Center Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           
@@ -208,7 +277,7 @@ const ParticipantDashboard = () => {
                   <div className="text-[9px] uppercase font-bold text-slate-500">Joined</div>
                 </div>
                 <div className="p-2 rounded-xl bg-white/[0.02] border border-white/5">
-                  <div className="text-base font-black text-secondary">{submissions.length}</div>
+                  <div className="text-base font-black text-secondary">{subTotalCount || submissions.length}</div>
                   <div className="text-[9px] uppercase font-bold text-slate-500">Submits</div>
                 </div>
                 <div className="p-2 rounded-xl bg-white/[0.02] border border-white/5">
@@ -491,7 +560,7 @@ const ParticipantDashboard = () => {
               <div className="space-y-4">
                 <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
                   <FileText className="h-4 w-4 text-primary" />
-                  <span>My Project Deliverables ({submissions.length})</span>
+                  <span>My Project Deliverables ({subTotalCount || submissions.length})</span>
                 </h3>
 
                 {submissions.length === 0 ? (
@@ -537,6 +606,23 @@ const ParticipantDashboard = () => {
                         </div>
                       </div>
                     ))}
+                    {subTotalCount > submissions.length && (
+                      <div className="flex items-center justify-between pt-2">
+                        <span className="text-xs text-slate-400">
+                          Showing {submissions.length} of {subTotalCount} submissions
+                        </span>
+                        {subHasMore && (
+                          <button
+                            type="button"
+                            onClick={handleLoadMoreSubmissions}
+                            disabled={isLoadingMoreSubs}
+                            className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white transition-all disabled:opacity-50"
+                          >
+                            {isLoadingMoreSubs ? "Loading..." : "Load More Submissions"}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -583,6 +669,23 @@ const ParticipantDashboard = () => {
                         </div>
                       </div>
                     ))}
+                    {subTotalCount > submissions.length && (
+                      <div className="flex items-center justify-between pt-2">
+                        <span className="text-xs text-slate-400">
+                          Showing {submissions.length} of {subTotalCount} submissions
+                        </span>
+                        {subHasMore && (
+                          <button
+                            type="button"
+                            onClick={handleLoadMoreSubmissions}
+                            disabled={isLoadingMoreSubs}
+                            className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white transition-all disabled:opacity-50"
+                          >
+                            {isLoadingMoreSubs ? "Loading..." : "Load More Submissions"}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

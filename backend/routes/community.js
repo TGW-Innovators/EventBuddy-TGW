@@ -9,6 +9,7 @@ const Registration = require("../models/Registration");
 const { protect } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyCommunityChannelAccess } = require("../socket");
+const { parseStrictDate } = require("../utils/roundDates");
 
 const DEFAULT_MESSAGE_LIMIT = 50;
 const MAX_MESSAGE_LIMIT = 100;
@@ -193,9 +194,9 @@ const verifyCommunityEventAccess = async (event, user) => {
     event: event._id,
     $or: [
       { participant: user._id },
-      { "teamMembers.user": user._id },
+      { teamMembers: { $elemMatch: { user: user._id, status: "accepted" } } },
       ...(user.email
-        ? [{ "teamMembers.email": user.email.toLowerCase() }]
+        ? [{ teamMembers: { $elemMatch: { user: null, email: user.email.toLowerCase(), status: "accepted" } } }]
         : []),
     ],
     status: "registered",
@@ -364,6 +365,107 @@ router.get(
           nextCursor,
         },
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/community/:communityId/channel/:channelId/messages/pinned
+// @desc    Read the channel's pinned messages independently of chat pagination.
+router.get(
+  "/:communityId/channel/:channelId/messages/pinned",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId } = req.params;
+      if (!mongoose.isObjectIdOrHexString(communityId)) {
+        return next(new AppError("Invalid community ID.", 400));
+      }
+      const access = await verifyCommunityChannelAccess(communityId, channelId, req.user);
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
+      const messages = await Message.find({
+        community: access.community._id,
+        channel: channelId,
+        isPinned: true,
+      })
+        .populate("sender", "name avatar role")
+        .sort({ createdAt: -1, _id: -1 });
+
+      res.status(200).json({
+        success: true,
+        messages,
+        canManagePins: canManageMessagePins(access),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+function canManageMessagePins(access) {
+  return ["admin", "organizer", "moderator"].includes(access.role);
+}
+
+// @route   PATCH /api/community/:communityId/channel/:channelId/messages/:messageId/pin
+// @desc    Set (rather than toggle) pin state. No per-channel pin cap is imposed.
+router.patch(
+  "/:communityId/channel/:channelId/messages/:messageId/pin",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId, messageId } = req.params;
+      const { isPinned } = req.body || {};
+      if (!mongoose.isObjectIdOrHexString(communityId) ||
+          !mongoose.isObjectIdOrHexString(messageId)) {
+        return next(new AppError("Invalid community or message ID.", 400));
+      }
+      if (typeof isPinned !== "boolean") {
+        return next(new AppError("isPinned must be a boolean.", 400));
+      }
+
+      const access = await verifyCommunityChannelAccess(communityId, channelId, req.user);
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+      if (!canManageMessagePins(access)) {
+        return next(new AppError("Only organizers, moderators and administrators can manage message pins.", 403));
+      }
+
+      // Scope the atomic update to the requested channel and community, never
+      // a message ID alone. Other fields (including createdAt) are unchanged.
+      const message = await Message.findOneAndUpdate(
+        { _id: messageId, community: access.community._id, channel: channelId },
+        { $set: { isPinned } },
+        { new: true }
+      );
+      if (!message) {
+        return next(new AppError("Message not found in this channel.", 404));
+      }
+
+      const change = {
+        communityId: String(access.community._id),
+        channelId,
+        messageId: String(message._id),
+        isPinned: message.isPinned,
+      };
+
+      // Only notify the authorized channel room. The payload contains no
+      // message content or user details. REST remains authoritative.
+      try {
+        const { getIO } = require("../socket");
+        const io = getIO();
+        if (io) {
+          io.to(`channel_${change.communityId}_${channelId}`).emit("message_pin_changed", change);
+        }
+      } catch (err) {
+        console.error("Socket message pin emit error:", err);
+      }
+
+      res.status(200).json({ success: true, ...change });
     } catch (err) {
       next(err);
     }
@@ -549,6 +651,7 @@ router.get(
       const polls = await Poll.find({
         community: communityId,
         channel: channelId,
+        archivedAt: null,
       })
         .populate("creator", "name avatar role")
         .sort({ createdAt: -1 });
@@ -568,49 +671,17 @@ const MAX_POLL_OPTIONS = 10;
 const MAX_POLL_QUESTION_LENGTH = 300;
 const MAX_POLL_OPTION_LENGTH = 100;
 
-function parseStrictDate(raw) {
-  if (raw instanceof Date) {
-    return Number.isNaN(raw.getTime()) ? null : new Date(raw.getTime());
-  }
-  if (typeof raw !== "string") return null;
-
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  const isoMatch =
-    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.exec(
-      trimmed
-    );
-  if (!isoMatch) return null;
-
-  const year = Number(isoMatch[1]);
-  const month = Number(isoMatch[2]);
-  const day = Number(isoMatch[3]);
-  const check = new Date(Date.UTC(year, month - 1, day));
-  if (
-    check.getUTCFullYear() !== year ||
-    check.getUTCMonth() !== month - 1 ||
-    check.getUTCDate() !== day
-  ) {
-    return null;
-  }
-
-  if (isoMatch[4] !== undefined) {
-    const hour = Number(isoMatch[4]);
-    const minute = Number(isoMatch[5]);
-    const second = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
-    if (hour > 23 || minute > 59 || second > 59) return null;
-  }
-
-  const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
 /**
  * Validate and normalize poll creation payload.
  * Returns { error } on invalid input or { question, options, expiresAt } on success.
+ * `expiresAt` uses the shared strict date parser: date-only values are UTC
+ * midnight, while date-time values must carry `Z` or an explicit UTC offset
+ * so the stored instant never depends on the server's local timezone.
  */
-function validatePollPayload({ question, options, expiresAt }) {
+function validatePollPayload(
+  { question, options, expiresAt },
+  { now = Date.now() } = {}
+) {
   if (typeof question !== "string" || !question.trim()) {
     return { error: "Poll question is required." };
   }
@@ -655,7 +726,14 @@ function validatePollPayload({ question, options, expiresAt }) {
   if (expiresAt !== undefined && expiresAt !== null && expiresAt !== "") {
     const candidate = parseStrictDate(expiresAt);
     if (!candidate) {
-      return { error: "Invalid expiresAt: must be a valid date." };
+      return {
+        error:
+          "Invalid expiresAt: must be a valid date; date-time values must include Z or an explicit UTC offset.",
+      };
+    }
+    const referenceNow = now instanceof Date ? now.getTime() : now;
+    if (candidate.getTime() <= referenceNow) {
+      return { error: "Invalid expiresAt: must be in the future." };
     }
     parsedExpiresAt = candidate;
   }
@@ -686,7 +764,11 @@ router.post(
         return next(new AppError(access.reason, access.status || 403));
       }
 
-      const validated = validatePollPayload({ question, options, expiresAt });
+      const requestNow = Date.now();
+      const validated = validatePollPayload(
+        { question, options, expiresAt },
+        { now: requestNow }
+      );
       if (validated.error) {
         return next(new AppError(validated.error, 400));
       }
@@ -749,6 +831,191 @@ router.post(
   }
 );
 
+function canManagePoll(poll, access, user) {
+  if (["admin", "organizer", "moderator"].includes(access.role)) {
+    return true;
+  }
+  const creatorId = poll.creator?._id || poll.creator;
+  return Boolean(creatorId && user?._id && String(creatorId) === String(user._id));
+}
+
+// @route   POST /api/community/polls/:pollId/close
+// @desc    Explicitly close a poll early (creator, moderator, organizer, or admin; idempotent)
+router.post("/polls/:pollId/close", protect, async (req, res, next) => {
+  try {
+    const { pollId } = req.params;
+    const poll = await Poll.findById(pollId);
+    if (!poll || poll.archivedAt) {
+      return next(new AppError("Poll not found.", 404));
+    }
+
+    const access = await verifyCommunityChannelAccess(
+      poll.community,
+      poll.channel,
+      req.user
+    );
+    if (!access.allowed) {
+      return next(new AppError(access.reason, access.status || 403));
+    }
+    if (!canManagePoll(poll, access, req.user)) {
+      return next(
+        new AppError(
+          "Forbidden: Only the poll creator, moderators, organizers, or admins can close this poll.",
+          403
+        )
+      );
+    }
+
+    const updatedPoll = await Poll.findOneAndUpdate(
+      {
+        _id: poll._id,
+        community: poll.community,
+        channel: poll.channel,
+        isClosed: false,
+        archivedAt: null,
+      },
+      {
+        $set: {
+          isClosed: true,
+          closedAt: new Date(),
+          closedBy: req.user._id,
+        },
+      },
+      { new: true }
+    );
+
+    if (!updatedPoll) {
+      const current = await Poll.findById(poll._id);
+      if (!current || current.archivedAt) {
+        return next(new AppError("Poll not found.", 404));
+      }
+      await current.populate("creator", "name avatar role");
+      return res.status(200).json({
+        success: true,
+        alreadyClosed: true,
+        poll: serializePoll(current),
+      });
+    }
+
+    await updatedPoll.populate("creator", "name avatar role");
+    const serialized = serializePoll(updatedPoll);
+
+    try {
+      const { getIO } = require("../socket");
+      const io = getIO();
+      if (io) {
+        io.to(`channel_${updatedPoll.community}_${updatedPoll.channel}`).emit(
+          "poll_closed",
+          serialized
+        );
+      }
+    } catch (sErr) {
+      console.error("Socket poll close emit error:", sErr);
+    }
+
+    res.status(200).json({
+      success: true,
+      alreadyClosed: false,
+      poll: serialized,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   DELETE /api/community/polls/:pollId
+// @desc    Delete an unvoted poll or archive a poll with votes to preserve history
+router.delete("/polls/:pollId", protect, async (req, res, next) => {
+  try {
+    const { pollId } = req.params;
+    const poll = await Poll.findById(pollId);
+    if (!poll || poll.archivedAt) {
+      return next(new AppError("Poll not found.", 404));
+    }
+
+    const access = await verifyCommunityChannelAccess(
+      poll.community,
+      poll.channel,
+      req.user
+    );
+    if (!access.allowed) {
+      return next(new AppError(access.reason, access.status || 403));
+    }
+    if (!canManagePoll(poll, access, req.user)) {
+      return next(
+        new AppError(
+          "Forbidden: Only the poll creator, moderators, organizers, or admins can remove this poll.",
+          403
+        )
+      );
+    }
+
+    // Hard-delete atomically only when zero votes exist; otherwise soft-archive
+    // so result history is never lost even under a concurrent vote.
+    const deleted = await Poll.deleteOne({
+      _id: poll._id,
+      community: poll.community,
+      channel: poll.channel,
+      "options.votes.0": { $exists: false },
+    });
+
+    const emitRemoved = (action) => {
+      try {
+        const { getIO } = require("../socket");
+        const io = getIO();
+        if (io) {
+          io.to(`channel_${poll.community}_${poll.channel}`).emit("poll_removed", {
+            pollId: String(poll._id),
+            action,
+          });
+        }
+      } catch (sErr) {
+        console.error("Socket poll remove emit error:", sErr);
+      }
+    };
+
+    if (deleted.deletedCount > 0) {
+      emitRemoved("deleted");
+      return res.status(200).json({
+        success: true,
+        action: "deleted",
+        pollId: String(poll._id),
+      });
+    }
+
+    const archived = await Poll.findOneAndUpdate(
+      {
+        _id: poll._id,
+        community: poll.community,
+        channel: poll.channel,
+        archivedAt: null,
+      },
+      {
+        $set: {
+          isClosed: true,
+          archivedAt: new Date(),
+          closedAt: poll.closedAt || new Date(),
+          closedBy: poll.closedBy || req.user._id,
+        },
+      },
+      { new: true }
+    );
+    if (!archived) {
+      return next(new AppError("Poll not found.", 404));
+    }
+
+    await archived.populate("creator", "name avatar role");
+    emitRemoved("archived");
+    res.status(200).json({
+      success: true,
+      action: "archived",
+      poll: serializePoll(archived),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // @route   POST /api/community/polls/:pollId/vote
 // @desc    Vote on a poll option (Authorized community members only)
 router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
@@ -759,7 +1026,7 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     if (typeof optionId !== "string" || !optionId.trim()) return next(new AppError("Option ID is required.", 400));
 
     const poll = await Poll.findById(pollId);
-    if (!poll) return next(new AppError("Poll not found.", 404));
+    if (!poll || poll.archivedAt) return next(new AppError("Poll not found.", 404));
 
     // Verify user authorization for this community and channel
     const access = await verifyCommunityChannelAccess(
@@ -809,5 +1076,7 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     next(err);
   }
 });
+
+router.validatePollPayload = validatePollPayload;
 
 module.exports = router;
