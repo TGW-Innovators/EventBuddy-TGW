@@ -10,6 +10,12 @@ const {
   queueAnnouncementEmailDelivery,
   resolveAnnouncementEmailConcurrency,
 } = require("../utils/announcementEmailSender");
+const {
+  ANNOUNCEMENT_SORT,
+  announcementsAfterCursor,
+  buildAnnouncementPage,
+  parseAnnouncementPageQuery,
+} = require("../utils/announcementPagination");
 
 /**
  * Determines which announcement audiences a user is authorized to see for an event:
@@ -56,9 +62,9 @@ const getAnnouncementAudiencesForUser = async (event, user) => {
       event: event._id,
       $or: [
         { participant: authUser._id },
-        { "teamMembers.user": authUser._id },
+        { teamMembers: { $elemMatch: { user: authUser._id, status: "accepted" } } },
         ...(authUser.email
-          ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+          ? [{ teamMembers: { $elemMatch: { user: null, email: authUser.email.toLowerCase(), status: "accepted" } } }]
           : []),
       ],
       status: "registered",
@@ -179,10 +185,15 @@ const getAnnouncementRoom = (eventId, visibleTo) =>
     : `event_${eventId}_public`;
 
 // @route   GET /api/announcements/event/:eventId
-// @desc    Get announcements for an event, strictly filtered by user's audience qualification
+// @desc    Get one page of announcements for an event, pinned first then newest first,
+//          strictly filtered by user's audience qualification
+// @query   limit (default 20, max 50), cursor (pagination.nextCursor of the previous page)
 router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
   try {
     const { eventId } = req.params;
+    const page = parseAnnouncementPageQuery(req.query);
+    if (page.error) return next(new AppError(page.error, 400));
+
     const event = await Event.findById(eventId).select(
       "_id organizer visibility status judges"
     );
@@ -252,14 +263,18 @@ router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
       req.user
     );
 
-    const announcements = await Announcement.find({
+    const rows = await Announcement.find({
       event: eventId,
       visibleTo: { $in: allowedAudiences },
+      ...announcementsAfterCursor(page.cursor),
     })
       .populate("author", "name avatar role")
-      .sort({ isPinned: -1, createdAt: -1 });
+      .sort(ANNOUNCEMENT_SORT)
+      .limit(page.limit + 1);
 
-    res.status(200).json({ success: true, announcements });
+    res
+      .status(200)
+      .json({ success: true, ...buildAnnouncementPage(rows, page.limit) });
   } catch (err) {
     next(err);
   }

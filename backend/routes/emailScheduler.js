@@ -344,7 +344,7 @@ function createEmailSchedulerRouter(options = {}) {
 
         const processedEmail = result.scheduledEmail;
         const message = result.noRecipients
-          ? "No recipients were found for the selected audience, so nothing was sent."
+          ? processedEmail?.errorLog || "No recipients were found for the selected audience, so nothing was sent."
           : "Email processing " + (result.completed ? "finished. " : "is continuing. ") +
             (processedEmail ? processedEmail.sentCount : 0) + " delivered, " +
             (processedEmail ? processedEmail.failedCount : 0) + " failed.";

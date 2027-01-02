@@ -166,10 +166,12 @@ Authorization: Bearer <organizer-or-admin-token>
 }
 ```
 
-The event owner check is applied (admins are allowed). The service sends submission summaries and available AI scores to the AI provider in batches. The default batch size is five submissions and can be changed with `AI_SHORTLIST_BATCH_SIZE`. The response includes `matchedCount`, a generated `rationale`, and the matched `shortlisted` submissions.
+The event owner check is applied (admins are allowed). Only successfully screened submissions with valid scores and processing timestamps are eligible. The service sends their summaries and AI scores to the AI provider in batches. The default batch size is five submissions and can be changed with `AI_SHORTLIST_BATCH_SIZE`. The response includes `matchedCount`, a generated `rationale` (at most 2,000 characters), and the matched `shortlisted` submissions.
 
 - With `updateStatus: false` or when omitted, the endpoint returns AI-selected matches without changing submission statuses.
-- With a truthy `updateStatus`, matched submissions are set to `status: "shortlisted"` and `shortlistStatus: "shortlisted"`; every other submission for that event is set to `status: "rejected"` and `shortlistStatus: "rejected"`.
+- With a truthy `updateStatus`, matched submissions are set to `status: "shortlisted"` and `shortlistStatus: "shortlisted"`; unmatched eligible submissions are set to `status: "rejected"` and `shortlistStatus: "rejected"`. Ineligible submissions are not changed.
+
+Each provider response must be a JSON object with a `shortlistedIds` array of 24-character hexadecimal identifier strings and a string `rationale`. IDs are normalized to lowercase, deduplicated, and filtered to the candidates in the current batch. An explicit empty array is valid. Missing or malformed fields, invalid identifier types or formats, malformed JSON, and nonempty selections containing only unknown IDs return HTTP `502` with `Invalid AI shortlist response. Please try again.` No submission statuses are updated unless every batch returns a usable response.
 
 Review the proposed matches and rationale before enabling status updates. The model's selection is not a guaranteed ranking or an independently validated eligibility decision.
 

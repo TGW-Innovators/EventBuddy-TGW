@@ -653,9 +653,9 @@ router.get("/:id", async (req, res, next) => {
             event: event._id,
             $or: [
               { participant: verifiedViewer._id },
-              { "teamMembers.user": verifiedViewer._id },
+              { teamMembers: { $elemMatch: { user: verifiedViewer._id, status: "accepted" } } },
               ...(verifiedViewer.email
-                ? [{ "teamMembers.email": verifiedViewer.email.toLowerCase() }]
+                ? [{ teamMembers: { $elemMatch: { user: null, email: verifiedViewer.email.toLowerCase(), status: "accepted" } } }]
                 : []),
             ],
             status: "registered",

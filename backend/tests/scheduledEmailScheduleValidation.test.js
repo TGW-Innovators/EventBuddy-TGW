@@ -330,6 +330,29 @@ describe("Scheduled email scheduledAt validation (#377)", () => {
   });
 
   describe("POST /api/email-scheduler/:id/send-now", () => {
+    test("reports when every selected recipient opted out", async (t) => {
+      const token = mockAuthAndEvent(t);
+      t.mock.method(ScheduledEmail, "findById", async () => buildStoredScheduledEmail());
+      const errorLog = "All selected recipients opted out of optional emails.";
+      const router = createEmailSchedulerRouter({
+        dispatchScheduledEmail: async () => ({
+          claimed: true,
+          completed: true,
+          noRecipients: true,
+          scheduledEmail: { status: "no_recipients", errorLog },
+        }),
+      });
+
+      const res = await invokeRouter(router, token, {
+        method: "POST",
+        url: `/${EMAIL_ID}/send-now`,
+      });
+
+      assert.equal(res.status, 200);
+      assert.equal(res.data.message, errorLog);
+      assert.equal(res.data.scheduledEmail.status, "no_recipients");
+    });
+
     test("remains the explicit immediate-dispatch route", async (t) => {
       const token = mockAuthAndEvent(t);
       const stored = buildStoredScheduledEmail({

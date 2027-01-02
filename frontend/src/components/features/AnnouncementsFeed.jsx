@@ -10,7 +10,9 @@ import {
   getAnnouncementEditValues,
   getAnnouncementMutationErrorMessage,
   mergeLiveAnnouncement,
+  getNextAnnouncementCursor,
   mergeFetchedAnnouncements,
+  mergeOlderAnnouncements,
   subscribeToEventAnnouncements,
   subscribeToEventAnnouncementChanges,
   validateAnnouncementForm,
@@ -25,6 +27,14 @@ const AnnouncementsFeed = ({ eventId, isOrganizer, socket, currentUser }) => {
   const [loading, setLoading] = useState(true);
   // Live announcements received while a REST fetch is in flight (null when idle)
   const liveArrivalsRef = useRef(null);
+
+  // Cursor for the next page of older announcements (null when all are loaded)
+  const [nextCursor, setNextCursor] = useState(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  // Changes with every first-page load, so a slower response to an earlier one is ignored
+  const feedVersionRef = useRef(0);
+  // Announcements deleted while older history is being fetched
+  const deletedIdsRef = useRef(new Set());
 
   // Form state (shared by create and edit modes)
   const [title, setTitle] = useState(DEFAULT_ANNOUNCEMENT_FORM.title);
@@ -69,20 +79,57 @@ const AnnouncementsFeed = ({ eventId, isOrganizer, socket, currentUser }) => {
       return;
     }
 
+    const version = ++feedVersionRef.current;
     try {
       setLoading(true);
+      setLoadingOlder(false);
+      setNextCursor(null);
       liveArrivalsRef.current = [];
       const { data } = await api.get(`/announcements/event/${eventId}`);
+      if (version !== feedVersionRef.current) return;
       const fetched = data.announcements || (Array.isArray(data) ? data : []);
       setAnnouncements(mergeFetchedAnnouncements(fetched, liveArrivalsRef.current));
+      setNextCursor(getNextAnnouncementCursor(data));
     } catch (error) {
+      if (version !== feedVersionRef.current) return;
       console.error('Error fetching announcements:', error);
       toast.error('Failed to load announcements');
     } finally {
-      liveArrivalsRef.current = null;
-      setLoading(false);
+      if (version === feedVersionRef.current) {
+        liveArrivalsRef.current = null;
+        setLoading(false);
+      }
     }
   }, [eventId]);
+
+  const loadOlderAnnouncements = async () => {
+    const version = feedVersionRef.current;
+    setLoadingOlder(true);
+    deletedIdsRef.current = new Set();
+    try {
+      const { data } = await api.get(`/announcements/event/${eventId}`, {
+        params: { cursor: nextCursor },
+      });
+      if (version !== feedVersionRef.current) return;
+      const deletedIds = deletedIdsRef.current;
+      setAnnouncements((current) =>
+        mergeOlderAnnouncements(current, data.announcements, deletedIds)
+      );
+      setNextCursor(getNextAnnouncementCursor(data));
+    } catch (error) {
+      if (version !== feedVersionRef.current) return;
+      console.error('Error fetching older announcements:', error);
+      toast.error('Failed to load older announcements');
+    } finally {
+      if (version === feedVersionRef.current) setLoadingOlder(false);
+    }
+  };
+
+  const removeAnnouncement = useCallback((deleted) => {
+    const id = deleted && typeof deleted === 'object' ? deleted._id : deleted;
+    if (id != null) deletedIdsRef.current.add(String(id));
+    setAnnouncements((current) => applyAnnouncementDelete(current, deleted));
+  }, []);
 
   useEffect(() => {
     fetchAnnouncements();
@@ -105,14 +152,14 @@ const AnnouncementsFeed = ({ eventId, isOrganizer, socket, currentUser }) => {
         setAnnouncements((current) => applyAnnouncementUpdate(current, announcement));
       },
       onDeleted: (payload) => {
-        setAnnouncements((current) => applyAnnouncementDelete(current, payload));
+        removeAnnouncement(payload);
         const deletedId = payload && typeof payload === 'object' ? payload._id : payload;
         if (editingIdRef.current && deletedId != null && String(deletedId) === editingIdRef.current) {
           resetForm();
         }
       },
     });
-  }, [socket, eventId, resetForm]);
+  }, [socket, eventId, resetForm, removeAnnouncement]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -164,7 +211,7 @@ const AnnouncementsFeed = ({ eventId, isOrganizer, socket, currentUser }) => {
 
     setSubmitting(true);
     try {
-      await api.post(`/announcements/event/${eventId}`, {
+      const { data } = await api.post(`/announcements/event/${eventId}`, {
         ...validation.payload,
         sendEmail,
       });
@@ -172,8 +219,12 @@ const AnnouncementsFeed = ({ eventId, isOrganizer, socket, currentUser }) => {
       toast.success('Announcement posted successfully');
       resetForm();
 
-      // Refresh list
-      fetchAnnouncements();
+      // Add it in place, so older announcements already loaded stay on screen
+      if (data?.announcement) {
+        setAnnouncements((current) => mergeLiveAnnouncement(current, data.announcement));
+      } else {
+        fetchAnnouncements();
+      }
     } catch (error) {
       console.error('Error posting announcement:', error);
       const message = getAnnouncementMutationErrorMessage(
@@ -196,7 +247,7 @@ const AnnouncementsFeed = ({ eventId, isOrganizer, socket, currentUser }) => {
         resetForm();
       }
       toast.success('Announcement deleted');
-      fetchAnnouncements();
+      removeAnnouncement(id);
     } catch (error) {
       console.error('Error deleting announcement:', error);
       toast.error(
@@ -334,7 +385,7 @@ const AnnouncementsFeed = ({ eventId, isOrganizer, socket, currentUser }) => {
       <div className="space-y-4">
         {loading ? (
           <div className="text-center py-8 text-slate-400">Loading announcements...</div>
-        ) : announcements.length === 0 ? (
+        ) : announcements.length === 0 && !nextCursor ? (
           <div className="glass-card p-8 rounded-xl border border-white/5 text-center">
             <p className="text-slate-400">No announcements yet.</p>
           </div>
@@ -426,6 +477,19 @@ const AnnouncementsFeed = ({ eventId, isOrganizer, socket, currentUser }) => {
               </div>
             );
           })
+        )}
+
+        {!loading && nextCursor && (
+          <div className="text-center">
+            <button
+              type="button"
+              onClick={loadOlderAnnouncements}
+              disabled={loadingOlder}
+              className="bg-slate-800 hover:bg-slate-700 text-slate-200 px-4 py-2 rounded-lg font-medium transition-colors disabled:opacity-50 text-sm border border-slate-700"
+            >
+              {loadingOlder ? 'Loading older announcements...' : 'Load older announcements'}
+            </button>
+          </div>
         )}
       </div>
     </div>
