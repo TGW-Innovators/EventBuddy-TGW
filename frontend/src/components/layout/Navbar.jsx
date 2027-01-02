@@ -16,14 +16,23 @@ const Navbar = ({ onScrollToSection }) => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   const handleNavClick = (sectionId) => {
+    const wasMobileOpen = isMobileMenuOpen;
     setIsMobileMenuOpen(false);
     if (location.pathname !== "/") {
       navigate(`/#${sectionId}`);
     } else if (onScrollToSection) {
       onScrollToSection(sectionId);
     } else {
-      const el = document.getElementById(sectionId);
-      if (el) el.scrollIntoView({ behavior: "smooth" });
+      const scrollToTarget = () => {
+        const el = document.getElementById(sectionId);
+        if (el) el.scrollIntoView({ behavior: "smooth" });
+      };
+      if (wasMobileOpen) {
+        // Wait for the mobile drawer collapse animation (300ms) before scrolling
+        setTimeout(scrollToTarget, 320);
+      } else {
+        scrollToTarget();
+      }
     }
   };
 

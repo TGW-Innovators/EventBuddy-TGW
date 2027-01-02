@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import api from "../services/api";
 import { toast } from "react-hot-toast";
@@ -68,6 +68,7 @@ const TESTIMONIALS = [
 // ─── Main Component ──────────────────────────────────────────────────────────
 const LandingPage = () => {
   const { isAuthenticated, user } = useAuth();
+  const location = useLocation();
 
   const [events, setEvents] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -129,6 +130,16 @@ const LandingPage = () => {
       lenis.destroy();
     };
   }, []);
+
+  useEffect(() => {
+    if (!location.hash) return;
+    const targetId = location.hash.slice(1);
+    const timer = setTimeout(() => {
+      const el = document.getElementById(targetId);
+      if (el) el.scrollIntoView({ behavior: "smooth" });
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [location.hash]);
 
   const formatDate = (dateStr) => {
     if (!dateStr) return "TBD";

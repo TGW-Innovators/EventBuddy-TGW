@@ -164,6 +164,42 @@ await scenario("mobile navigation drawer shows 'Events' (not 'Teams') and target
   }
 });
 
+await scenario("mobile navigation drawer scrolls to #events after closing when onScrollToSection is omitted", async ({ host, root }) => {
+  const eventsSection = document.createElement("section");
+  eventsSection.id = "events";
+  let scrolledWith = null;
+  eventsSection.scrollIntoView = (opts) => {
+    scrolledWith = opts;
+  };
+  document.body.appendChild(eventsSection);
+
+  try {
+    renderNavbar(root);
+    const header = host.querySelector("header");
+    const mobileToggle = Array.from(header.querySelectorAll("button")).find((btn) =>
+      btn.className.includes("md:hidden")
+    );
+    if (!mobileToggle) throw new Error("Mobile menu toggle button not found");
+
+    mobileToggle.click();
+    await waitFor(() => header.querySelectorAll("nav").length >= 2, "mobile nav drawer to open");
+
+    const mobileNav = header.querySelectorAll("nav")[1];
+    const eventsBtn = Array.from(mobileNav.querySelectorAll("button")).find(
+      (b) => b.textContent.trim() === "Events"
+    );
+    if (!eventsBtn) throw new Error("Expected 'Events' button in mobile navigation");
+
+    eventsBtn.click();
+    await waitFor(
+      () => scrolledWith && scrolledWith.behavior === "smooth",
+      "mobile #events.scrollIntoView({ behavior: 'smooth' }) after drawer collapse"
+    );
+  } finally {
+    eventsSection.remove();
+  }
+});
+
 const output = document.createElement("pre");
 output.id = "navbar-test-results";
 output.textContent = JSON.stringify(results);
