@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const EventAudit = require("../models/EventAudit");
 
 const AUDIT_ACTIONS = Object.freeze({
@@ -123,18 +124,39 @@ async function recordEventAudit({
   after,
   fields = AUDIT_ALLOWLIST,
   timestamp = new Date(),
+  session,
 }) {
   if (!actorId || !eventId || !action) {
     throw new Error("Event audit requires actorId, eventId, and action.");
   }
 
-  return EventAudit.create({
+  const entry = {
     actor: actorId,
     event: eventId,
     action,
     timestamp,
     changes: buildFieldChanges(before, after, fields),
-  });
+  };
+
+  if (session) {
+    const [created] = await EventAudit.create([entry], { session });
+    return created;
+  }
+
+  return EventAudit.create(entry);
+}
+
+async function runWithEventAuditTransaction(work) {
+  const session = await mongoose.startSession();
+  try {
+    let result;
+    await session.withTransaction(async () => {
+      result = await work(session);
+    });
+    return result;
+  } finally {
+    await session.endSession();
+  }
 }
 
 module.exports = {
@@ -143,4 +165,5 @@ module.exports = {
   buildFieldChanges,
   sanitizeAuditValue,
   recordEventAudit,
+  runWithEventAuditTransaction,
 };
