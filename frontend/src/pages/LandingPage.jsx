@@ -24,6 +24,7 @@ const AnimatedStat = ({ end, suffix = "", prefix = "", decimals = 0, color = "te
   const started = useRef(false);
 
   useEffect(() => {
+    let timer = null;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting && !started.current) {
@@ -32,7 +33,7 @@ const AnimatedStat = ({ end, suffix = "", prefix = "", decimals = 0, color = "te
           const steps = 60;
           const increment = end / steps;
           let current = 0;
-          const timer = setInterval(() => {
+          timer = setInterval(() => {
             current += increment;
             if (current >= end) {
               setCount(end);
@@ -46,7 +47,10 @@ const AnimatedStat = ({ end, suffix = "", prefix = "", decimals = 0, color = "te
       { threshold: 0.5 }
     );
     if (ref.current) observer.observe(ref.current);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (timer) clearInterval(timer);
+    };
   }, [end]);
 
   return (
