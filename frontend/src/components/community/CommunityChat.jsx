@@ -9,6 +9,9 @@ import { getPollAvailability } from "../../utils/pollStatus.js";
 import { AuthContext } from "../../context/AuthContext";
 import { getSocket } from "../../services/socket";
 import { toast } from "react-hot-toast";
+import { useChannelPins } from "../../hooks/useChannelPins";
+import { isChannelPinChange } from "../../utils/communityPins";
+import PinnedMessages, { MessagePinButton } from "./PinnedMessages";
 import {
   DEFAULT_CHAT_PAGE_SIZE,
   mergeInitialMessages,
@@ -26,6 +29,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   const [community, setCommunity] = useState(null);
   const [activeChannel, setActiveChannel] = useState("general");
   const [messages, setMessages] = useState([]);
+  const pins = useChannelPins(community?._id, activeChannel, user?.id);
+  const { refresh: refreshPins, clear: clearPins } = pins;
+  const pinnedIds = new Set(pins.messages.map(message => String(message._id)));
   const [polls, setPolls] = useState([]);
   const [pollClock, setPollClock] = useState(Date.now);
   useEffect(() => {
@@ -112,6 +118,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.emit("join_channel", {
         communityId: community._id,
         channelId: activeChannel,
+      }, (ack) => {
+        // Close the fetch/join gap and resync pins missed while disconnected.
+        if (ack?.success && activeChannelRequestRef.current === requestId) void refreshPins();
       });
     };
     joinChannelRoom();
@@ -126,6 +135,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
 
     const handleAccessRevoked = (data) => {
       if (!data?.eventId || String(data.eventId) === String(eventId)) {
+        clearPins();
         setMessages([]);
         setPolls([]);
         setHasMoreMessages(false);
@@ -149,6 +159,10 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         }
         setMessages((prev) => mergeLiveMessage(prev, msg));
       }
+    };
+
+    const handlePinChange = (change) => {
+      if (isChannelPinChange(change, community._id, activeChannel)) void refreshPins();
     };
 
     const handleReaction = (data) => {
@@ -198,6 +212,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socket.on("access_revoked", handleAccessRevoked);
     socket.on("chat_message", handleNewMessage);
     socket.on("message_reaction", handleReaction);
+    socket.on("message_pin_changed", handlePinChange);
     socket.on("poll_created", handlePollCreated);
     socket.on("poll_voted", handlePollVoted);
     socket.on("poll_closed", handlePollClosed);
@@ -220,6 +235,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.off("access_revoked", handleAccessRevoked);
       socket.off("chat_message", handleNewMessage);
       socket.off("message_reaction", handleReaction);
+      socket.off("message_pin_changed", handlePinChange);
       socket.off("poll_created", handlePollCreated);
       socket.off("poll_voted", handlePollVoted);
       socket.off("poll_closed", handlePollClosed);
@@ -227,7 +243,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.off("user_typing", handleUserTyping);
       socket.off("user_stop_typing", handleUserStopTyping);
     };
-  }, [community?._id, activeChannel, eventId, user?.id]);
+  }, [community?._id, activeChannel, eventId, user?.id, refreshPins, clearPins]);
 
   useLayoutEffect(() => {
     const container = messagesContainerRef.current;
@@ -403,6 +419,17 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
           user: { _id: user?.id, name: user?.name },
         });
       }, 2000);
+    }
+  };
+
+  const handlePin = async (messageId, isPinned) => {
+    const requestId = activeChannelRequestRef.current;
+    try {
+      await pins.setPin(String(messageId), isPinned);
+    } catch (err) {
+      if (requestId === activeChannelRequestRef.current) {
+        toast.error(err.response?.data?.message || "Failed to update message pin.");
+      }
     }
   };
 
@@ -601,6 +628,13 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
           </div>
         </div>
 
+        <PinnedMessages
+          key={`${community?._id}:${activeChannel}`}
+          {...pins}
+          onRetry={refreshPins}
+          onUnpin={(messageId) => handlePin(messageId, false)}
+        />
+
         {/* Messages & Polls Stream Area */}
         <div
           ref={messagesContainerRef}
@@ -751,6 +785,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                         </span>
                       )}
                       <span className="text-slate-500 font-mono">{formatTime(msg.createdAt)}</span>
+                      {pinnedIds.has(String(msg._id)) && <span className="text-amber-300 inline-flex items-center gap-1"><Pin aria-hidden="true" className="h-3 w-3" /> Pinned</span>}
                     </div>
 
                     <div
@@ -780,6 +815,13 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                         </button>
                       ))}
 
+                      {pins.canManagePins && (
+                        <MessagePinButton
+                          isPinned={pinnedIds.has(String(msg._id))}
+                          disabled={pins.loading || pins.pending.includes(String(msg._id))}
+                          onClick={() => handlePin(msg._id, !pinnedIds.has(String(msg._id)))}
+                        />
+                      )}
                       {/* Add Reaction Quick Triggers */}
                       <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-slate-950/80 border border-white/10 rounded-full px-1.5 py-0.5">
                         {EMOJI_REACTIONS.map((emoji) => (

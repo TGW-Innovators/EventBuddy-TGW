@@ -3032,3 +3032,193 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
     }
   });
 });
+
+describe("Round maxParticipants integer validation (#370)", () => {
+  const eventId = "507f1f77bcf86cd799439011";
+  const orgId = "507f1f77bcf86cd799439012";
+  const roundId = "507f1f77bcf86cd799439013";
+
+  function buildRoundDoc(maxParticipants) {
+    return new Round({
+      event: eventId,
+      name: "Capacity Round",
+      order: 1,
+      maxParticipants,
+    });
+  }
+
+  test("model accepts null, undefined, 0, and positive safe integers", async () => {
+    for (const value of [null, undefined, 0, 1, 500]) {
+      await buildRoundDoc(value).validate();
+    }
+  });
+
+  test("model rejects negative, fractional, NaN, infinite, and unsafe integer values", async () => {
+    for (const bad of [
+      -1,
+      -100,
+      1.5,
+      0.1,
+      NaN,
+      Infinity,
+      -Infinity,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      const error = await buildRoundDoc(bad).validate().then(
+        () => null,
+        (err) => err
+      );
+      assert.ok(error, `Expected validation error for maxParticipants=${String(bad)}`);
+      assert.ok(
+        error.errors?.maxParticipants,
+        `Expected maxParticipants error for ${String(bad)}`
+      );
+    }
+  });
+
+  test("POST and PUT routes reject invalid maxParticipants without persisting and accept valid values", async () => {
+    process.env.JWT_SECRET =
+      process.env.JWT_SECRET || "test-jwt-secret-key-minimum-32-chars";
+
+    const origUserFindById = User.findById;
+    const origEventFindById = Event.findById;
+    const origRoundFindOne = Round.findOne;
+    const origRoundFindById = Round.findById;
+    const origRoundCreate = Round.create;
+
+    const app = express();
+    app.use(express.json());
+    app.use("/api/rounds", require("../routes/rounds"));
+    app.use(errorHandler);
+
+    const testServer = http.createServer(app);
+    await new Promise((resolve) => testServer.listen(0, resolve));
+    const url = `http://127.0.0.1:${testServer.address().port}`;
+    const token = jwt.sign({ id: orgId }, process.env.JWT_SECRET, {
+      expiresIn: "1h",
+    });
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    };
+
+    let createCalls = 0;
+    let saveCalls = 0;
+    let lastCreated = null;
+    const existingRound = {
+      _id: roundId,
+      event: { _id: eventId, organizer: orgId },
+      name: "Round 1",
+      order: 1,
+      maxParticipants: 10,
+      submissionRequirements: {
+        requireRepoUrl: true,
+        requireDemoUrl: false,
+        requireVideoUrl: false,
+        requirePitchDeck: false,
+      },
+      save: async function save() {
+        saveCalls += 1;
+        return this;
+      },
+    };
+
+    User.findById = () =>
+      makeQuery({
+        _id: orgId,
+        role: "organizer",
+        email: "org@eb.test",
+        isVerified: true,
+      });
+    Event.findById = () => makeQuery({ _id: eventId, organizer: orgId });
+    Round.findOne = () => {
+      const q = makeQuery({ order: 1 });
+      q.lean = () => Promise.resolve({ order: 1 });
+      return q;
+    };
+    Round.findById = () => makeQuery(existingRound);
+    Round.create = async (data) => {
+      createCalls += 1;
+      lastCreated = data;
+      return { _id: roundId, ...data };
+    };
+
+    try {
+      const invalidValues = [
+        -1,
+        1.5,
+        "1.5",
+        "25.0",
+        "25x",
+        "1e2",
+        "9007199254740992",
+        Number.MAX_SAFE_INTEGER + 1,
+        true,
+        false,
+        [],
+        {},
+      ];
+
+      for (const bad of invalidValues) {
+        const postRes = await fetch(`${url}/api/rounds/event/${eventId}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ name: "Round X", maxParticipants: bad }),
+        });
+        assert.equal(
+          postRes.status,
+          400,
+          `POST should reject maxParticipants=${JSON.stringify(bad)}`
+        );
+
+        const putRes = await fetch(`${url}/api/rounds/${roundId}`, {
+          method: "PUT",
+          headers,
+          body: JSON.stringify({ maxParticipants: bad }),
+        });
+        assert.equal(
+          putRes.status,
+          400,
+          `PUT should reject maxParticipants=${JSON.stringify(bad)}`
+        );
+      }
+
+      assert.equal(createCalls, 0);
+      assert.equal(saveCalls, 0);
+      assert.equal(existingRound.maxParticipants, 10);
+
+      for (const [input, expected] of [
+        [null, null],
+        ["", null],
+        [0, 0],
+        ["0", 0],
+        [25, 25],
+        ["40", 40],
+      ]) {
+        const postRes = await fetch(`${url}/api/rounds/event/${eventId}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ name: "Round Ok", maxParticipants: input }),
+        });
+        assert.equal(postRes.status, 201);
+        assert.equal(lastCreated.maxParticipants, expected);
+
+        const putRes = await fetch(`${url}/api/rounds/${roundId}`, {
+          method: "PUT",
+          headers,
+          body: JSON.stringify({ maxParticipants: input }),
+        });
+        assert.equal(putRes.status, 200);
+        assert.equal(existingRound.maxParticipants, expected);
+      }
+    } finally {
+      User.findById = origUserFindById;
+      Event.findById = origEventFindById;
+      Round.findOne = origRoundFindOne;
+      Round.findById = origRoundFindById;
+      Round.create = origRoundCreate;
+      testServer.closeAllConnections?.();
+      await new Promise((resolve) => testServer.close(resolve));
+    }
+  });
+});

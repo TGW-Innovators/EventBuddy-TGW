@@ -52,6 +52,7 @@ const MessageSchema = new mongoose.Schema(
 );
 
 MessageSchema.index({ community: 1, channel: 1, createdAt: -1, _id: -1 });
+MessageSchema.index({ community: 1, channel: 1, isPinned: 1, createdAt: -1, _id: -1 });
 
 MessageSchema.statics.toggleReaction = function (message, userId, emoji) {
   const voter = new mongoose.Types.ObjectId(userId.toString());
