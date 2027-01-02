@@ -46,12 +46,20 @@ const STUBS = {
   `,
   "services/api": `
     export default {
-      get: async () => ({ data: { announcements: globalThis.announcementTestState.announcements } }),
+      get: async (url, config) => {
+        const state = globalThis.announcementTestState;
+        state.gets.push(config?.params ?? null);
+        return state.getImpl
+          ? state.getImpl(url, config)
+          : { data: { announcements: state.announcements } };
+      },
       put: async (url, payload) => {
         globalThis.announcementTestState.puts.push({ url, payload });
         return globalThis.announcementTestState.putImpl(url, payload);
       },
-      post: async () => ({ data: { success: true } }),
+      post: async () => ({
+        data: { success: true, announcement: globalThis.announcementTestState.created },
+      }),
       delete: async () => ({ data: { success: true } }),
     };
   `,
@@ -65,7 +73,7 @@ const STUBS = {
   `,
 };
 
-test("AnnouncementsFeed edit, cancel, save and API failure mounted browser integration (#397)", { timeout: 120000 }, async (t) => {
+test("AnnouncementsFeed edit, cancel, save and API failure and history paging mounted browser integration (#397, #382)", { timeout: 120000 }, async (t) => {
   const browser = await findBrowser();
   const directory = await mkdtemp(join(tmpdir(), "announcement-edit-test-"));
   try {
@@ -136,7 +144,7 @@ test("AnnouncementsFeed edit, cancel, save and API failure mounted browser integ
         (error?.[1] ? decodeURIComponent(error[1]) : stderr.slice(-2000))
     );
     const results = JSON.parse(decodeURIComponent(match[1]));
-    assert.equal(results.length, 6, "all 6 integration scenarios must execute");
+    assert.equal(results.length, 11, "all 11 integration scenarios must execute");
     for (const result of results) {
       await t.test(result.name, () => assert.equal(result.passed, true, result.error));
     }

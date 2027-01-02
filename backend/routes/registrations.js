@@ -5,6 +5,7 @@ const Event = require("../models/Event");
 const User = require("../models/User");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const { parsePaginationParam } = require("../utils/pagination");
 const {
   DEFAULT_LIST_PAGE_SIZE,
   MAX_LIST_PAGE_SIZE,
@@ -667,21 +668,6 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
 
 const DEFAULT_REGISTRATIONS_PAGE_SIZE = 10;
 const MAX_REGISTRATIONS_PAGE_SIZE = 50;
-
-function parsePaginationParam(raw, name, { defaultValue, max } = {}) {
-  if (raw === undefined || raw === "") return { value: defaultValue };
-  if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) {
-    return { error: `${name} must be a positive integer.` };
-  }
-  const parsed = Number.parseInt(raw.trim(), 10);
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    return { error: `${name} must be at least 1.` };
-  }
-  if (max !== undefined && parsed > max) {
-    return { error: `${name} must not exceed ${max}.` };
-  }
-  return { value: parsed };
-}
 
 function myRegistrationsFilter(user) {
   const userId = user.id || user._id;

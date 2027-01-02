@@ -6,9 +6,12 @@ import {
   ANNOUNCEMENT_DELETED_EVENT,
   applyAnnouncementDelete,
   applyAnnouncementUpdate,
+  compareAnnouncements,
+  getNextAnnouncementCursor,
   isPersistedAnnouncementForEvent,
   mergeLiveAnnouncement,
   mergeFetchedAnnouncements,
+  mergeOlderAnnouncements,
   subscribeToEventAnnouncements,
   subscribeToEventAnnouncementChanges,
   canEditAnnouncement,
@@ -41,6 +44,50 @@ const EVENT_ID = "event-1";
 function announcement(id, { isPinned = false, createdAt, event = EVENT_ID } = {}) {
   return { _id: id, event, title: `Title ${id}`, isPinned, createdAt };
 }
+
+describe("Announcement history paging (#382)", () => {
+  const ids = (list) => list.map((item) => item._id);
+
+  test("reads the next cursor only when more history exists", () => {
+    assert.equal(getNextAnnouncementCursor({ pagination: { hasMore: true, nextCursor: "abc" } }), "abc");
+    assert.equal(getNextAnnouncementCursor({ pagination: { hasMore: false, nextCursor: null } }), null);
+    assert.equal(getNextAnnouncementCursor({ announcements: [] }), null);
+    assert.equal(getNextAnnouncementCursor(undefined), null);
+  });
+
+  test("breaks timestamp ties by id, like the server", () => {
+    const createdAt = "2026-01-01T08:00:00Z";
+    const sorted = ["a1", "a3", "a2"].map((id) => announcement(id, { createdAt })).sort(compareAnnouncements);
+    assert.deepEqual(ids(sorted), ["a3", "a2", "a1"]);
+  });
+
+  test("adds an older page after a live arrival without losing or repeating entries", () => {
+    const current = [
+      announcement("pinned", { isPinned: true, createdAt: "2026-01-01T07:00:00Z" }),
+      announcement("live", { createdAt: "2026-01-01T12:00:00Z" }),
+      announcement("a3", { createdAt: "2026-01-01T10:00:00Z" }),
+    ];
+    const older = [
+      { ...current[2], title: "stale copy" },
+      announcement("a2", { createdAt: "2026-01-01T09:00:00Z" }),
+      announcement("a1", { createdAt: "2026-01-01T08:00:00Z" }),
+    ];
+    const merged = mergeOlderAnnouncements(current, older);
+    assert.deepEqual(ids(merged), ["pinned", "live", "a3", "a2", "a1"]);
+    assert.strictEqual(merged[2], current[2]);
+  });
+
+  test("keeps announcements deleted during the request out of the feed", () => {
+    const older = [announcement("a1", { createdAt: "2026-01-01T08:00:00Z" })];
+    assert.deepEqual(mergeOlderAnnouncements([], older, new Set(["a1"])), []);
+  });
+
+  test("an empty or missing page leaves the feed unchanged", () => {
+    const current = [announcement("a1", { createdAt: "2026-01-01T08:00:00Z" })];
+    assert.strictEqual(mergeOlderAnnouncements(current, []), current);
+    assert.strictEqual(mergeOlderAnnouncements(current, undefined), current);
+  });
+});
 
 describe("Announcement feed live updates (#196)", () => {
   test("mergeLiveAnnouncement adds a new announcement in pinned, newest-first order", () => {

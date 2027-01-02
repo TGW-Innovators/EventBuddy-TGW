@@ -175,3 +175,113 @@ describe("Nearby Events Coordinate Filtering & Validation (#31)", () => {
   }
   assert.equal(find.mock.callCount(), 1);
 });
+
+describe("Nearby Events Sort Options (#401)", () => {
+  function mockSortQueries(t, { located = [], virtual = [], found = [] } = {}) {
+    const populate = t.mock.method(Event, "populate", async (events) => events);
+    const aggregate = t.mock.method(Event, "aggregate", async (pipeline) => {
+      if (pipeline[0].$geoNear) return located;
+      if (pipeline[0].$match?.eventType === "virtual") return virtual;
+      return found;
+    });
+    const builder = {
+      sort: t.mock.fn(() => builder),
+      limit: t.mock.fn(() => builder),
+      populate: t.mock.fn(() => builder),
+      lean: async () => found,
+    };
+    const find = t.mock.method(Event, "find", () => builder);
+    return { aggregate, find, builder, populate };
+  }
+
+  test("sort=event-start orders dated events first, undated last, ties by _id, virtual included", async (t) => {
+    const { aggregate } = mockSortQueries(t, {
+      located: [
+        { _id: "b", eventType: "physical", distanceMeters: 500, eventStart: new Date("2027-02-01T09:00:00Z") },
+        { _id: "a", eventType: "hybrid", distanceMeters: 9000, eventStart: new Date("2027-02-01T09:00:00Z") },
+        { _id: "z-undated", eventType: "physical", distanceMeters: 100, eventStart: null },
+        { _id: "y-invalid", eventType: "physical", distanceMeters: 200, eventStart: "not-a-date" },
+      ],
+      virtual: [
+        { _id: "c-virtual", eventType: "virtual", eventStart: new Date("2027-01-15T09:00:00Z") },
+        { _id: "d-virtual-undated", eventType: "virtual" },
+      ],
+    });
+
+    const res = await invokeNearby({ lat: "28.6", lng: "77.2", radius: "10", sort: "event-start" });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.data.sort, "event-start");
+    assert.deepEqual(
+      res.data.events.map((event) => event._id),
+      ["c-virtual", "a", "b", "d-virtual-undated", "y-invalid", "z-undated"],
+    );
+    // Radius filtering still applies to located events; virtual events bypass it.
+    const locatedPipeline = aggregate.mock.calls[0].arguments[0];
+    assert.equal(locatedPipeline[0].$geoNear.maxDistance, 10000);
+    assert.deepEqual(locatedPipeline[2], {
+      $sort: { __nearbySortDateMissing: 1, eventStart: 1, _id: 1 },
+    });
+    assert.deepEqual(locatedPipeline[3], { $limit: 100 });
+    const virtualPipeline = aggregate.mock.calls[1].arguments[0];
+    assert.equal(virtualPipeline[0].$match.eventType, "virtual");
+    assert.deepEqual(virtualPipeline[2], {
+      $sort: { __nearbySortDateMissing: 1, eventStart: 1, _id: 1 },
+    });
+  });
+
+  test("sort=registration-close without coordinates sorts by registrationEnd, undated last in the query", async (t) => {
+    const { aggregate, find } = mockSortQueries(t, {
+      found: [
+        { _id: "closing-soon", registrationEnd: new Date("2027-01-10T00:00:00Z") },
+        { _id: "closing-later", registrationEnd: new Date("2027-01-20T00:00:00Z") },
+        { _id: "no-deadline", registrationEnd: null },
+      ],
+    });
+
+    const res = await invokeNearby({ sort: "registration-close" });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.data.sort, "registration-close");
+    assert.deepEqual(
+      res.data.events.map((event) => [event._id, event.distanceKm]),
+      [["closing-soon", null], ["closing-later", null], ["no-deadline", null]],
+    );
+    assert.equal(find.mock.callCount(), 0);
+    const pipeline = aggregate.mock.calls[0].arguments[0];
+    assert.deepEqual(pipeline[1], {
+      $addFields: {
+        __nearbySortDateMissing: {
+          $cond: [{ $eq: [{ $type: "$registrationEnd" }, "date"] }, 0, 1],
+        },
+      },
+    });
+    assert.deepEqual(pipeline[2], {
+      $sort: { __nearbySortDateMissing: 1, registrationEnd: 1, _id: 1 },
+    });
+    assert.deepEqual(pipeline[3], { $limit: 100 });
+    assert.deepEqual(pipeline[4], { $project: { __nearbySortDateMissing: 0 } });
+  });
+
+  test("explicit sort=distance without coordinates keeps deterministic _id order", async (t) => {
+    const { aggregate, builder } = mockSortQueries(t, { found: [{ _id: "only" }] });
+
+    const res = await invokeNearby({ sort: "Distance" });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.data.sort, "distance");
+    assert.equal(aggregate.mock.callCount(), 0);
+    assert.deepEqual(builder.sort.mock.calls[0].arguments, [{ _id: 1 }]);
+  });
+
+  test("rejects invalid sort names with 400 before querying", async (t) => {
+    const { aggregate, find } = mockSortQueries(t);
+
+    for (const sort of ["soonest", "", ["distance"], { $ne: null }]) {
+      const res = await invokeNearby({ lat: "28.6", lng: "77.2", sort });
+      assert.equal(res.status, 400, `sort=${JSON.stringify(sort)}`);
+    }
+    assert.equal(aggregate.mock.callCount(), 0);
+    assert.equal(find.mock.callCount(), 0);
+  });
+});
