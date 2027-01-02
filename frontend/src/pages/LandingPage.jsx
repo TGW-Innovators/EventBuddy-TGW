@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import api from "../services/api";
 import { toast } from "react-hot-toast";
@@ -24,6 +24,7 @@ const AnimatedStat = ({ end, suffix = "", prefix = "", decimals = 0, color = "te
   const started = useRef(false);
 
   useEffect(() => {
+    let timer = null;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting && !started.current) {
@@ -32,7 +33,7 @@ const AnimatedStat = ({ end, suffix = "", prefix = "", decimals = 0, color = "te
           const steps = 60;
           const increment = end / steps;
           let current = 0;
-          const timer = setInterval(() => {
+          timer = setInterval(() => {
             current += increment;
             if (current >= end) {
               setCount(end);
@@ -46,7 +47,10 @@ const AnimatedStat = ({ end, suffix = "", prefix = "", decimals = 0, color = "te
       { threshold: 0.5 }
     );
     if (ref.current) observer.observe(ref.current);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (timer) clearInterval(timer);
+    };
   }, [end]);
 
   return (
@@ -68,6 +72,7 @@ const TESTIMONIALS = [
 // ─── Main Component ──────────────────────────────────────────────────────────
 const LandingPage = () => {
   const { isAuthenticated, user } = useAuth();
+  const location = useLocation();
 
   const [events, setEvents] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -129,6 +134,16 @@ const LandingPage = () => {
       lenis.destroy();
     };
   }, []);
+
+  useEffect(() => {
+    if (!location.hash) return;
+    const targetId = location.hash.slice(1);
+    const timer = setTimeout(() => {
+      const el = document.getElementById(targetId);
+      if (el) el.scrollIntoView({ behavior: "smooth" });
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [location.hash]);
 
   const formatDate = (dateStr) => {
     if (!dateStr) return "TBD";
@@ -365,62 +380,106 @@ const LandingPage = () => {
       </section>
 
       {/* ── Footer ── */}
-      <footer className="bg-background pt-20 pb-10 px-4 relative z-10 border-t border-white/5">
-        <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-12 border-b border-white/10 pb-12 mb-8">
-          <div className="md:col-span-1 space-y-4">
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-secondary">
-                <Zap className="h-4 w-4 text-white fill-white" />
-              </div>
-              <span className="font-heading font-extrabold text-xl tracking-tight">EventBuddy</span>
-            </div>
-            <p className="text-xs text-text-secondary leading-relaxed">
-              The premier operating system for hosting next-generation AI hackathons, seminars, and developer challenges.
-            </p>
-            <div className="flex items-center gap-3 pt-2">
-              <a href="#" className="h-8 w-8 rounded-full bg-surface border border-white/5 flex items-center justify-center text-text-secondary hover:text-white hover:border-primary transition-colors">
-                <Globe className="h-4 w-4" />
-              </a>
-              <a href="#" className="h-8 w-8 rounded-full bg-surface border border-white/5 flex items-center justify-center text-text-secondary hover:text-white hover:border-primary transition-colors">
-                <ExternalLink className="h-4 w-4" />
-              </a>
-            </div>
-          </div>
+      <footer className="relative z-10 bg-[#08080E] overflow-hidden pt-16 sm:pt-20 pb-10">
+        {/* Top gradient hairline */}
+        <div
+          aria-hidden="true"
+          className="absolute top-0 left-0 right-0 h-[1.5px] bg-gradient-to-r from-secondary/60 via-[#7C5CFF]/80 to-purple-500/35"
+        />
 
-          <div>
-            <h4 className="font-bold text-white mb-4 font-heading">Platform</h4>
-            <ul className="space-y-3 text-sm text-text-secondary">
-              <li><a href="#events" className="hover:text-primary transition-colors">Explore Hackathons</a></li>
-              <li><a href="#ai-generator" className="hover:text-primary transition-colors">AI Idea Generator</a></li>
-              <li><Link to="/register?role=organizer" className="hover:text-primary transition-colors">Host an Event</Link></li>
-            </ul>
-          </div>
+        {/* Ambient bottom watermark glow */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-24 left-[28%] h-72 w-72 rounded-full bg-[#7C5CFF]/25 blur-[95px]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-24 right-[18%] h-72 w-72 rounded-full bg-secondary/20 blur-[95px]"
+        />
 
-          <div>
-            <h4 className="font-bold text-white mb-4 font-heading">Resources</h4>
-            <ul className="space-y-3 text-sm text-text-secondary">
-              <li><a href="#" className="hover:text-primary transition-colors">Documentation</a></li>
-              <li><a href="#" className="hover:text-primary transition-colors">Organizer Guide</a></li>
-              <li><a href="#" className="hover:text-primary transition-colors">Blog</a></li>
-            </ul>
-          </div>
-
-          <div>
-            <h4 className="font-bold text-white mb-4 font-heading">Company</h4>
-            <ul className="space-y-3 text-sm text-text-secondary">
-              <li><a href="#" className="hover:text-primary transition-colors">About Us</a></li>
-              <li><a href="#" className="hover:text-primary transition-colors">Privacy Policy</a></li>
-              <li><a href="#" className="hover:text-primary transition-colors">Terms of Service</a></li>
-            </ul>
-          </div>
+        {/* Subtle giant EventBuddy watermark */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute bottom-[-0.14em] left-1/2 -translate-x-1/2 w-full text-center font-heading font-black tracking-[-0.04em] leading-none text-white/[0.04] whitespace-nowrap"
+          style={{ fontSize: "clamp(4.5rem, 16vw, 14.5rem)" }}
+        >
+          EventBuddy
         </div>
 
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center gap-4 text-xs text-text-secondary">
-          <p>&copy; {new Date().getFullYear()} EventBuddy Inc. All rights reserved.</p>
-          <div className="flex items-center gap-1">
-            <span>Built with</span>
-            <Sparkles className="h-3 w-3 text-primary mx-1" />
-            <span>for the developer community.</span>
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-10 lg:gap-12 pb-16 sm:pb-20">
+            {/* Brand column */}
+            <div className="sm:col-span-2 lg:col-span-4 space-y-5">
+              <Link to="/" className="inline-flex items-center gap-3 group">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#38BDF8] via-[#6C63FF] to-[#A855F7] shadow-lg shadow-primary/25 group-hover:scale-105 transition-transform">
+                  <Zap className="h-5 w-5 text-white" />
+                </div>
+                <span className="font-heading font-extrabold text-2xl tracking-tight text-white">
+                  Event<span className="text-[#9B87FF]">Buddy</span>
+                </span>
+              </Link>
+
+              <p className="text-sm text-[#8F8FAE] leading-relaxed max-w-xs">
+                The premier operating system for hosting next-generation AI hackathons, seminars, and developer challenges.
+              </p>
+
+              <div className="flex items-center gap-2.5 pt-1">
+                <a
+                  href="#"
+                  aria-label="Website"
+                  className="h-9 w-9 rounded-full bg-white/[0.02] border border-white/10 flex items-center justify-center text-[#8F8FAE] hover:text-white hover:border-primary/50 hover:bg-primary/10 transition-colors"
+                >
+                  <Globe className="h-4 w-4" />
+                </a>
+                <a
+                  href="#"
+                  aria-label="External Link"
+                  className="h-9 w-9 rounded-full bg-white/[0.02] border border-white/10 flex items-center justify-center text-[#8F8FAE] hover:text-white hover:border-primary/50 hover:bg-primary/10 transition-colors"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                </a>
+              </div>
+            </div>
+
+            {/* Platform */}
+            <div className="lg:col-span-3 lg:pl-6">
+              <h4 className="font-heading font-bold text-white text-sm mb-5">Platform</h4>
+              <ul className="space-y-3.5 text-sm text-[#8F8FAE]">
+                <li><a href="#events" className="hover:text-white transition-colors">Explore Hackathons</a></li>
+                <li><a href="#ai-generator" className="hover:text-white transition-colors">AI Idea Generator</a></li>
+                <li><Link to="/register?role=organizer" className="hover:text-white transition-colors">Host an Event</Link></li>
+              </ul>
+            </div>
+
+            {/* Resources */}
+            <div className="lg:col-span-3">
+              <h4 className="font-heading font-bold text-white text-sm mb-5">Resources</h4>
+              <ul className="space-y-3.5 text-sm text-[#8F8FAE]">
+                <li><a href="#" className="hover:text-white transition-colors">Documentation</a></li>
+                <li><a href="#" className="hover:text-white transition-colors">Organizer Guide</a></li>
+                <li><a href="#" className="hover:text-white transition-colors">Blog</a></li>
+              </ul>
+            </div>
+
+            {/* Company */}
+            <div className="lg:col-span-2">
+              <h4 className="font-heading font-bold text-white text-sm mb-5">Company</h4>
+              <ul className="space-y-3.5 text-sm text-[#8F8FAE]">
+                <li><a href="#" className="hover:text-white transition-colors">About Us</a></li>
+                <li><a href="#" className="hover:text-white transition-colors">Privacy Policy</a></li>
+                <li><a href="#" className="hover:text-white transition-colors">Terms of Service</a></li>
+              </ul>
+            </div>
+          </div>
+
+          {/* Bottom bar */}
+          <div className="border-t border-white/10 pt-7 pb-3 flex flex-col sm:flex-row justify-between items-center gap-4 text-xs text-[#8F8FAE]">
+            <p>&copy; {new Date().getFullYear()} EventBuddy Inc. All rights reserved.</p>
+            <div className="flex items-center gap-1.5">
+              <span>Built with</span>
+              <Sparkles className="h-3.5 w-3.5 text-[#9B87FF]" />
+              <span>for the developer community.</span>
+            </div>
           </div>
         </div>
       </footer>
