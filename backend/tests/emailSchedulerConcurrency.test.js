@@ -382,6 +382,7 @@ test("an edit saved before the claim is what the dispatcher sends", async () => 
   assert.equal(result.scheduledEmail.status, "sent");
   assert.deepEqual(delivered, [{
     to: "bob@example.com",
+    allowUnsubscribe: true,
     subject: "Corrected reminder",
     html: "<p>Corrected <strong>time</strong></p>",
     text: "Corrected time",
@@ -545,6 +546,40 @@ test("manual Send Now can retry a no_recipients email once recipients exist", as
   assert.equal(result.scheduledEmail.sentCount, 1);
 });
 
+test("manual retry refreshes the audience after every recipient opted out", async () => {
+  const model = createInMemoryModel(scheduledEmail());
+  let audience = [recipients[0]];
+  let resolved = 0;
+  const delivered = [];
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    resolveRecipients: async () => {
+      resolved += 1;
+      return audience;
+    },
+    sendMail: async ({ to, allowUnsubscribe }) => {
+      assert.equal(allowUnsubscribe, true);
+      if (to === recipients[0].email) return { skipped: true };
+      delivered.push(to);
+    },
+  });
+
+  const attempt = await dispatcher.dispatchScheduledEmail("scheduled-email-1", { source: "manual" });
+  assert.equal(attempt.scheduledEmail.status, "no_recipients");
+  assert.equal(attempt.scheduledEmail.deliveryRecipients[0].status, "skipped");
+  assert.deepEqual(delivered, []);
+
+  audience = recipients;
+  const retry = await dispatcher.dispatchScheduledEmail("scheduled-email-1", { source: "manual" });
+
+  assert.equal(resolved, 2);
+  assert.deepEqual(delivered, [recipients[1].email]);
+  assert.equal(retry.scheduledEmail.status, "sent");
+  assert.equal(retry.scheduledEmail.sentCount, 1);
+  assert.equal(retry.scheduledEmail.failedCount, 0);
+  assert.deepEqual(retry.scheduledEmail.deliveryRecipients.map(({ status }) => status), ["skipped", "sent"]);
+});
+
 test("ScheduledEmail schema allows the no_recipients terminal status", () => {
   const ScheduledEmail = require("../models/ScheduledEmail");
   assert.ok(
@@ -598,5 +633,28 @@ test("cron retries only due failed recipients and stops at five attempts or perm
       assert.equal(delivered.at(-1), recipients[1].email);
     }
     assert.equal(delivered.filter(to => to === recipients[0].email).length, 1);
+  }
+});
+
+test("scheduled email records opted-out recipients as skipped without counting delivery", async () => {
+  for (const skipAll of [false, true]) {
+    const model = createInMemoryModel(scheduledEmail());
+    const dispatcher = createScheduledEmailDispatcher({
+      model,
+      resolveRecipients: async () => recipients,
+      sendMail: async ({ to, allowUnsubscribe }) => {
+        assert.equal(allowUnsubscribe, true);
+        return skipAll || to === recipients[0].email ? { skipped: true } : {};
+      },
+    });
+    const result = await dispatcher.dispatchScheduledEmail("scheduled-email-1", { source: "manual" });
+    const email = result.scheduledEmail;
+    assert.equal(email.status, skipAll ? "no_recipients" : "sent");
+    assert.equal(email.sentCount, skipAll ? 0 : 1);
+    assert.equal(email.failedCount, 0);
+    assert.equal(email.deliveryRecipients[0].status, "skipped");
+    assert.equal(email.deliveryRecipients[0].sentAt, null);
+    assert.equal(email.deliveryRecipients[1].status, skipAll ? "skipped" : "sent");
+    if (skipAll) assert.match(email.errorLog, /recipients opted out/);
   }
 });

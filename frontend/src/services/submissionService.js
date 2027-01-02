@@ -8,8 +8,8 @@ const submissionService = {
     return res.data;
   },
 
-  getMySubmissions: async () => {
-    const res = await api.get("/submissions/my-submissions");
+  getMySubmissions: async (params = {}) => {
+    const res = await api.get("/submissions/my-submissions", { params });
     return res.data;
   },
 

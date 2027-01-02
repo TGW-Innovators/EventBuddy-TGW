@@ -66,6 +66,18 @@ const roundSchema = new mongoose.Schema(
       default: null,
       // null / 0 mean unlimited; positive integer caps occupied participant seats.
       min: [0, "Maximum participants cannot be negative"],
+      validate: {
+        // Unchanged values are skipped so older rounds can still be saved.
+        validator(value) {
+          if (!this.isNew && !this.isModified?.("maxParticipants")) return true;
+          return (
+            value === null ||
+            value === undefined ||
+            (Number.isSafeInteger(value) && value >= 0)
+          );
+        },
+        message: "Maximum participants must be a whole number.",
+      },
     },
     // Denormalized count of accepted participant seats (solo=1, team=teamMembers.length)
     // for submissions targeting this round; lazily initialized when first bounded.

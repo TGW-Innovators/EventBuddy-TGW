@@ -306,6 +306,10 @@ Open your browser to [http://localhost:5173](http://localhost:5173).
 
 `GET /api/events` accepts an optional `status` filter for `published`, `ongoing`, or `completed` events (case-insensitive). When omitted or set to `All`, the filter defaults to `published`. The endpoint returns public events only and rejects unsupported statuses. Results are paginated with optional `page` (default `1`) and `limit` (default `10`, maximum `50`) query parameters, both positive integers; invalid values, or a `limit` above 50, return HTTP 400. Each event includes a `trackCount`, and the response includes `totalPages`, `currentPage`, and `totalCount`.
 
+### Event announcements
+
+`GET /api/announcements/event/:eventId` returns one page of the announcements the caller may see, pinned first and then newest first. The optional `limit` query parameter is a positive integer (default `20`, maximum `50`). The response's `pagination` object contains `limit`, `hasMore`, and `nextCursor`; pass `nextCursor` back as `cursor` to get the next page. It is `null` on the last page. Invalid values, or a `limit` above 50, return HTTP 400. Announcements published or deleted between requests do not shift later pages.
+
 ### Nearby event discovery
 
 `GET /api/events/nearby` returns up to 100 public events after applying the title search, category, and status filters. With both `lat` and `lng`, it includes virtual events at distance zero and in-person events with a recorded location within `radius` kilometers (50 km by default). Results are ordered by distance and then event ID. Without coordinates, results are ordered by event ID and have a null distance. The response's `count` is the number of events returned.

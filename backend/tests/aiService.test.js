@@ -207,22 +207,94 @@ describe("AI shortlist batch size handling (#314)", () => {
 
   test("advances and terminates across all batches for a valid batch size", async () => {
     let calls = 0;
+    const ids = [1, 2, 3, 4, 5].map((n) => n.toString(16).padStart(24, "0"));
     openRouterClient.chat.completions.create = async () => {
       calls += 1;
       return {
         choices: [{
           message: {
-            content: JSON.stringify({ shortlistedIds: [`id-${calls}`], rationale: `batch ${calls}` }),
+            content: JSON.stringify({ shortlistedIds: [ids[(calls - 1) * 2]], rationale: `batch ${calls}` }),
           },
         }],
       };
     };
 
     const service = new aiService.AIService("2");
-    const subs = [1, 2, 3, 4, 5].map((n) => ({ _id: `sub-${n}`, projectTitle: `Project ${n}` }));
+    const subs = ids.map((id) => ({ _id: id, projectTitle: `Project ${id}` }));
     const result = await service.generateShortlistFromPrompt(subs, "pick best");
     assert.equal(calls, 3);
-    assert.deepEqual(result.shortlistedIds, ["id-1", "id-2", "id-3"]);
+    assert.deepEqual(result.shortlistedIds, [ids[0], ids[2], ids[4]]);
     assert.equal(result.totalCount, 3);
+  });
+});
+
+describe("AI shortlist response validation (#374)", () => {
+  const ids = ["aaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbb"];
+  const unknownId = "cccccccccccccccccccccccc";
+  const submissions = ids.map((_id) => ({ _id }));
+
+  function shortlistWith(t, content, candidates = submissions, batchSize = 5) {
+    t.mock.method(openRouterClient.chat.completions, "create", async () =>
+      content === undefined ? { choices: [] } : { choices: [{ message: { content } }] }
+    );
+    return new aiService.AIService(batchSize).generateShortlistFromPrompt(candidates, "pick best");
+  }
+
+  const response = (shortlistedIds, rationale = "Strong matches.") =>
+    JSON.stringify({ shortlistedIds, rationale });
+  const invalidResponse = { name: "Error", message: "Invalid AI shortlist response. Please try again.", statusCode: 502, isOperational: true };
+
+  test("keeps valid IDs in model order and discards duplicates and unknown IDs", async (t) => {
+    const result = await shortlistWith(t, response([ids[1], unknownId, ids[0].toUpperCase(), ids[1]]));
+    assert.deepEqual(result, {
+      shortlistedIds: [ids[1], ids[0]],
+      rationale: "Strong matches.",
+      totalCount: 2,
+    });
+  });
+
+  test("accepts an explicit empty shortlist and fenced JSON", async (t) => {
+    const result = await shortlistWith(t, "```json\n" + response([], "No matches.") + "\n```");
+    assert.deepEqual(result, { shortlistedIds: [], rationale: "No matches.", totalCount: 0 });
+  });
+
+  test("trims and bounds the combined rationale across batches", async (t) => {
+    t.mock.method(openRouterClient.chat.completions, "create", async () => ({
+      choices: [{ message: { content: response([], `  ${"x".repeat(2100)}  `) } }],
+    }));
+    const result = await new aiService.AIService(1).generateShortlistFromPrompt(submissions, "pick best");
+    assert.equal(result.rationale, "x".repeat(2000));
+  });
+
+  for (const [name, content] of [
+    ["a null entry alongside a valid ID", response([ids[0], null])],
+    ["an object entry alongside a valid ID", response([ids[0], { id: ids[1] }])],
+    ["a numeric entry", response([42])],
+    ["a malformed identifier string", response(["not-an-object-id"])],
+    ["only unknown IDs", response([unknownId])],
+    ["a missing array", JSON.stringify({ rationale: "Missing IDs" })],
+    ["a non-array ID value", response(ids[0])],
+    ["a missing rationale", JSON.stringify({ shortlistedIds: [] })],
+    ["a non-string rationale", response([], { reason: "x" })],
+    ["an unexpected property", JSON.stringify({ shortlistedIds: [], rationale: "None", extra: true })],
+    ["a null top-level value", "null"],
+    ["an array at the top level", "[]"],
+    ["malformed JSON", "{invalid json"],
+    ["no response content", undefined],
+    ["blank response content", "   "],
+  ]) {
+    test(`rejects ${name} with a controlled provider error`, async (t) => {
+      await assert.rejects(() => shortlistWith(t, content), invalidResponse);
+    });
+  }
+
+  test("rejects the entire result if a later batch returns IDs outside its candidate set", async (t) => {
+    t.mock.method(openRouterClient.chat.completions, "create", async () => ({
+      choices: [{ message: { content: response([ids[0]]) } }],
+    }));
+    await assert.rejects(
+      () => new aiService.AIService(1).generateShortlistFromPrompt(submissions, "pick best"),
+      invalidResponse
+    );
   });
 });
