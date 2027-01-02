@@ -15,7 +15,7 @@ const announcementEmailRecipientSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["queued", "sent", "failed"],
+      enum: ["queued", "sent", "failed", "skipped"],
       default: "queued",
     },
     lastError: {
@@ -151,5 +151,8 @@ announcementSchema.index({
   "emailDelivery.status": 1,
   "emailDelivery.processingLeaseUntil": 1,
 });
+
+// Serves the pinned-first, newest-first feed pages without an in-memory sort.
+announcementSchema.index({ event: 1, isPinned: -1, createdAt: -1, _id: -1 });
 
 module.exports = mongoose.model("Announcement", announcementSchema);

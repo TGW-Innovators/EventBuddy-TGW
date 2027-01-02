@@ -26,6 +26,7 @@ const PublicFormView = lazy(() => import("./pages/PublicFormView"));
 const TeamMatching = lazy(() => import("./pages/TeamMatching"));
 const Profile = lazy(() => import("./pages/Profile"));
 const NotFound = lazy(() => import("./pages/NotFound"));
+const Unsubscribe = lazy(() => import("./pages/Unsubscribe"));
 const EventsDiscovery = lazy(() => import("./pages/EventsDiscovery"));
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
 const PublicProfile = lazy(() => import("./pages/PublicProfile"));
@@ -90,6 +91,7 @@ function App() {
           <Route path="/events" element={<EventsDiscovery />} />
           <Route path="/events/:id" element={<EventDetail />} />
           <Route path="/invitation-response" element={<InvitationResponse />} />
+          <Route path="/unsubscribe" element={<Unsubscribe />} />
           <Route
             path="/profile"
             element={

@@ -22,6 +22,48 @@ const DEFAULT_DISCOVERY_PAGE_SIZE = 10;
 const MAX_DISCOVERY_PAGE_SIZE = 50;
 const PUBLIC_DISCOVERY_STATUSES = new Set(["published", "ongoing", "completed"]);
 const PUBLIC_DISCOVERY_CATEGORIES = new Set(Event.schema.path("category").enumValues);
+const NEARBY_SORT_DATE_FIELDS = {
+  "event-start": "eventStart",
+  "registration-close": "registrationEnd",
+};
+const NEARBY_SORTS = new Set(["distance", ...Object.keys(NEARBY_SORT_DATE_FIELDS)]);
+
+function compareEventIds(a, b) {
+  return String(a._id).localeCompare(String(b._id));
+}
+
+function compareNearbyEvents(sort) {
+  const dateField = NEARBY_SORT_DATE_FIELDS[sort];
+  if (!dateField) {
+    return (a, b) => (a.distanceMeters ?? 0) - (b.distanceMeters ?? 0) || compareEventIds(a, b);
+  }
+  return (a, b) => {
+    const aTime = a[dateField] ? new Date(a[dateField]).getTime() : NaN;
+    const bTime = b[dateField] ? new Date(b[dateField]).getTime() : NaN;
+    const aHasDate = Number.isFinite(aTime);
+    const bHasDate = Number.isFinite(bTime);
+    if (aHasDate && bHasDate && aTime !== bTime) return aTime - bTime;
+    if (aHasDate !== bHasDate) return aHasDate ? -1 : 1;
+    return compareEventIds(a, b);
+  };
+}
+
+// MongoDB sorts null/missing dates before real dates, so date ordering needs an
+// explicit missing-date flag to place undated events last before the limit.
+function nearbyDateSortStages(dateField) {
+  return [
+    {
+      $addFields: {
+        __nearbySortDateMissing: {
+          $cond: [{ $eq: [{ $type: `$${dateField}` }, "date"] }, 0, 1],
+        },
+      },
+    },
+    { $sort: { __nearbySortDateMissing: 1, [dateField]: 1, _id: 1 } },
+    { $limit: NEARBY_RESULTS_LIMIT },
+    { $project: { __nearbySortDateMissing: 0 } },
+  ];
+}
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -357,12 +399,21 @@ router.get("/nearby", async (req, res, next) => {
       return next(new AppError("Invalid radius. Must be a positive number.", 400));
     }
 
-    const { category, status, search } = req.query;
+    const { category, status, search, sort } = req.query;
     if ((category !== undefined && typeof category !== "string") ||
         (status !== undefined && typeof status !== "string") ||
         (search !== undefined && typeof search !== "string")) {
       return next(new AppError("Category, status, and search must be strings.", 400));
     }
+    const normalizedSort = sort === undefined ? undefined : typeof sort === "string" ? sort.trim().toLowerCase() : null;
+    if (normalizedSort !== undefined && !NEARBY_SORTS.has(normalizedSort)) {
+      return next(new AppError("Invalid sort. Must be distance, event-start, or registration-close.", 400));
+    }
+    // Distance remains the default for coordinate queries. Without coordinates
+    // there is no distance to rank by, so the previous _id order is preserved
+    // unless a date sort was requested explicitly.
+    const effectiveSort = normalizedSort ?? (hasLat ? "distance" : undefined);
+    const sortDateField = NEARBY_SORT_DATE_FIELDS[effectiveSort];
 
     const normalizedStatus = status?.toLowerCase();
     if (normalizedStatus && normalizedStatus !== "all" && !PUBLIC_DISCOVERY_STATUSES.has(normalizedStatus)) {
@@ -382,47 +433,67 @@ router.get("/nearby", async (req, res, next) => {
     }
 
     if (!hasLat) {
-      const events = await Event.find(query)
-        .sort({ _id: 1 })
-        .limit(NEARBY_RESULTS_LIMIT)
-        .populate("organizer", "name email")
-        .lean();
+      let events;
+      if (sortDateField) {
+        events = await Event.aggregate([
+          { $match: query },
+          ...nearbyDateSortStages(sortDateField),
+        ]);
+        await Event.populate(events, { path: "organizer", select: "name email" });
+      } else {
+        events = await Event.find(query)
+          .sort({ _id: 1 })
+          .limit(NEARBY_RESULTS_LIMIT)
+          .populate("organizer", "name email")
+          .lean();
+      }
       return res.status(200).json({
         success: true,
         count: events.length,
+        sort: effectiveSort ?? "distance",
         events: events.map((event) => ({ ...event, distanceKm: null })),
       });
     }
 
+    const geoNearStage = {
+      $geoNear: {
+        near: { type: "Point", coordinates: [lng, lat] },
+        key: "locationGeo",
+        spherical: true,
+        distanceField: "distanceMeters",
+        maxDistance: radiusMeters,
+        query: {
+          ...query,
+          // Older records without an event type are treated as physical events.
+          eventType: { $in: ["physical", "hybrid", null] },
+          "locationGeo.coordinates": { $exists: true, $ne: [0, 0] },
+        },
+      },
+    };
+    // For date sorts, ordering (with undated events last) happens inside each
+    // query before its limit, so a soon-starting event is not crowded out by
+    // nearer or lower-_id events. Virtual events keep bypassing the radius.
     const [locatedEvents, virtualEvents] = await Promise.all([
       Event.aggregate([
-        {
-          $geoNear: {
-            near: { type: "Point", coordinates: [lng, lat] },
-            key: "locationGeo",
-            spherical: true,
-            distanceField: "distanceMeters",
-            maxDistance: radiusMeters,
-            query: {
-              ...query,
-              // Older records without an event type are treated as physical events.
-              eventType: { $in: ["physical", "hybrid", null] },
-              "locationGeo.coordinates": { $exists: true, $ne: [0, 0] },
-            },
-          },
-        },
-        { $sort: { distanceMeters: 1, _id: 1 } },
-        { $limit: NEARBY_RESULTS_LIMIT },
+        geoNearStage,
+        ...(sortDateField
+          ? nearbyDateSortStages(sortDateField)
+          : [{ $sort: { distanceMeters: 1, _id: 1 } }, { $limit: NEARBY_RESULTS_LIMIT }]),
       ]),
-      Event.find({ ...query, eventType: "virtual" })
-        .sort({ _id: 1 })
-        .limit(NEARBY_RESULTS_LIMIT)
-        .lean(),
+      sortDateField
+        ? Event.aggregate([
+            { $match: { ...query, eventType: "virtual" } },
+            ...nearbyDateSortStages(sortDateField),
+          ])
+        : Event.find({ ...query, eventType: "virtual" })
+            .sort({ _id: 1 })
+            .limit(NEARBY_RESULTS_LIMIT)
+            .lean(),
     ]);
 
     const nearbyEvents = locatedEvents
       .concat(virtualEvents.map((event) => ({ ...event, distanceMeters: 0 })))
-      .sort((a, b) => a.distanceMeters - b.distanceMeters || String(a._id).localeCompare(String(b._id)))
+      .sort(compareNearbyEvents(effectiveSort))
       .slice(0, NEARBY_RESULTS_LIMIT)
       .map(({ distanceMeters, ...event }) => ({ ...event, distanceKm: Math.round(distanceMeters / 100) / 10 }));
 
@@ -431,6 +502,7 @@ router.get("/nearby", async (req, res, next) => {
     res.status(200).json({
       success: true,
       count: nearbyEvents.length,
+      sort: effectiveSort,
       userLocation: { lat, lng, radiusKm },
       events: nearbyEvents,
     });
@@ -581,9 +653,9 @@ router.get("/:id", async (req, res, next) => {
             event: event._id,
             $or: [
               { participant: verifiedViewer._id },
-              { "teamMembers.user": verifiedViewer._id },
+              { teamMembers: { $elemMatch: { user: verifiedViewer._id, status: "accepted" } } },
               ...(verifiedViewer.email
-                ? [{ "teamMembers.email": verifiedViewer.email.toLowerCase() }]
+                ? [{ teamMembers: { $elemMatch: { user: null, email: verifiedViewer.email.toLowerCase(), status: "accepted" } } }]
                 : []),
             ],
             status: "registered",

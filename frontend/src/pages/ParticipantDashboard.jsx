@@ -13,6 +13,11 @@ import {
 import Navbar from "../components/layout/Navbar";
 import RecommendedEvents from "../components/features/RecommendedEvents";
 import StatusBadge from "../components/ui/StatusBadge";
+import {
+  SUBMISSIONS_PAGE_SIZE,
+  mergePaginatedSubmissions,
+  extractSubmissionsPagination,
+} from "../utils/submissionPagination";
 
 const BADGES = [
   { id: "pioneer", name: "Early Pioneer", description: "Joined EventBuddy OS beta cohort", icon: "🚀", earned: true },
@@ -33,6 +38,10 @@ const ParticipantDashboard = () => {
   const [regHasMore, setRegHasMore] = useState(false);
   const [isLoadingMoreRegs, setIsLoadingMoreRegs] = useState(false);
   const [submissions, setSubmissions] = useState([]);
+  const [subPage, setSubPage] = useState(1);
+  const [subTotalCount, setSubTotalCount] = useState(0);
+  const [subHasMore, setSubHasMore] = useState(false);
+  const [isLoadingMoreSubs, setIsLoadingMoreSubs] = useState(false);
   const [publicEvents, setPublicEvents] = useState([]);
   const [announcements, setAnnouncements] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -49,7 +58,7 @@ const ParticipantDashboard = () => {
     try {
       const [regRes, subRes, evtRes] = await Promise.allSettled([
         api.get("/registrations/my-registrations", { params: { page: 1, limit: 10 } }),
-        api.get("/submissions/my-submissions"),
+        api.get("/submissions/my-submissions", { params: { page: 1, limit: SUBMISSIONS_PAGE_SIZE } }),
         api.get("/events"),
       ]);
 
@@ -62,7 +71,11 @@ const ParticipantDashboard = () => {
         setRegHasMore(Boolean(regData.hasMore));
       }
       if (subRes.status === "fulfilled" && subRes.value.data.success) {
-        setSubmissions(subRes.value.data.submissions || []);
+        const subMeta = extractSubmissionsPagination(subRes.value.data, 1);
+        setSubmissions(subMeta.items);
+        setSubPage(subMeta.currentPage);
+        setSubTotalCount(subMeta.totalCount);
+        setSubHasMore(subMeta.hasMore);
       }
       if (evtRes.status === "fulfilled" && evtRes.value.data.success) {
         setPublicEvents(evtRes.value.data.events || []);
@@ -136,6 +149,32 @@ const ParticipantDashboard = () => {
     }
   };
 
+  const handleLoadMoreSubmissions = async () => {
+    if (isLoadingMoreSubs || !subHasMore) return;
+    setIsLoadingMoreSubs(true);
+    try {
+      const nextPage = subPage + 1;
+      const res = await api.get("/submissions/my-submissions", {
+        params: { page: nextPage, limit: SUBMISSIONS_PAGE_SIZE },
+      });
+      if (res.data?.success) {
+        const subMeta = extractSubmissionsPagination(
+          res.data,
+          nextPage,
+          submissions.length + (res.data.submissions?.length || 0)
+        );
+        setSubmissions((prev) => mergePaginatedSubmissions(prev, subMeta.items));
+        setSubPage(subMeta.currentPage);
+        setSubTotalCount(subMeta.totalCount);
+        setSubHasMore(subMeta.hasMore);
+      }
+    } catch (err) {
+      toast.error("Failed to load more submissions.");
+    } finally {
+      setIsLoadingMoreSubs(false);
+    }
+  };
+
   const handleDeleteSubmission = async (submissionId) => {
     if (!window.confirm("Delete this submission? The uploaded deliverable will be permanently removed.")) return;
     try {
@@ -143,6 +182,7 @@ const ParticipantDashboard = () => {
       if (res.data?.success) {
         toast.success(res.data.message);
         setSubmissions((prev) => prev.filter((s) => s._id !== submissionId));
+        setSubTotalCount((prev) => Math.max(0, prev - 1));
       }
     } catch (err) {
       toast.error(err.response?.data?.message || "Deletion failed.");
@@ -237,7 +277,7 @@ const ParticipantDashboard = () => {
                   <div className="text-[9px] uppercase font-bold text-slate-500">Joined</div>
                 </div>
                 <div className="p-2 rounded-xl bg-white/[0.02] border border-white/5">
-                  <div className="text-base font-black text-secondary">{submissions.length}</div>
+                  <div className="text-base font-black text-secondary">{subTotalCount || submissions.length}</div>
                   <div className="text-[9px] uppercase font-bold text-slate-500">Submits</div>
                 </div>
                 <div className="p-2 rounded-xl bg-white/[0.02] border border-white/5">
@@ -520,7 +560,7 @@ const ParticipantDashboard = () => {
               <div className="space-y-4">
                 <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
                   <FileText className="h-4 w-4 text-primary" />
-                  <span>My Project Deliverables ({submissions.length})</span>
+                  <span>My Project Deliverables ({subTotalCount || submissions.length})</span>
                 </h3>
 
                 {submissions.length === 0 ? (
@@ -566,6 +606,23 @@ const ParticipantDashboard = () => {
                         </div>
                       </div>
                     ))}
+                    {subTotalCount > submissions.length && (
+                      <div className="flex items-center justify-between pt-2">
+                        <span className="text-xs text-slate-400">
+                          Showing {submissions.length} of {subTotalCount} submissions
+                        </span>
+                        {subHasMore && (
+                          <button
+                            type="button"
+                            onClick={handleLoadMoreSubmissions}
+                            disabled={isLoadingMoreSubs}
+                            className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white transition-all disabled:opacity-50"
+                          >
+                            {isLoadingMoreSubs ? "Loading..." : "Load More Submissions"}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -612,6 +669,23 @@ const ParticipantDashboard = () => {
                         </div>
                       </div>
                     ))}
+                    {subTotalCount > submissions.length && (
+                      <div className="flex items-center justify-between pt-2">
+                        <span className="text-xs text-slate-400">
+                          Showing {submissions.length} of {subTotalCount} submissions
+                        </span>
+                        {subHasMore && (
+                          <button
+                            type="button"
+                            onClick={handleLoadMoreSubmissions}
+                            disabled={isLoadingMoreSubs}
+                            className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white transition-all disabled:opacity-50"
+                          >
+                            {isLoadingMoreSubs ? "Loading..." : "Load More Submissions"}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
