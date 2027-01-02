@@ -205,10 +205,12 @@ describe("Submission route round requirement enforcement (#279)", () => {
       lean: async () => ({
         _id: roundId,
         status: "active",
+        acceptedParticipantCount: 0,
         submissionDeadline: null,
         submissionRequirements,
       }),
     }));
+    t.mock.method(Round, "findOneAndUpdate", async () => ({ acceptedParticipantCount: 1 }));
     t.mock.method(Submission, "findOne", async () => null);
     t.mock.method(screeningQueue, "enqueue", () => {});
 

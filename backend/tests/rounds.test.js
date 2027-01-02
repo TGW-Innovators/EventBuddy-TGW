@@ -3111,6 +3111,10 @@ describe("Round maxParticipants integer validation (#370)", () => {
       name: "Round 1",
       order: 1,
       maxParticipants: 10,
+      acceptedParticipantCount: 0,
+      markModified(field) {
+        assert.equal(field, "maxParticipants");
+      },
       submissionRequirements: {
         requireRepoUrl: true,
         requireDemoUrl: false,
@@ -3210,6 +3214,9 @@ describe("Round maxParticipants integer validation (#370)", () => {
         });
         assert.equal(putRes.status, 200);
         assert.equal(existingRound.maxParticipants, expected);
+        if (expected > 0) {
+          assert.deepEqual(existingRound.$where, { acceptedParticipantCount: { $lte: expected } });
+        }
       }
     } finally {
       User.findById = origUserFindById;
