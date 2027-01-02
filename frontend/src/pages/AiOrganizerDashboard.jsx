@@ -19,6 +19,7 @@ import {
   isScreeningActive,
   isScreeningComplete,
 } from "../utils/screeningStatus.js";
+import { groupedAnalyticsSections, scoreRangeLabel } from "../utils/groupedAnalytics.js";
 
 const COLORS = ["#8b5cf6", "#10b981", "#3b82f6", "#f59e0b", "#ec4899", "#64748b"];
 
@@ -567,6 +568,39 @@ const AiOrganizerDashboard = () => {
             </div>
           </div>
         )}
+
+        {/* Grouped submission analytics by round and track */}
+        {groupedAnalyticsSections(analytics).map((section) => (
+          <div key={section.key} className="glass-card p-6 border border-white/5 bg-white/[0.01] space-y-4">
+            <h3 className="font-bold text-slate-200 text-sm">{section.title}</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-white/10 text-slate-400 font-bold">
+                    <th className="pb-3">{section.key === "round" ? "Round" : "Track"}</th>
+                    <th className="pb-3">Submissions</th>
+                    <th className="pb-3">Screened</th>
+                    <th className="pb-3">Shortlisted</th>
+                    <th className="pb-3">Average Score</th>
+                    <th className="pb-3">Score Range</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {section.rows.map((row) => (
+                    <tr key={row.id || row.name} className="hover:bg-white/[0.02] transition-colors">
+                      <td className="py-3.5 font-bold text-slate-200">{row.name}</td>
+                      <td className="py-3.5 font-mono">{row.total}</td>
+                      <td className="py-3.5 font-mono">{row.screened}</td>
+                      <td className="py-3.5 font-mono">{row.shortlisted}</td>
+                      <td className="py-3.5 font-bold font-mono text-amber-400">{row.screened ? `${row.avgScore}/100` : "N/A"}</td>
+                      <td className="py-3.5 font-mono text-slate-400">{scoreRangeLabel(row)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ))}
 
         {/* Top 10 Ranked Submissions Table */}
         <div className="glass-card p-6 border border-white/5 bg-white/[0.01] space-y-4">

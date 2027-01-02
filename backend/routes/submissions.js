@@ -28,6 +28,10 @@ const {
   buildNextScreeningHistory,
 } = require("../utils/screeningHistory");
 const { validateSubmissionAgainstRound } = require("../utils/roundRequirements");
+const {
+  buildSubmissionAnalyticsPipeline,
+  formatSubmissionAnalytics,
+} = require("../utils/submissionAnalytics");
 const { sendMailHelper } = require("../utils/emailService");
 const {
   getRegistrationSeatCount,
@@ -1314,48 +1318,14 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
       return next(new AppError("Not authorized.", 403));
     }
     
-    const all = await Submission.find({ event: req.params.eventId });
-    
-    // Daily submission trend (last 14 days)
     const now = new Date();
-    const dailyMap = {};
-    for (let i = 13; i >= 0; i--) {
-      const d = new Date(now); d.setDate(d.getDate() - i);
-      const key = d.toISOString().split('T')[0];
-      dailyMap[key] = 0;
-    }
-    all.forEach(s => {
-      const key = new Date(s.createdAt).toISOString().split('T')[0];
-      if (dailyMap[key] !== undefined) dailyMap[key]++;
-    });
-    const dailyTrend = Object.entries(dailyMap).map(([date, count]) => ({ date, count }));
-    
-    // Status breakdown
-    const statusBreakdown = {};
-    all.forEach(s => { statusBreakdown[s.status] = (statusBreakdown[s.status] || 0) + 1; });
-    
-    // Score distribution buckets
-    const scored = all.filter(s => s.aiScore !== null);
-    const scoreBuckets = { '0-20': 0, '21-40': 0, '41-60': 0, '61-80': 0, '81-100': 0 };
-    scored.forEach(s => {
-      if (s.aiScore <= 20) scoreBuckets['0-20']++;
-      else if (s.aiScore <= 40) scoreBuckets['21-40']++;
-      else if (s.aiScore <= 60) scoreBuckets['41-60']++;
-      else if (s.aiScore <= 80) scoreBuckets['61-80']++;
-      else scoreBuckets['81-100']++;
-    });
-    
+    const pipeline = buildSubmissionAnalyticsPipeline(event._id, now);
+    const [facetResult] = await Submission.aggregate(pipeline);
+    const analytics = formatSubmissionAnalytics(facetResult, now);
+
     res.status(200).json({
       success: true,
-      analytics: {
-        total: all.length,
-        screened: all.filter(s => s.aiScore !== null).length,
-        shortlisted: all.filter(s => s.shortlistStatus === 'shortlisted').length,
-        avgScore: scored.length ? Math.round(scored.reduce((s, sub) => s + sub.aiScore, 0) / scored.length) : 0,
-        dailyTrend,
-        statusBreakdown,
-        scoreBuckets
-      }
+      analytics,
     });
   } catch (err) { next(err); }
 });

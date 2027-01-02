@@ -260,4 +260,7 @@ submissionSchema.index(
   { unique: true, partialFilterExpression: { registration: { $exists: true } } }
 );
 
+// Supports event scoped analytics and 14 day trend queries without full collection scans.
+submissionSchema.index({ event: 1, createdAt: 1 });
+
 module.exports = mongoose.model("Submission", submissionSchema);
