@@ -361,6 +361,7 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
   const originalAnnouncementCreate = Announcement.create;
   const originalMessageFind = Message.find;
   const originalMessageFindById = Message.findById;
+  const originalMessageToggleReaction = Message.toggleReaction;
   const originalMessageCreate = Message.create;
   const originalPollFind = Poll.find;
   const originalPollFindById = Poll.findById;
@@ -499,6 +500,32 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       const msg = mockMessages.find((m) => m._id === id);
       return makeQuery(msg || null);
     };
+
+    Message.toggleReaction = async(message , userId , emoji) => {
+      const stored = mockMessages.find((m) => m._id === message._id);
+      if (!stored) return null;
+
+  let reaction = stored.reactions.find((r) => r.emoji === emoji);
+
+  if (!reaction) {
+    stored.reactions.push({ emoji, users: [userId] });
+  } else {
+    const alreadyReacted = reaction.users.includes(userId);
+
+    if (alreadyReacted) {
+      reaction.users = reaction.users.filter((id) => id !== userId);
+
+      if (reaction.users.length === 0) {
+        stored.reactions = stored.reactions.filter((r) => r !== reaction);
+      }
+    } else {
+      reaction.users.push(userId);
+    }
+  }
+
+  return stored;
+};
+
     Message.create = async (payload) => {
       const doc = {
         _id: `msg-${mockMessages.length + 1}`,
@@ -587,6 +614,7 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     Announcement.create = originalAnnouncementCreate;
     Message.find = originalMessageFind;
     Message.findById = originalMessageFindById;
+    Message.toggleReaction = originalMessageToggleReaction;
     Message.create = originalMessageCreate;
     Poll.find = originalPollFind;
     Poll.findById = originalPollFindById;
