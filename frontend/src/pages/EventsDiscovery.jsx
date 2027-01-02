@@ -10,6 +10,11 @@ import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "react-hot-toast";
 
 const RADIUS_OPTIONS = [10, 25, 50, 100, 250];
+const SORT_OPTIONS = [
+  { value: "distance", label: "Nearest first" },
+  { value: "event-start", label: "Starting soon" },
+  { value: "registration-close", label: "Registration closing soon" },
+];
 
 const EventsDiscovery = () => {
   const [events, setEvents] = useState([]);
@@ -25,6 +30,7 @@ const EventsDiscovery = () => {
   const [viewMode, setViewMode] = useState("grid"); // "grid" | "nearby" | "map"
   const [userCoords, setUserCoords] = useState(null); // { lat, lng }
   const [radiusKm, setRadiusKm] = useState(50);
+  const [sort, setSort] = useState("distance");
   const [locationName, setLocationName] = useState("");
   const [isLocating, setIsLocating] = useState(false);
   const [selectedMapEvent, setSelectedMapEvent] = useState(null);
@@ -39,7 +45,7 @@ const EventsDiscovery = () => {
     } else {
       fetchEvents();
     }
-  }, [page, category, status, search, viewMode, userCoords, radiusKm]);
+  }, [page, category, status, search, viewMode, userCoords, radiusKm, sort]);
 
   const fetchEvents = async () => {
     setIsLoading(true);
@@ -74,6 +80,7 @@ const EventsDiscovery = () => {
         lat: userCoords.lat,
         lng: userCoords.lng,
         radius: radiusKm,
+        sort,
       };
       if (category !== "All") params.category = category.toLowerCase();
       params.status = status.toLowerCase();
@@ -200,7 +207,22 @@ const EventsDiscovery = () => {
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[10px] font-bold uppercase text-slate-400 mr-1">Radius:</span>
+              <label htmlFor="nearby-sort" className="text-[10px] font-bold uppercase text-slate-400 mr-1">
+                Sort by:
+              </label>
+              <select
+                id="nearby-sort"
+                value={sort}
+                onChange={(e) => setSort(e.target.value)}
+                className="px-2.5 py-1 rounded-xl text-xs font-bold bg-slate-950 border border-white/10 text-slate-200 focus:outline-none focus:ring-1 focus:ring-secondary"
+              >
+                {SORT_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <span className="text-[10px] font-bold uppercase text-slate-400 ml-2 mr-1">Radius:</span>
               {RADIUS_OPTIONS.map((r) => (
                 <button
                   key={r}

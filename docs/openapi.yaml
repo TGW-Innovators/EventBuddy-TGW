@@ -3289,6 +3289,21 @@
             "schema": {
               "type": "number"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Result ordering: distance (default when coordinates are provided), event-start (soonest eventStart first), or registration-close (soonest registrationEnd first). Events without the relevant date are placed last; ties break by _id. Virtual events bypass the radius filter in every mode.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "distance",
+                "event-start",
+                "registration-close"
+              ],
+              "default": "distance"
+            }
           }
         ]
       }
