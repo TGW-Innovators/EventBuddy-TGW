@@ -4,7 +4,7 @@ import { useAuth } from "../../hooks/useAuth";
 import ProfileDropdown from "../features/ProfileDropdown";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Zap, Menu, X, Sparkles, LayoutDashboard, User, ChevronDown
+  Zap, Menu, X, Sparkles, LayoutGrid, ChevronDown
 } from "lucide-react";
 
 const Navbar = ({ onScrollToSection }) => {
@@ -45,9 +45,9 @@ const Navbar = ({ onScrollToSection }) => {
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-secondary shadow-lg shadow-primary/20 group-hover:scale-105 transition-transform duration-300">
             <Zap className="h-5 w-5 text-white fill-white" />
           </div>
-          <span className="font-heading font-extrabold text-xl tracking-tight text-text-primary">
+          <span className="font-heading font-extrabold text-xl tracking-tight text-text-primary flex items-center">
             Event<span className="text-primary">Buddy</span>
-            <span className="text-[9px] uppercase font-bold text-text-secondary ml-2 border border-white/10 px-1.5 py-0.5 rounded-md bg-white/[0.03]">
+            <span className="text-[10px] font-semibold text-text-secondary ml-2.5 border border-white/10 px-2.5 py-0.5 rounded-full bg-white/[0.03] leading-tight">
               OS v3.0
             </span>
           </span>
@@ -64,12 +64,12 @@ const Navbar = ({ onScrollToSection }) => {
             <span className="absolute -bottom-1 left-0 w-0 h-0.5 bg-primary transition-all duration-300 group-hover:w-full rounded-full"></span>
           </Link>
           <button onClick={() => handleNavClick("events")} className="relative group hover:text-white transition-colors">
-            Events
+            Teams
             <span className="absolute -bottom-1 left-0 w-0 h-0.5 bg-primary transition-all duration-300 group-hover:w-full rounded-full"></span>
           </button>
-          <button onClick={() => handleNavClick("ai-generator")} className="relative group hover:text-white transition-colors flex items-center gap-1.5 text-primary font-bold">
+          <button onClick={() => handleNavClick("ai-generator")} className="relative group hover:text-white transition-colors flex items-center gap-1.5 text-primary font-semibold">
             <Sparkles className="h-3.5 w-3.5" />
-            <span>AI Idea Engine</span>
+            <span>Idea Engine</span>
             <span className="absolute -bottom-1 left-0 w-0 h-0.5 bg-primary transition-all duration-300 group-hover:w-full rounded-full"></span>
           </button>
           <button onClick={() => handleNavClick("about")} className="relative group hover:text-white transition-colors">
@@ -85,9 +85,9 @@ const Navbar = ({ onScrollToSection }) => {
               {/* Go to Dashboard Button */}
               <button
                 onClick={goToDashboard}
-                className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-primary to-primary-hover rounded-xl text-xs uppercase tracking-wider font-bold shadow-lg shadow-primary/20 hover:opacity-95 transition-all text-white font-sans"
+                className="hidden sm:inline-flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-[#7C5CFF] to-[#A855F7] hover:from-[#8B6FFF] hover:to-[#B469FF] rounded-xl text-xs uppercase tracking-wider font-extrabold shadow-lg shadow-primary/35 hover:shadow-primary/50 hover:-translate-y-0.5 transition-all text-white font-heading"
               >
-                <LayoutDashboard className="h-3.5 w-3.5" />
+                <LayoutGrid className="h-4 w-4 stroke-[2.2]" />
                 <span>Dashboard</span>
               </button>
 
@@ -174,12 +174,12 @@ const Navbar = ({ onScrollToSection }) => {
                 <Link to="/events" onClick={() => setIsMobileMenuOpen(false)} className="block hover:text-white py-2 border-b border-white/5">Browse Events</Link>
               </motion.div>
               <motion.div variants={{ hidden: { opacity: 0, x: -10 }, show: { opacity: 1, x: 0 }}}>
-                <button onClick={() => handleNavClick("events")} className="w-full text-left hover:text-white py-2 border-b border-white/5">Events</button>
+                <button onClick={() => handleNavClick("events")} className="w-full text-left hover:text-white py-2 border-b border-white/5">Teams</button>
               </motion.div>
               <motion.div variants={{ hidden: { opacity: 0, x: -10 }, show: { opacity: 1, x: 0 }}}>
-                <button onClick={() => handleNavClick("ai-generator")} className="w-full text-left hover:text-white py-2 border-b border-white/5 flex items-center gap-2 text-primary font-bold">
+                <button onClick={() => handleNavClick("ai-generator")} className="w-full text-left hover:text-white py-2 border-b border-white/5 flex items-center gap-2 text-primary font-semibold">
                   <Sparkles className="h-4 w-4" />
-                  <span>AI Idea Engine</span>
+                  <span>Idea Engine</span>
                 </button>
               </motion.div>
               <motion.div variants={{ hidden: { opacity: 0, x: -10 }, show: { opacity: 1, x: 0 }}}>
@@ -202,10 +202,10 @@ const Navbar = ({ onScrollToSection }) => {
               >
                 <button
                   onClick={goToDashboard}
-                  className="w-full btn-primary py-3 text-xs flex items-center justify-center gap-2"
+                  className="w-full btn-primary py-3 text-xs uppercase tracking-wider flex items-center justify-center gap-2"
                 >
-                  <LayoutDashboard className="h-4 w-4" />
-                  <span>Go to Dashboard</span>
+                  <LayoutGrid className="h-4 w-4 stroke-[2.2]" />
+                  <span>Dashboard</span>
                 </button>
               </motion.div>
             )}

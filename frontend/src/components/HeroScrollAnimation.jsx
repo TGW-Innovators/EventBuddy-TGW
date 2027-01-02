@@ -1,21 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { gsap } from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { motion } from "framer-motion";
 import {
   Sparkles,
   ArrowRight,
   Compass,
-  Volume2,
-  VolumeX
+  Users,
+  Target,
+  Zap,
+  Radio,
 } from "lucide-react";
 
-// Register ScrollTrigger plugin with GSAP
-gsap.registerPlugin(ScrollTrigger);
-
 /**
- * Animated Counter for hero stats
+ * Animated counter for hero platform stats.
  */
 const HeroCounter = ({ end, suffix = "", prefix = "", decimals = 0, color = "text-white" }) => {
   const [count, setCount] = useState(0);
@@ -23,450 +20,142 @@ const HeroCounter = ({ end, suffix = "", prefix = "", decimals = 0, color = "tex
   const started = useRef(false);
 
   useEffect(() => {
+    const safeEnd = Number.isFinite(Number(end)) ? Number(end) : 0;
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+    if (prefersReduced) {
+      setCount(safeEnd);
+      return;
+    }
+
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting && !started.current) {
           started.current = true;
-          const duration = 1800;
-          const steps = 60;
-          const increment = end / steps;
+          const duration = 1400;
+          const steps = 45;
+          const increment = safeEnd / steps;
           let current = 0;
           const timer = setInterval(() => {
             current += increment;
-            if (current >= end) {
-              setCount(end);
+            if (current >= safeEnd) {
+              setCount(safeEnd);
               clearInterval(timer);
             } else {
-              setCount(Math.floor(current));
+              setCount(decimals > 0 ? Number(current.toFixed(decimals)) : Math.floor(current));
             }
           }, duration / steps);
         }
       },
       { threshold: 0.2 }
     );
+
     if (ref.current) observer.observe(ref.current);
     return () => observer.disconnect();
-  }, [end]);
+  }, [end, decimals]);
 
   return (
-    <span ref={ref} className={`text-2xl sm:text-3xl font-heading font-black ${color}`}>
-      {prefix}{decimals > 0 ? count.toFixed(decimals) : count.toLocaleString()}{suffix}
+    <span ref={ref} className={`text-3xl sm:text-4xl font-heading font-black tracking-tight ${color}`}>
+      {prefix}
+      {decimals > 0 ? count.toFixed(decimals) : count.toLocaleString()}
+      {suffix}
     </span>
   );
 };
 
-/**
- * HeroScrollAnimation Component (13-Scene 98s Master Edition)
- * 
- * Delivers a 13-scene cinematic scroll-triggered video scrubbing hero section
- * with GSAP ScrollTrigger tween proxy, 1220vh active scrub distance + 100vh buffer (1320vh total),
- * static-hold audio fade-in after user interaction, and mobile/reduced-motion fallbacks.
- */
 const HeroScrollAnimation = ({
-  videoSrc = "/videos/eventbuddy_scroll_hero_stitched.mp4",
-  posterSrc = "/images/eventbuddy_hero_poster.jpg",
   isAuthenticated = false,
   user = null,
   liveStats = null,
-  showDebugHud = false,
   onExploreClick,
 }) => {
-  const wrapperRef = useRef(null);
-  const containerRef = useRef(null);
-  const videoRef = useRef(null);
-  const overlayRef = useRef(null);
-  const scrollIndicatorRef = useRef(null);
-  const progressBarRef = useRef(null);
-
-  const [isVideoLoaded, setIsVideoLoaded] = useState(false);
-  const [scrollProgress, setScrollProgress] = useState(0);
-  const [showOverlay, setShowOverlay] = useState(false);
-  const [isMobile, setIsMobile] = useState(false);
-  const [isReducedMotion, setIsReducedMotion] = useState(false);
-  const [currentChapter, setCurrentChapter] = useState(1);
-  const [isAudioActive, setIsAudioActive] = useState(false);
-
-  const hasInteractedRef = useRef(false);
-  const volumeFadeRafRef = useRef(null);
-
-  // 13 Integrated Storyline Scenes across the 98s sequence
-  const chapters = [
-    { id: 1, title: "Campus Night Descent", range: [0, 0.08] },
-    { id: 2, title: "EventBuddy Tower Approach", range: [0.08, 0.16] },
-    { id: 3, title: "Workspace Glass Penetration", range: [0.16, 0.24] },
-    { id: 4, title: "Hacker Workstation Entry", range: [0.24, 0.33] },
-    { id: 5, title: "Holographic UI Navigation", range: [0.33, 0.41] },
-    { id: 6, title: "Laptop Lid Opening", range: [0.41, 0.49] },
-    { id: 7, title: "Dashboard Loading on Screen", range: [0.49, 0.57] },
-    { id: 8, title: "Dashboard UI Reveal", range: [0.57, 0.64] },
-    { id: 9, title: "Face & Eye Zoom", range: [0.64, 0.72] },
-    { id: 10, title: "Hackathon Auditorium Arena", range: [0.72, 0.80] },
-    { id: 11, title: "Project Submission Moment", range: [0.80, 0.85] },
-    { id: 12, title: "Screen Cyber Portal Warp", range: [0.85, 0.89] },
-    { id: 13, title: "Stage Victory & Poster Hold", range: [0.89, 1.0] },
-  ];
-
-  // Track first user interaction for browser audio autoplay policy
-  useEffect(() => {
-    const handleFirstInteraction = () => {
-      hasInteractedRef.current = true;
-      window.removeEventListener("pointerdown", handleFirstInteraction);
-      window.removeEventListener("keydown", handleFirstInteraction);
-      window.removeEventListener("touchstart", handleFirstInteraction);
-      window.removeEventListener("wheel", handleFirstInteraction);
-    };
-
-    window.addEventListener("pointerdown", handleFirstInteraction);
-    window.addEventListener("keydown", handleFirstInteraction);
-    window.addEventListener("touchstart", handleFirstInteraction);
-    window.addEventListener("wheel", handleFirstInteraction);
-
-    return () => {
-      window.removeEventListener("pointerdown", handleFirstInteraction);
-      window.removeEventListener("keydown", handleFirstInteraction);
-      window.removeEventListener("touchstart", handleFirstInteraction);
-      window.removeEventListener("wheel", handleFirstInteraction);
-    };
-  }, []);
-
-  // Check viewport width & reduced-motion settings
-  useEffect(() => {
-    const checkMobile = () => {
-      setIsMobile(window.innerWidth < 768);
-    };
-    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setIsReducedMotion(motionQuery.matches);
-
-    const handleMotionChange = (e) => setIsReducedMotion(e.matches);
-    motionQuery.addEventListener("change", handleMotionChange);
-
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-
-    return () => {
-      window.removeEventListener("resize", checkMobile);
-      motionQuery.removeEventListener("change", handleMotionChange);
-    };
-  }, []);
-
-  // Audio fade helper: smoothly fade volume in/out
-  const fadeAudioTo = (targetVol, durationMs = 800) => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    if (volumeFadeRafRef.current) {
-      cancelAnimationFrame(volumeFadeRafRef.current);
-    }
-
-    const startVol = video.volume;
-    const startTime = performance.now();
-
-    if (targetVol > 0) {
-      video.muted = false;
-      setIsAudioActive(true);
-    }
-
-    const ramp = (now) => {
-      const elapsed = now - startTime;
-      const progress = Math.min(1, elapsed / durationMs);
-      const newVol = startVol + (targetVol - startVol) * progress;
-      video.volume = Math.max(0, Math.min(1, newVol));
-
-      if (progress < 1) {
-        volumeFadeRafRef.current = requestAnimationFrame(ramp);
-      } else {
-        if (targetVol === 0) {
-          video.muted = true;
-          setIsAudioActive(false);
-        }
-      }
-    };
-
-    volumeFadeRafRef.current = requestAnimationFrame(ramp);
-  };
-
-  // GSAP ScrollTrigger Video Scrubbing Setup
-  useEffect(() => {
-    if (isMobile || isReducedMotion) {
-      if (videoRef.current) {
-        videoRef.current.play().catch(() => {});
-      }
-      setShowOverlay(true);
-      return;
-    }
-
-    const video = videoRef.current;
-    const wrapper = wrapperRef.current;
-    const container = containerRef.current;
-
-    if (!video || !wrapper || !container) return;
-
-    // Start video muted and at 0 volume
-    video.muted = true;
-    video.volume = 0;
-
-    let targetTime = 0;
-    let isSeeking = false;
-    let tweenInstance = null;
-    let wasInHold = false;
-
-    // Non-blocking seek handler to prevent hardware decoder stall
-    const performSeek = () => {
-      if (!video || !video.duration || isNaN(video.duration)) return;
-      if (!isSeeking && Math.abs(video.currentTime - targetTime) > 0.02) {
-        isSeeking = true;
-        try {
-          video.currentTime = Math.min(Math.max(0, targetTime), video.duration - 0.01);
-        } catch (e) {
-          isSeeking = false;
-        }
-      }
-    };
-
-    const handleSeeked = () => {
-      isSeeking = false;
-      if (video && video.duration && Math.abs(video.currentTime - targetTime) > 0.02) {
-        performSeek();
-      }
-    };
-
-    video.addEventListener("seeked", handleSeeked);
-
-    const initScrollTrigger = () => {
-      if (tweenInstance) {
-        tweenInstance.kill();
-      }
-
-      const videoState = { time: 0 };
-
-      // Pin container inside 1320vh wrapper: 1220vh active scrub + 100vh transition buffer
-      tweenInstance = gsap.to(videoState, {
-        time: video.duration,
-        ease: "none",
-        scrollTrigger: {
-          trigger: wrapper,
-          start: "top top",
-          end: "+=1220%",
-          scrub: 1.2,
-          pin: container,
-          pinSpacing: true,
-          anticipatePin: 1,
-          onUpdate: (self) => {
-            const progress = self.progress;
-            setScrollProgress(progress);
-
-            // Update chapter indicator (13 scenes)
-            if (progress < 0.08) setCurrentChapter(1);
-            else if (progress < 0.16) setCurrentChapter(2);
-            else if (progress < 0.24) setCurrentChapter(3);
-            else if (progress < 0.33) setCurrentChapter(4);
-            else if (progress < 0.41) setCurrentChapter(5);
-            else if (progress < 0.49) setCurrentChapter(6);
-            else if (progress < 0.57) setCurrentChapter(7);
-            else if (progress < 0.64) setCurrentChapter(8);
-            else if (progress < 0.72) setCurrentChapter(9);
-            else if (progress < 0.80) setCurrentChapter(10);
-            else if (progress < 0.85) setCurrentChapter(11);
-            else if (progress < 0.89) setCurrentChapter(12);
-            else setCurrentChapter(13);
-
-            // Trigger overlay reveal at static hold (progress >= 0.89)
-            const isHold = progress >= 0.89;
-            setShowOverlay(isHold);
-
-            // Audio management: unmute + fade-in on static hold, mute during active scrubbing
-            if (isHold && !wasInHold) {
-              wasInHold = true;
-              if (hasInteractedRef.current) {
-                fadeAudioTo(0.75, 1000);
-              }
-            } else if (!isHold && wasInHold) {
-              wasInHold = false;
-              fadeAudioTo(0, 300);
-            }
-          },
-        },
-        onUpdate: () => {
-          targetTime = videoState.time;
-          performSeek();
-        },
-      });
-
-      ScrollTrigger.refresh();
-    };
-
-    const handleMetadata = () => {
-      setIsVideoLoaded(true);
-      video.pause();
-      initScrollTrigger();
-      ScrollTrigger.refresh();
-    };
-
-    if (video.readyState >= 1) {
-      handleMetadata();
-    } else {
-      video.addEventListener("loadedmetadata", handleMetadata);
-    }
-
-    const handleResize = () => {
-      ScrollTrigger.refresh();
-    };
-    window.addEventListener("resize", handleResize);
-
-    return () => {
-      window.removeEventListener("resize", handleResize);
-      video.removeEventListener("seeked", handleSeeked);
-      video.removeEventListener("loadedmetadata", handleMetadata);
-      if (volumeFadeRafRef.current) cancelAnimationFrame(volumeFadeRafRef.current);
-      if (tweenInstance) tweenInstance.kill();
-      ScrollTrigger.refresh();
-    };
-  }, [isMobile, isReducedMotion]);
-
-  const handleScrollDown = () => {
-    if (wrapperRef.current) {
-      const targetPos = wrapperRef.current.offsetTop + wrapperRef.current.offsetHeight * 0.89;
-      window.scrollTo({
-        top: targetPos,
-        behavior: "smooth",
-      });
-    }
-  };
+  const dashboardPath = isAuthenticated
+    ? user?.role === "organizer" || user?.role === "admin"
+      ? "/organizer"
+      : "/participant"
+    : "/register?role=organizer";
 
   return (
-    <section
-      ref={wrapperRef}
-      className={`relative w-full ${
-        isMobile || isReducedMotion ? "min-h-screen" : "h-[1320vh]"
-      } bg-[#0A0A0F] z-10`}
-    >
-      {/* Pinned Hero Viewport Container */}
+    <section className="relative w-full bg-[#08080E] overflow-hidden pt-28 pb-16 sm:pt-32 sm:pb-20">
+      {/* Subtle grid background */}
       <div
-        ref={containerRef}
-        className={`w-full ${
-          isMobile || isReducedMotion ? "relative min-h-screen" : "h-screen"
-        } overflow-hidden flex items-center justify-center bg-[#0A0A0F]`}
-      >
-        {/* Background Master Video Layer */}
-        <video
-          ref={videoRef}
-          src={videoSrc}
-          poster={posterSrc}
-          preload="auto"
-          muted
-          playsInline
-          loop={isMobile || isReducedMotion}
-          autoPlay={isMobile || isReducedMotion}
-          className="absolute inset-0 w-full h-full object-cover z-0 pointer-events-none brightness-95 contrast-105"
-        />
+        aria-hidden="true"
+        className="absolute inset-0 pointer-events-none opacity-[0.22]"
+        style={{
+          backgroundImage:
+            "linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px)",
+          backgroundSize: "56px 56px",
+          maskImage:
+            "radial-gradient(ellipse 80% 70% at 50% 35%, #000 35%, transparent 100%)",
+          WebkitMaskImage:
+            "radial-gradient(ellipse 80% 70% at 50% 35%, #000 35%, transparent 100%)",
+        }}
+      />
 
-        {/* Ambient Dark Gradient Overlays for SaaS depth & contrast */}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0F] via-transparent to-[#0A0A0F]/70 z-[1] pointer-events-none" />
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_rgba(124,58,237,0.08)_0%,_rgba(10,10,15,0.65)_70%,_#0A0A0F_100%)] z-[1] pointer-events-none" />
+      {/* Ambient radial glows */}
+      <div
+        aria-hidden="true"
+        className="absolute -top-24 left-1/4 h-[480px] w-[480px] rounded-full bg-primary/15 blur-[120px] pointer-events-none"
+      />
+      <div
+        aria-hidden="true"
+        className="absolute top-32 -left-24 h-[360px] w-[360px] rounded-full bg-secondary/10 blur-[110px] pointer-events-none"
+      />
+      <div
+        aria-hidden="true"
+        className="absolute top-40 right-0 h-[420px] w-[420px] rounded-full bg-purple-600/15 blur-[120px] pointer-events-none"
+      />
 
-        {/* Cinematic Vignette */}
-        <div className="absolute inset-0 ring-1 ring-inset ring-white/10 z-[1] pointer-events-none" />
-
-        {/* Top HUD Chapter Indicator (Guarded behind dev/debug flag only) */}
-        {showDebugHud && !isMobile && !isReducedMotion && (
-          <div className="absolute top-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-5 py-2 rounded-full bg-surface/80 backdrop-blur-md border border-white/10 shadow-2xl transition-opacity duration-300">
-            <div className="flex items-center gap-1.5">
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((step) => (
-                <div
-                  key={step}
-                  className={`h-1.5 rounded-full transition-all duration-300 ${
-                    currentChapter === step
-                      ? "w-5 bg-gradient-to-r from-primary to-primary-hover shadow-lg shadow-primary/50"
-                      : currentChapter > step
-                      ? "w-2 bg-white/40"
-                      : "w-2 bg-white/10"
-                  }`}
-                />
-              ))}
-            </div>
-            <span className="text-[11px] font-mono uppercase tracking-widest text-text-secondary">
-              SCENE {currentChapter}/13 &bull; {chapters[currentChapter - 1]?.title}
-            </span>
-          </div>
-        )}
-
-        {/* Initial Scroll Cue (Visible during first 15% of scroll) */}
-        {!isMobile && !isReducedMotion && (
-          <div
-            ref={scrollIndicatorRef}
-            style={{
-              opacity: Math.max(0, 1 - scrollProgress * 7),
-              transform: `translateY(${scrollProgress * 40}px)`,
-            }}
-            onClick={handleScrollDown}
-            className="absolute bottom-10 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-3 cursor-pointer select-none group transition-opacity"
-          >
-            <span className="text-[11px] font-mono uppercase tracking-widest text-text-secondary group-hover:text-primary transition-colors">
-              Scroll to explore
-            </span>
-            <div className="w-6 h-10 rounded-full border-2 border-white/20 flex items-start justify-center p-1.5 group-hover:border-primary/50 transition-colors">
-              <motion.div
-                animate={{ y: [0, 14, 0] }}
-                transition={{ duration: 1.8, repeat: Infinity, ease: "easeInOut" }}
-                className="w-1.5 h-2 rounded-full bg-primary"
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Global Progress Bar (Bottom Line) */}
-        {!isMobile && !isReducedMotion && (
-          <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/5 z-30">
-            <div
-              ref={progressBarRef}
-              style={{ width: `${scrollProgress * 100}%` }}
-              className="h-full bg-gradient-to-r from-primary via-primary-hover to-secondary transition-all duration-75 shadow-lg shadow-primary/50"
-            />
-          </div>
-        )}
-
-        {/* ── Main Interactive Hero Overlay (Option A: Complementary overlay without duplicate H1) ── */}
-        <div
-          ref={overlayRef}
-          className={`absolute inset-0 z-20 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col items-center justify-between py-24 sm:py-28 transition-all duration-700 ease-out pointer-events-none ${
-            showOverlay || isMobile || isReducedMotion
-              ? "opacity-100 translate-y-0"
-              : "opacity-0 translate-y-6"
-          }`}
-        >
-          {/* Top: AI Hackathon OS Badge */}
-          <motion.div
-            initial={{ opacity: 0, y: 15 }}
-            animate={showOverlay || isMobile ? { opacity: 1, y: 0 } : { opacity: 0, y: 15 }}
-            transition={{ duration: 0.5, delay: 0.1 }}
-            className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/15 border border-primary/30 text-primary text-[11px] font-bold uppercase tracking-wider shadow-lg shadow-primary/20 backdrop-blur-md pointer-events-auto"
-          >
-            <Sparkles className="h-4 w-4 animate-pulse text-secondary" />
-            <span>THE AI HACKATHON OPERATING SYSTEM</span>
-          </motion.div>
-
-          {/* Center Zone: Frames the video's baked-in 3D logo & tagline, placing description and CTAs seamlessly below */}
-          <div className="flex flex-col items-center justify-center w-full mt-auto mb-auto pt-24 sm:pt-28">
-            {/* Subtitle / Value Proposition */}
-            <motion.p
-              initial={{ opacity: 0, y: 20 }}
-              animate={showOverlay || isMobile ? { opacity: 1, y: 0 } : { opacity: 0, y: 20 }}
-              transition={{ duration: 0.6, delay: 0.2 }}
-              className="text-sm sm:text-base md:text-lg text-text-secondary max-w-2xl mx-auto text-center leading-relaxed backdrop-blur-[2px] rounded-xl px-4 py-1"
+      <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        {/* 2-Column Hero */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
+          {/* Left Column: Copy & CTAs */}
+          <div className="lg:col-span-7 flex flex-col items-start">
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.45 }}
+              className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#161329]/90 border border-primary/35 text-[#B4AEFF] text-[11px] font-bold uppercase tracking-[0.14em] shadow-lg shadow-primary/10 backdrop-blur-md"
             >
-              Automate submission screening, smart skill-based team matching, and live AI judging with Unstop-level elegance and cinematic speed.
+              <Sparkles className="h-3.5 w-3.5 text-secondary" />
+              <span>THE AI HACKATHON OPERATING SYSTEM</span>
+            </motion.div>
+
+            <motion.h1
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.55, delay: 0.08 }}
+              className="mt-7 font-heading text-5xl sm:text-6xl xl:text-[72px] font-black tracking-[-0.03em] leading-[1.03] text-white"
+            >
+              Where bold ideas
+              <br />
+              find their
+              <br />
+              <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#8E87FF] via-[#A78BFA] to-[#C4B5FD]">
+                winning team.
+              </span>
+            </motion.h1>
+
+            <motion.p
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.55, delay: 0.16 }}
+              className="mt-6 text-base sm:text-lg text-[#9D9DB8] max-w-xl leading-relaxed"
+            >
+              Discover high-signal events, build with the right people, and turn your next big idea into something the world remembers.
             </motion.p>
 
-            {/* Action CTA Buttons */}
             <motion.div
-              initial={{ opacity: 0, y: 25 }}
-              animate={showOverlay || isMobile ? { opacity: 1, y: 0 } : { opacity: 0, y: 25 }}
-              transition={{ duration: 0.6, delay: 0.3 }}
-              className="flex flex-col sm:flex-row items-center justify-center gap-4 mt-6 w-full sm:w-auto pointer-events-auto"
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.55, delay: 0.24 }}
+              className="mt-8 flex flex-col sm:flex-row items-stretch sm:items-center gap-4 w-full sm:w-auto"
             >
               <Link
-                to={isAuthenticated ? (user?.role === "organizer" ? "/organizer" : "/participant") : "/register?role=organizer"}
-                className="w-full sm:w-auto px-9 h-14 btn-primary font-heading text-sm font-bold flex items-center justify-center gap-2 group shadow-xl shadow-primary/30"
+                to={dashboardPath}
+                className="px-7 h-13 py-3.5 rounded-xl bg-gradient-to-r from-[#7C5CFF] to-[#A855F7] hover:from-[#8B6FFF] hover:to-[#B469FF] text-white font-heading text-sm font-bold flex items-center justify-center gap-2 group shadow-xl shadow-primary/30 hover:shadow-primary/45 hover:-translate-y-0.5 transition-all"
               >
                 <span>{isAuthenticated ? "Go to Dashboard" : "Start for Free"}</span>
                 <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
@@ -480,7 +169,7 @@ const HeroScrollAnimation = ({
                     onExploreClick();
                   }
                 }}
-                className="w-full sm:w-auto px-8 h-14 rounded-xl border border-white/15 bg-surface/80 hover:bg-white/10 text-white font-heading text-sm font-semibold flex items-center justify-center gap-2 backdrop-blur-md transition-all duration-300 hover:border-white/30 hover:scale-[1.02] shadow-lg shadow-black/40"
+                className="px-7 h-13 py-3.5 rounded-xl border border-white/15 bg-[#12121D]/90 hover:bg-white/[0.07] text-white font-heading text-sm font-semibold flex items-center justify-center gap-2 backdrop-blur-md transition-all hover:border-white/30"
               >
                 <Compass className="h-4 w-4 text-secondary" />
                 <span>Explore Challenges</span>
@@ -488,37 +177,166 @@ const HeroScrollAnimation = ({
             </motion.div>
           </div>
 
-          {/* Bottom Zone: Live Platform Stats Cards */}
+          {/* Right Column: Live Challenge Card Preview */}
+          <div className="lg:col-span-5 relative flex items-center justify-center py-6">
+            <motion.div
+              initial={{ opacity: 0, y: 22, rotate: -3 }}
+              animate={{ opacity: 1, y: 0, rotate: -2 }}
+              transition={{ duration: 0.65, delay: 0.15 }}
+              className="relative w-full max-w-[390px]"
+            >
+              {/* Main tilted glass card */}
+              <div className="relative rounded-[28px] border border-white/10 bg-[#12121E]/90 backdrop-blur-xl p-6 sm:p-7 shadow-[0_24px_80px_rgba(0,0,0,0.65)]">
+                {/* Decorative corner sparkle */}
+                <Sparkles
+                  aria-hidden="true"
+                  className="absolute -top-3 right-10 h-6 w-6 text-[#A78BFA] opacity-80"
+                />
+
+                {/* Card Header */}
+                <div className="flex items-center justify-between gap-3">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-secondary">
+                    <Radio className="h-3.5 w-3.5" />
+                    <span>LIVE CHALLENGE</span>
+                  </span>
+                  <span className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/25 text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
+                    OPEN NOW
+                  </span>
+                </div>
+
+                {/* Icon box */}
+                <div className="mt-7 h-16 w-16 rounded-2xl bg-[#1C1B33] border border-primary/25 flex items-center justify-center shadow-inner shadow-primary/10">
+                  <Zap className="h-7 w-7 text-[#938BFF]" />
+                </div>
+
+                {/* Content */}
+                <div className="mt-7">
+                  <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#7E85A3]">
+                    AI FOR IMPACT
+                  </span>
+                  <h2 className="mt-2 font-heading text-2xl sm:text-[26px] font-extrabold tracking-tight text-white">
+                    Build what matters.
+                  </h2>
+                  <p className="mt-2 text-sm text-[#8F8FAE] leading-relaxed">
+                    Create tools that make everyday life better for everyone.
+                  </p>
+                </div>
+
+                {/* Meta row */}
+                <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#A5A5C2]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Users className="h-3.5 w-3.5 text-secondary" />
+                    <span>1,248 builders</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Target className="h-3.5 w-3.5 text-[#A78BFA]" />
+                    <span>$25k prize pool</span>
+                  </span>
+                </div>
+
+                {/* Footer */}
+                <div className="mt-6 pt-5 border-t border-white/10 flex items-center justify-between">
+                  <div className="flex items-center -space-x-2">
+                    <span className="h-7 w-7 rounded-full bg-rose-500 border-2 border-[#12121E] flex items-center justify-center text-[10px] font-bold text-white">
+                      J
+                    </span>
+                    <span className="h-7 w-7 rounded-full bg-emerald-500 border-2 border-[#12121E] flex items-center justify-center text-[10px] font-bold text-white">
+                      M
+                    </span>
+                    <span className="h-7 w-7 rounded-full bg-purple-500 border-2 border-[#12121E] flex items-center justify-center text-[10px] font-bold text-white">
+                      R
+                    </span>
+                    <span className="h-7 w-7 rounded-full bg-[#24243A] border-2 border-[#12121E] flex items-center justify-center text-[10px] font-bold text-[#C7C7E2]">
+                      +9
+                    </span>
+                  </div>
+                  <span className="text-xs font-semibold text-[#C7C7E2]">3d 08h left</span>
+                </div>
+              </div>
+
+              {/* Floating badge: Team match */}
+              <motion.div
+                initial={{ opacity: 0, x: -16 }}
+                animate={{ opacity: 1, x: 0, y: [0, -5, 0] }}
+                transition={{
+                  opacity: { duration: 0.5, delay: 0.35 },
+                  x: { duration: 0.5, delay: 0.35 },
+                  y: { duration: 4.5, repeat: Infinity, ease: "easeInOut" },
+                }}
+                className="hidden sm:flex items-center gap-3 px-4 py-3 rounded-2xl bg-[#161623]/95 border border-white/10 backdrop-blur-xl shadow-2xl absolute -left-14 top-[34%]"
+              >
+                <div className="h-9 w-9 rounded-xl bg-secondary/15 border border-secondary/25 flex items-center justify-center">
+                  <Target className="h-4 w-4 text-secondary" />
+                </div>
+                <div className="leading-tight">
+                  <div className="text-sm font-heading font-black text-white">94%</div>
+                  <div className="text-[11px] text-[#8F8FAE]">team match</div>
+                </div>
+              </motion.div>
+
+              {/* Floating badge: New ideas */}
+              <motion.div
+                initial={{ opacity: 0, x: 16 }}
+                animate={{ opacity: 1, x: 0, y: [0, 5, 0] }}
+                transition={{
+                  opacity: { duration: 0.5, delay: 0.45 },
+                  x: { duration: 0.5, delay: 0.45 },
+                  y: { duration: 5, repeat: Infinity, ease: "easeInOut" },
+                }}
+                className="hidden sm:flex items-center gap-3 px-4 py-3 rounded-2xl bg-[#161623]/95 border border-white/10 backdrop-blur-xl shadow-2xl absolute -right-8 -bottom-5"
+              >
+                <div className="h-9 w-9 rounded-xl bg-amber-500/15 border border-amber-400/25 flex items-center justify-center">
+                  <Sparkles className="h-4 w-4 text-amber-400" />
+                </div>
+                <div className="leading-tight">
+                  <div className="text-sm font-heading font-black text-white">+128</div>
+                  <div className="text-[11px] text-[#8F8FAE]">new ideas</div>
+                </div>
+              </motion.div>
+            </motion.div>
+          </div>
+        </div>
+
+        {/* Bottom Stats Bar: BUILT FOR MOMENTUM */}
+        <div className="mt-16 sm:mt-20">
+          <div className="flex items-center gap-4 mb-6">
+            <span className="text-[11px] font-heading font-bold uppercase tracking-[0.2em] text-[#8F8FAE] whitespace-nowrap">
+              BUILT FOR MOMENTUM
+            </span>
+            <div className="h-px flex-1 bg-gradient-to-r from-white/15 to-transparent" />
+          </div>
+
           <motion.div
-            initial={{ opacity: 0, y: 30 }}
-            animate={showOverlay || isMobile ? { opacity: 1, y: 0 } : { opacity: 0, y: 30 }}
-            transition={{ duration: 0.7, delay: 0.4 }}
-            className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 w-full max-w-4xl pt-6 border-t border-white/10 text-left pointer-events-auto"
+            initial={{ opacity: 0, y: 20 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, margin: "-40px" }}
+            transition={{ duration: 0.55 }}
+            className="grid grid-cols-2 lg:grid-cols-4 gap-4"
           >
-            <div className="glass-card bg-surface/75 border border-white/10 p-4 sm:p-5 rounded-2xl backdrop-blur-xl shadow-xl shadow-black/30">
+            <div className="rounded-2xl border border-white/10 bg-[#0F0F19]/85 backdrop-blur-xl p-6 hover:border-white/20 transition-colors">
               <HeroCounter end={liveStats?.submissions || 4200} suffix="+" color="text-white" />
-              <div className="text-[11px] font-bold uppercase tracking-wider text-text-secondary mt-1">
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#8F8FAE] mt-2">
                 Submissions Screened
               </div>
             </div>
 
-            <div className="glass-card bg-surface/75 border border-white/10 p-4 sm:p-5 rounded-2xl backdrop-blur-xl shadow-xl shadow-black/30">
+            <div className="rounded-2xl border border-white/10 bg-[#0F0F19]/85 backdrop-blur-xl p-6 hover:border-white/20 transition-colors">
               <HeroCounter end={liveStats?.events || 150} suffix="+" color="text-secondary" />
-              <div className="text-[11px] font-bold uppercase tracking-wider text-text-secondary mt-1">
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#8F8FAE] mt-2">
                 Live Hackathons
               </div>
             </div>
 
-            <div className="glass-card bg-surface/75 border border-white/10 p-4 sm:p-5 rounded-2xl backdrop-blur-xl shadow-xl shadow-black/30">
-              <HeroCounter end={liveStats?.users || 18500} suffix="+" color="text-primary" />
-              <div className="text-[11px] font-bold uppercase tracking-wider text-text-secondary mt-1">
+            <div className="rounded-2xl border border-white/10 bg-[#0F0F19]/85 backdrop-blur-xl p-6 hover:border-white/20 transition-colors">
+              <HeroCounter end={liveStats?.users || 18500} suffix="+" color="text-[#938BFF]" />
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#8F8FAE] mt-2">
                 Registered Hackers
               </div>
             </div>
 
-            <div className="glass-card bg-surface/75 border border-white/10 p-4 sm:p-5 rounded-2xl backdrop-blur-xl shadow-xl shadow-black/30">
-              <HeroCounter end={99.4} decimals={1} suffix="%" color="text-warning" />
-              <div className="text-[11px] font-bold uppercase tracking-wider text-text-secondary mt-1">
+            <div className="rounded-2xl border border-white/10 bg-[#0F0F19]/85 backdrop-blur-xl p-6 hover:border-white/20 transition-colors">
+              <HeroCounter end={99.4} decimals={1} suffix="%" color="text-amber-400" />
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#8F8FAE] mt-2">
                 AI Match Accuracy
               </div>
             </div>
