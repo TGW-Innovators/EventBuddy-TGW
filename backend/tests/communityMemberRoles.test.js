@@ -162,9 +162,9 @@ describe("Community Member Role Management (Route, Auth, Socket, Concurrency)", 
       },
     });
 
-    Community.findOneAndUpdate = async (filter, update) => {
+    Community.findOneAndUpdate = async (filter, update, options) => {
       if (findOneAndUpdateOverride) {
-        return findOneAndUpdateOverride(filter, update);
+        return findOneAndUpdateOverride(filter, update, options);
       }
       if (filter._id !== mockCommunity._id) return null;
       const targetUserId = filter.members?.$elemMatch?.user;
@@ -216,6 +216,7 @@ describe("Community Member Role Management (Route, Auth, Socket, Concurrency)", 
 
     server = http.createServer(app);
     io = initSocket(server);
+    await io.redisReady;
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     baseUrl = `http://127.0.0.1:${server.address().port}`;
   });
@@ -248,16 +249,28 @@ describe("Community Member Role Management (Route, Auth, Socket, Concurrency)", 
   });
 
   after(async () => {
-    User.findById = origUserFindById;
-    Event.findById = origEventFindById;
-    Community.findById = origCommFindById;
-    Community.findOne = origCommFindOne;
-    Community.findOneAndUpdate = origCommFindOneAndUpdate;
-    Registration.findOne = origRegFindOne;
-    Message.create = origMsgCreate;
-    Poll.create = origPollCreate;
-    if (io) io.close();
-    if (server) await new Promise((resolve) => server.close(resolve));
+    try {
+      if (io) {
+        await new Promise((resolve) => io.close(resolve));
+        const redisClients = io.redisClients || [];
+        await Promise.all(
+          redisClients.map((client) => (client.isOpen ? client.quit() : Promise.resolve()))
+        );
+      }
+    } finally {
+      User.findById = origUserFindById;
+      Event.findById = origEventFindById;
+      Community.findById = origCommFindById;
+      Community.findOne = origCommFindOne;
+      Community.findOneAndUpdate = origCommFindOneAndUpdate;
+      Registration.findOne = origRegFindOne;
+      Message.create = origMsgCreate;
+      Poll.create = origPollCreate;
+      server?.closeAllConnections?.();
+      if (server?.listening) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    }
   });
 
   const patchRole = (communityId, userId, body, token) =>
@@ -508,7 +521,7 @@ describe("Community Member Role Management (Route, Auth, Socket, Concurrency)", 
   });
 
   test("Returns 409 Conflict when concurrent mutation invalidates the atomic update filter", async () => {
-    findOneAndUpdateOverride = async () => null;
+    findOneAndUpdateOverride = async (_filter, _update, _options) => null;
 
     const res = await patchRole(
       "comm-101",

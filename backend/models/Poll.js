@@ -51,6 +51,19 @@ const PollSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    closedAt: {
+      type: Date,
+      default: null,
+    },
+    closedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    archivedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -70,6 +83,7 @@ PollSchema.statics.castVote = function (poll, userId, optionId) {
       community: poll.community,
       channel: poll.channel,
       isClosed: false,
+      archivedAt: null,
       "options.id": optionId,
       $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
     },

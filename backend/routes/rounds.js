@@ -223,6 +223,35 @@ function parseExplicitOrder(rawOrder) {
     : { valid: false };
 }
 
+function parseMaxParticipants(rawValue) {
+  if (rawValue === null) {
+    return { valid: true, value: null };
+  }
+
+  if (typeof rawValue === "string") {
+    const trimmed = rawValue.trim();
+    if (trimmed === "") {
+      return { valid: true, value: null };
+    }
+    if (!/^\d+$/.test(trimmed)) {
+      return { valid: false };
+    }
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 0
+      ? { valid: true, value: parsed === 0 ? 0 : parsed }
+      : { valid: false };
+  }
+
+  if (typeof rawValue === "number") {
+    if (!Number.isSafeInteger(rawValue) || rawValue < 0) {
+      return { valid: false };
+    }
+    return { valid: true, value: rawValue === 0 ? 0 : rawValue };
+  }
+
+  return { valid: false };
+}
+
 function parseAutoAdvanceThreshold(rawThreshold) {
   let parsed;
 
@@ -439,6 +468,20 @@ router.post(
         return next(new AppError("schedulePaused must be a boolean.", 400));
       }
 
+      let parsedMaxParticipants;
+      if (maxParticipants !== undefined) {
+        const maxParticipantsCheck = parseMaxParticipants(maxParticipants);
+        if (!maxParticipantsCheck.valid) {
+          return next(
+            new AppError(
+              "maxParticipants must be a non-negative whole number, or null for unlimited capacity.",
+              400
+            )
+          );
+        }
+        parsedMaxParticipants = maxParticipantsCheck.value;
+      }
+
       const reqCheck = parseRoundSubmissionRequirements(req.body.submissionRequirements);
       if (reqCheck.error) {
         return next(new AppError(reqCheck.error, 400));
@@ -468,7 +511,8 @@ router.post(
         startDate: dateCheck.dates.startDate,
         endDate: dateCheck.dates.endDate,
         submissionDeadline: dateCheck.dates.submissionDeadline,
-        maxParticipants,
+        maxParticipants:
+          parsedMaxParticipants !== undefined ? parsedMaxParticipants : undefined,
         isPublic: isPublic !== undefined ? isPublic : true,
         submissionRequirements: reqCheck.value,
       };
@@ -613,6 +657,22 @@ router.put(
         parsedThreshold = thresholdCheck.value;
       }
 
+      let parsedMaxParticipants;
+      if (req.body.maxParticipants !== undefined) {
+        const maxParticipantsCheck = parseMaxParticipants(
+          req.body.maxParticipants
+        );
+        if (!maxParticipantsCheck.valid) {
+          return next(
+            new AppError(
+              "maxParticipants must be a non-negative whole number, or null for unlimited capacity.",
+              400
+            )
+          );
+        }
+        parsedMaxParticipants = maxParticipantsCheck.value;
+      }
+
       const allowed = [
         "name",
         "description",
@@ -642,6 +702,11 @@ router.put(
 
         if (field === "autoAdvanceThreshold") {
           round.autoAdvanceThreshold = parsedThreshold;
+          continue;
+        }
+
+        if (field === "maxParticipants") {
+          round.maxParticipants = parsedMaxParticipants;
           continue;
         }
 
