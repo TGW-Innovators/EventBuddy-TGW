@@ -19,11 +19,12 @@ const event = {
   updatedAt: "2026-12-01T12:00:00Z",
 };
 
-test("UTC event and deadline timestamps use explicit UTC instants", () => {
+test("UTC event and deadline timestamps use explicit UTC instants without synthetic duration", () => {
   const calendar = buildEventCalendar({ event, rounds: [], now: "2026-12-01T00:00:00Z" });
   assert.match(calendar, /DTSTART:20261208T000000Z\r\nDTEND:20261208T020000Z/);
   assert.match(calendar, /SUMMARY:AI Summit\r\n/);
-  assert.match(calendar, /DTSTART:20261208T013000Z\r\nDTEND:20261208T014500Z/);
+  assert.match(calendar, /DTSTART:20261208T013000Z\r\nSUMMARY:Submission deadline — AI Summit\r\n/);
+  assert.doesNotMatch(calendar, /DTEND:20261208T014500Z/);
 });
 
 test("offset dates convert to the same UTC instant", () => {
@@ -31,7 +32,7 @@ test("offset dates convert to the same UTC instant", () => {
   assert.equal(formatICalUtc("2026-12-08T01:30:00-05:00"), "20261208T063000Z");
 });
 
-test("missing optional round dates and deadlines are omitted", () => {
+test("missing or single-boundary optional round dates and deadlines are omitted", () => {
   const calendar = buildEventCalendar({
     event,
     rounds: [
@@ -43,23 +44,26 @@ test("missing optional round dates and deadlines are omitted", () => {
   });
 
   assert.doesNotMatch(calendar, /SUMMARY:Empty — AI Summit/);
-  assert.match(calendar, /SUMMARY:Start only — AI Summit\r\n/);
-  assert.match(calendar, /DTSTART:20261208T030000Z\r\nDTEND:20261208T040000Z/);
-  assert.match(calendar, /SUMMARY:End only — AI Summit\r\n/);
-  assert.match(calendar, /DTSTART:20261208T050000Z\r\nDTEND:20261208T051500Z/);
+  assert.doesNotMatch(calendar, /SUMMARY:Start only — AI Summit/);
+  assert.doesNotMatch(calendar, /SUMMARY:End only — AI Summit/);
+  assert.doesNotMatch(calendar, /DTEND:20261208T040000Z/);
+  assert.doesNotMatch(calendar, /DTEND:20261208T051500Z/);
   assert.doesNotMatch(calendar, /Submission deadline — Empty/);
 });
 
-test("special characters are escaped and long UTF-8 lines are folded at 75 octets", () => {
+test("special characters are escaped, URI characters are preserved, and long UTF-8 lines are folded once at 75 octets", () => {
   assert.equal(
     escapeICalText("A,B;C\\D\nE"),
     "A\\,B\\;C\\\\D\\nE"
   );
 
+  const unicodeDescription = "界".repeat(80);
+  const specialUrl = "https://meet.example.com/room;v=1?a=1,2&b=3";
   const specialEvent = {
     ...event,
     title: "A,B;C\\D\nE",
-    description: "界".repeat(80),
+    description: unicodeDescription,
+    virtualLink: specialUrl,
   };
   const calendar = buildEventCalendar({ event: specialEvent, rounds: [], now: "2026-12-01T00:00:00Z" });
   assert.match(calendar, /SUMMARY:A\\,B\\;C\\\\D\\nE\r\n/);
@@ -70,6 +74,11 @@ test("special characters are escaped and long UTF-8 lines are folded at 75 octet
   }
   assert.ok(physicalLines.some((line) => line.startsWith(" ")));
   assert.ok(foldICalLine(`DESCRIPTION:${"界".repeat(40)}`).includes("\r\n "));
+
+  const unfolded = calendar.replace(/\r\n /g, "");
+  assert.ok(unfolded.includes(`DESCRIPTION:${unicodeDescription}\r\n`));
+  assert.ok(unfolded.includes(`URL:${specialUrl}\r\n`));
+  assert.doesNotMatch(unfolded, /URL:.*\\;/);
 });
 
 test("schedule updates keep stable UIDs and changed timestamps", () => {

@@ -15,10 +15,6 @@ function formatUtcDate(value) {
   return date ? formatUtc(date) : null;
 }
 
-function addMinutes(date, minutes) {
-  return new Date(date.getTime() + minutes * 60 * 1000);
-}
-
 function escapeText(value) {
   return String(value ?? "")
     .replace(/\r\n|\r|\n/g, "\n")
@@ -69,7 +65,11 @@ function foldLine(line) {
 }
 
 function line(name, value) {
-  return foldLine(`${name}:${escapeText(value)}`);
+  return `${name}:${escapeText(value)}`;
+}
+
+function uriLine(name, value) {
+  return `${name}:${String(value ?? "").replace(/[\r\n]+/g, "")}`;
 }
 
 function utcLine(name, value) {
@@ -95,11 +95,12 @@ function buildEventBlock({
     utcLine("SEQUENCE", String(sequence)),
   ];
   if (updatedAt) lines.push(utcLine("LAST-MODIFIED", updatedAt));
-  lines.push(utcLine("DTSTART", start), utcLine("DTEND", end));
+  lines.push(utcLine("DTSTART", start));
+  if (end) lines.push(utcLine("DTEND", end));
   if (summary) lines.push(line("SUMMARY", summary));
   if (description) lines.push(line("DESCRIPTION", description));
   if (location) lines.push(line("LOCATION", location));
-  if (url) lines.push(line("URL", url));
+  if (url) lines.push(uriLine("URL", url));
   lines.push("END:VEVENT");
   return lines;
 }
@@ -115,14 +116,12 @@ function buildDeadlineBlock({
 }) {
   const deadlineDate = toUtcDate(deadline);
   if (!deadlineDate) return [];
-  const endDate = addMinutes(deadlineDate, 15);
   return buildEventBlock({
     uid,
     dtstamp,
     sequence,
     updatedAt,
     start: formatUtc(deadlineDate),
-    end: formatUtc(endDate),
     summary,
     description,
   });
@@ -137,29 +136,15 @@ function buildRoundBlock(round, eventId, eventTitle, dtstamp) {
   const updatedAt = formatUtcDate(round?.updatedAt);
   const summary = `${round?.name || "Round"} — ${eventTitle || "Event"}`;
   const description = round?.description || "";
-  let startDate;
-  let endDate;
-
-  if (start && end) {
-    startDate = start;
-    endDate = end;
-  } else if (start) {
-    startDate = start;
-    endDate = addMinutes(start, 60);
-  } else if (end) {
-    startDate = end;
-    endDate = addMinutes(end, 15);
-  } else {
-    return [];
-  }
+  if (!start || !end) return [];
 
   return buildEventBlock({
     uid,
     dtstamp,
     sequence,
     updatedAt,
-    start: formatUtc(startDate),
-    end: formatUtc(endDate),
+    start: formatUtc(start),
+    end: formatUtc(end),
     summary,
     description,
   });
