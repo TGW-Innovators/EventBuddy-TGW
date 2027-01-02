@@ -8,6 +8,7 @@ const jwt = require("jsonwebtoken");
 
 const User = require("../models/User");
 const Community = require("../models/Community");
+const Registration = require("../models/Registration");
 const Poll = require("../models/Poll");
 const { errorHandler } = require("../utils/errorHandler");
 
@@ -39,9 +40,10 @@ describe("Community poll history pagination (#384)", () => {
     isVerified: true,
   };
   const commId = "507f1f77bcf86cd799439001";
+  const eventId = "507f1f77bcf86cd799439002";
   const community = {
     _id: commId,
-    event: { _id: "e-1", status: "published", organizer: "u-org", judges: [] },
+    event: { _id: eventId, status: "published", organizer: "u-org", judges: [] },
     channels: [{ id: "general", name: "general", type: "text" }],
     members: [{ user: member._id, role: "member" }],
   };
@@ -49,6 +51,7 @@ describe("Community poll history pagination (#384)", () => {
   const originals = {
     userFindById: User.findById,
     communityFindById: Community.findById,
+    registrationFindOne: Registration.findOne,
     pollFind: Poll.find,
   };
 
@@ -74,6 +77,7 @@ describe("Community poll history pagination (#384)", () => {
   before(async () => {
     User.findById = (id) => makeQuery(id?.toString() === member._id ? member : null);
     Community.findById = (id) => makeQuery(id?.toString() === commId ? community : null);
+    Registration.findOne = () => makeQuery({ status: "registered", participant: member._id });
 
     Poll.find = (filter) => {
       let rows = storedPolls.filter(
@@ -126,6 +130,7 @@ describe("Community poll history pagination (#384)", () => {
   after(async () => {
     User.findById = originals.userFindById;
     Community.findById = originals.communityFindById;
+    Registration.findOne = originals.registrationFindOne;
     Poll.find = originals.pollFind;
     if (server) await new Promise((resolve) => server.close(resolve));
   });
@@ -216,3 +221,4 @@ describe("Community poll history pagination (#384)", () => {
     }
   });
 });
+
